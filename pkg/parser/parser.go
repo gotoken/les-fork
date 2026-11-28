@@ -753,35 +753,28 @@ func (p *Parser) parseTypeAnnotStringWithLiteral() (string, *lexer.Token) {
 	tok := p.curToken
 	var literalTok *lexer.Token
 	var parts []string
-	parenDepth := 0
-	bracketDepth := 0
-	braceDepth := 0
+	var closers []lexer.TokenType
 	for {
-		if parenDepth == 0 && bracketDepth == 0 && braceDepth == 0 {
-			if p.curTokenIs(lexer.TokenComma) || p.curTokenIs(lexer.TokenRParen) || p.curTokenIs(lexer.TokenRBracket) || p.curTokenIs(lexer.TokenRBrace) || p.curTokenIs(lexer.TokenNewline) || p.curTokenIs(lexer.TokenSemicolon) || p.curTokenIs(lexer.TokenEOF) || p.curTokenIs(lexer.TokenAssign) || p.curTokenIs(lexer.TokenColon) || (p.curTokenIs(lexer.TokenIdent) && p.curToken.Literal == "as") {
-				break
-			}
+		if len(closers) == 0 && (isTypeAnnotationBoundary(p.curToken) || p.curTokenIs(lexer.TokenSemicolon)) {
+			break
 		}
-		if p.curTokenIs(lexer.TokenLParen) {
-			parenDepth++
-		} else if p.curTokenIs(lexer.TokenRParen) {
-			parenDepth--
-		} else if p.curTokenIs(lexer.TokenLBracket) {
-			bracketDepth++
-		} else if p.curTokenIs(lexer.TokenRBracket) {
-			bracketDepth--
-		} else if p.curTokenIs(lexer.TokenLBrace) {
-			braceDepth++
-		} else if p.curTokenIs(lexer.TokenRBrace) {
-			braceDepth--
+		switch p.curToken.Type {
+		case lexer.TokenLParen:
+			closers = append(closers, lexer.TokenRParen)
+		case lexer.TokenLBracket:
+			closers = append(closers, lexer.TokenRBracket)
+		case lexer.TokenLBrace:
+			closers = append(closers, lexer.TokenRBrace)
+		case lexer.TokenRParen, lexer.TokenRBracket, lexer.TokenRBrace:
+			closers = closers[:len(closers)-1]
 		}
 		if literalTok == nil && (p.curTokenIs(lexer.TokenString) || p.curTokenIs(lexer.TokenInt) || p.curTokenIs(lexer.TokenFloat)) {
 			t := p.curToken
 			literalTok = &t
 		}
 		parts = append(parts, p.curToken.Literal)
-		if parenDepth == 0 && bracketDepth == 0 && braceDepth == 0 {
-			if p.peekTokenIs(lexer.TokenComma) || p.peekTokenIs(lexer.TokenRParen) || p.peekTokenIs(lexer.TokenRBracket) || p.peekTokenIs(lexer.TokenRBrace) || p.peekTokenIs(lexer.TokenNewline) || p.peekTokenIs(lexer.TokenEOF) || p.peekTokenIs(lexer.TokenAssign) || p.peekTokenIs(lexer.TokenColon) || (p.peekTokenIs(lexer.TokenIdent) && p.peekToken.Literal == "as") {
+		if len(closers) == 0 {
+			if isTypeAnnotationBoundary(p.peekToken) {
 				break
 			}
 			if p.peekTokenIs(lexer.TokenPipe) {
@@ -790,12 +783,35 @@ func (p *Parser) parseTypeAnnotStringWithLiteral() (string, *lexer.Token) {
 					break
 				}
 			}
+		} else {
+			// Leave a mismatched token for the caller. It can close an enclosing
+			// construct even when it cannot close this annotation.
+			expected := closers[len(closers)-1]
+			switch p.peekToken.Type {
+			case lexer.TokenEOF, lexer.TokenDedent, lexer.TokenRParen, lexer.TokenRBracket, lexer.TokenRBrace:
+				if !p.peekTokenIs(expected) {
+					p.addError(p.peekToken.Line, p.peekToken.Col, "expected %s to close type annotation or case pattern, got %s", expected, lexer.FormatToken(p.peekToken))
+					return normalizeTypeAnnot(parts), literalTok
+				}
+			}
 		}
 		p.nextToken()
 	}
 	annot := normalizeTypeAnnot(parts)
 	p.validateTypeAnnotation(annot, tok.Line, tok.Col)
 	return annot, literalTok
+}
+
+func isTypeAnnotationBoundary(tok lexer.Token) bool {
+	switch tok.Type {
+	case lexer.TokenComma, lexer.TokenRParen, lexer.TokenRBracket, lexer.TokenRBrace,
+		lexer.TokenNewline, lexer.TokenDedent, lexer.TokenEOF, lexer.TokenAssign, lexer.TokenColon:
+		return true
+	case lexer.TokenIdent:
+		return tok.Literal == "as"
+	default:
+		return false
+	}
 }
 
 func (p *Parser) parseBlockBody() []ast.Stmt {
@@ -909,6 +925,7 @@ func (p *Parser) parseMatchExpr() *ast.MatchExpr {
 		if p.curTokenIs(lexer.TokenCase) {
 			cPos := p.curPos()
 			p.nextToken() // consume 'case'
+			caseErrors := len(p.errors)
 			var pattern string
 			var tuplePat *ast.TuplePattern
 
@@ -953,6 +970,11 @@ func (p *Parser) parseMatchExpr() *ast.MatchExpr {
 				}
 			}
 
+			// Pattern readers ordinarily leave the final pattern token in curToken.
+			boundary := p.peekToken
+			if pattern == "" {
+				boundary = p.curToken
+			}
 			if p.curTokenIs(lexer.TokenIdent) && p.curToken.Literal == "as" {
 				p.nextToken() // consume 'as'
 				if p.curTokenIs(lexer.TokenIdent) {
@@ -969,6 +991,17 @@ func (p *Parser) parseMatchExpr() *ast.MatchExpr {
 					p.nextToken()
 				} else {
 					p.addError(p.curToken.Line, p.curToken.Col, "expected identifier after 'as', got %s", lexer.FormatToken(p.curToken))
+				}
+			}
+
+			// With an 'as' binding, the parser has advanced past the name.
+			if pattern != "" && asName != "" {
+				boundary = p.curToken
+			}
+			if len(p.errors) == caseErrors {
+				switch boundary.Type {
+				case lexer.TokenRParen, lexer.TokenRBracket, lexer.TokenRBrace:
+					p.addError(boundary.Line, boundary.Col, "unmatched %s in case pattern", lexer.FormatToken(boundary))
 				}
 			}
 
