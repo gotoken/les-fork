@@ -635,24 +635,21 @@ func makeDictKeyWithVisited(v Value, visited map[any]bool, depth int) DictKey {
 		defer delete(visited, val)
 
 		var sb strings.Builder
-		sb.WriteString("(")
-		for i, el := range val.Elements {
-			if i > 0 {
-				sb.WriteString(",")
-			}
+		if val.IsVariadic {
+			sb.WriteByte('1')
+		} else {
+			sb.WriteByte('0')
+		}
+		// Frame each type and payload by byte length, including nested tuple keys.
+		for _, el := range val.Elements {
 			elemKey := makeDictKeyWithVisited(el, visited, depth+1)
+			sb.WriteString(strconv.Itoa(len(elemKey.Type)))
+			sb.WriteByte(':')
 			sb.WriteString(elemKey.Type)
-			sb.WriteString(":")
+			sb.WriteString(strconv.Itoa(len(elemKey.Key)))
+			sb.WriteByte(':')
 			sb.WriteString(elemKey.Key)
 		}
-		if val.IsVariadic {
-			if len(val.Elements) > 0 {
-				sb.WriteString(",...")
-			} else {
-				sb.WriteString("...")
-			}
-		}
-		sb.WriteString(")")
 		return DictKey{Type: "Tuple", Key: sb.String()}
 	default:
 		return DictKey{Type: fmt.Sprintf("%T", val), Key: val.String()}
