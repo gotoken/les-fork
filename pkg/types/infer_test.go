@@ -3364,6 +3364,7 @@ func TestCallNotHiddenByNonCallableFieldTypes(t *testing.T) {
 		input   string
 		varName string
 		want    string
+		wantErr string
 	}{
 		{
 			name: "outer function call infers exact return type",
@@ -3535,8 +3536,7 @@ struct W:
     def Go():
         b(k: 1)
 r = W(b: 1).Go()`,
-			varName: "r",
-			want:    "Unknown",
+			wantErr: "cannot call non-function type Int",
 		},
 		{
 			name: "narrowing union-callable field f: (() -> Int) | Int to Int does not fall back to outer f",
@@ -3550,8 +3550,7 @@ struct W:
         else:
             nil
 r = W(f: 1).Go()`,
-			varName: "r",
-			want:    "Unknown",
+			wantErr: "cannot call non-function type Int",
 		},
 		{
 			name: "outer generic struct instance variable does not type b[String](...) as Box[String]",
@@ -3632,7 +3631,14 @@ r = W(arr: MyArr()).Go()`,
 				t.Fatalf("parser errors: %v", p.Errors())
 			}
 			inf := NewInferencer()
-			if err := inf.InferProgram(prog); err != nil {
+			err := inf.InferProgram(prog)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("expected error containing %q, got %v", tt.wantErr, err)
+				}
+				return
+			}
+			if err != nil {
 				t.Fatalf("type inference error: %v", err)
 			}
 			got, ok := inf.scope.Lookup(tt.varName)

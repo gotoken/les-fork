@@ -5691,6 +5691,13 @@ func (inf *Inferencer) inferCallWithCalleeType(e ast.Expr, callArgsOrig []ast.Ex
 			return nil, err
 		}
 	}
+	// Reject concrete non-callable values while leaving unresolved callee types alone.
+	switch calleeT.(type) {
+	case PrimType, *TupleType, *DictType:
+		if calleeT != TypeUnknown {
+			return nil, inf.nodeErr(e, "cannot call non-function type %s", calleeT)
+		}
+	}
 	return TypeUnknown, nil
 }
 
