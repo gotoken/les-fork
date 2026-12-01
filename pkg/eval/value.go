@@ -449,16 +449,7 @@ func inspectValueWithContext(v Value, visited map[any]bool, depth int) string {
 		visited[val] = true
 		defer delete(visited, val)
 
-		keys := make([]DictKey, 0, len(val.Entries))
-		for k := range val.Entries {
-			keys = append(keys, k)
-		}
-		sort.Slice(keys, func(i, j int) bool {
-			if keys[i].Type != keys[j].Type {
-				return keys[i].Type < keys[j].Type
-			}
-			return keys[i].Key < keys[j].Key
-		})
+		keys := sortedDictKeys(val.Entries)
 
 		var sb strings.Builder
 		sb.WriteString("{")
@@ -595,12 +586,38 @@ func MakeDictKey(v Value) DictKey {
 	return makeDictKeyWithVisited(v, visited, 0)
 }
 
+func writeFramedDictField(sb *strings.Builder, s string) {
+	sb.WriteString(strconv.Itoa(len(s)))
+	sb.WriteByte(':')
+	sb.WriteString(s)
+}
+
+func sortedDictKeys(entries map[DictKey]Value) []DictKey {
+	keys := make([]DictKey, 0, len(entries))
+	for k := range entries {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].Type != keys[j].Type {
+			return keys[i].Type < keys[j].Type
+		}
+		return keys[i].Key < keys[j].Key
+	})
+	return keys
+}
+
 func makeDictKeyWithVisited(v Value, visited map[any]bool, depth int) DictKey {
 	v = Force(v)
+	if v == nil {
+		return DictKey{Type: "Nil", Key: "nil"}
+	}
 	switch val := v.(type) {
 	case IntValue:
 		return DictKey{Type: "Int", Key: val.String()}
 	case FloatValue:
+		if val == 0 {
+			return DictKey{Type: "Float", Key: "0"}
+		}
 		return DictKey{Type: "Float", Key: fmt.Sprintf("%g", float64(val))}
 	case StringValue:
 		return DictKey{Type: "String", Key: string(val)}
@@ -614,20 +631,32 @@ func makeDictKeyWithVisited(v Value, visited map[any]bool, depth int) DictKey {
 	case NilValue:
 		return DictKey{Type: "Nil", Key: "nil"}
 	case *RegexValue:
+		if val == nil {
+			return DictKey{Type: "Nil", Key: "nil"}
+		}
 		return DictKey{Type: "Regex", Key: fmt.Sprintf("%d:%s:%s", len(val.Pattern), val.Pattern, val.Flags)}
 	case *MatchValue:
-		var sb strings.Builder
-		sb.WriteString(fmt.Sprintf("%d:%s:", len(val.Target), val.Target))
-		if val.Regex != nil {
-			sb.WriteString(fmt.Sprintf("%d:%s:%s:", len(val.Regex.Pattern), val.Regex.Pattern, val.Regex.Flags))
-		} else {
-			sb.WriteString("0:::")
+		if val == nil {
+			return DictKey{Type: "Nil", Key: "nil"}
 		}
+		var sb strings.Builder
+		writeFramedDictField(&sb, val.Target)
+		if val.Regex != nil {
+			sb.WriteByte('1')
+			writeFramedDictField(&sb, val.Regex.Pattern)
+			writeFramedDictField(&sb, val.Regex.Flags)
+		} else {
+			sb.WriteByte('0')
+		}
+		sb.WriteByte(':')
 		for _, sp := range val.Spans {
 			sb.WriteString(fmt.Sprintf("[%d,%d]", sp[0], sp[1]))
 		}
 		return DictKey{Type: "Match", Key: sb.String()}
 	case *TupleValue:
+		if val == nil {
+			return DictKey{Type: "Nil", Key: "nil"}
+		}
 		if visited[val] || depth > maxInspectDepth {
 			return DictKey{Type: "Tuple", Key: "(...)"}
 		}
@@ -643,14 +672,80 @@ func makeDictKeyWithVisited(v Value, visited map[any]bool, depth int) DictKey {
 		// Frame each type and payload by byte length, including nested tuple keys.
 		for _, el := range val.Elements {
 			elemKey := makeDictKeyWithVisited(el, visited, depth+1)
-			sb.WriteString(strconv.Itoa(len(elemKey.Type)))
-			sb.WriteByte(':')
-			sb.WriteString(elemKey.Type)
-			sb.WriteString(strconv.Itoa(len(elemKey.Key)))
-			sb.WriteByte(':')
-			sb.WriteString(elemKey.Key)
+			writeFramedDictField(&sb, elemKey.Type)
+			writeFramedDictField(&sb, elemKey.Key)
 		}
 		return DictKey{Type: "Tuple", Key: sb.String()}
+	case *DictValue:
+		if val == nil {
+			return DictKey{Type: "Nil", Key: "nil"}
+		}
+		if visited[val] || depth > maxInspectDepth {
+			return DictKey{Type: "Dict", Key: "{...}"}
+		}
+		visited[val] = true
+		defer delete(visited, val)
+
+		keys := sortedDictKeys(val.Entries)
+		var sb strings.Builder
+		sb.WriteString(strconv.Itoa(len(keys)))
+		sb.WriteByte(':')
+		for _, dk := range keys {
+			writeFramedDictField(&sb, dk.Type)
+			writeFramedDictField(&sb, dk.Key)
+			valKey := makeDictKeyWithVisited(val.Entries[dk], visited, depth+1)
+			writeFramedDictField(&sb, valKey.Type)
+			writeFramedDictField(&sb, valKey.Key)
+		}
+		return DictKey{Type: "Dict", Key: sb.String()}
+	case *StructInstance:
+		if val == nil {
+			return DictKey{Type: "Nil", Key: "nil"}
+		}
+		if visited[val] || depth > maxInspectDepth {
+			return DictKey{Type: "Struct", Key: "(...)"}
+		}
+		visited[val] = true
+		defer delete(visited, val)
+
+		// Opaque handles (e.g. signal constants, term streams/states, rand, bufio) attach
+		// instance-specific methods without declared fields and rely on pointer identity.
+		if val.Def == nil || (len(val.Def.FieldOrder) == 0 && len(val.Def.EmbeddedNames) == 0 && len(val.Fields) > 0) {
+			return DictKey{Type: "Struct", Key: fmt.Sprintf("ptr:%p", val)}
+		}
+
+		defOrigin := val.Def
+		if defOrigin.Origin != nil {
+			defOrigin = defOrigin.Origin
+		}
+		if len(val.TypeArgs) == 0 && len(val.Def.TypeParams) > 0 {
+			inferStructInstanceTypeArgs(val)
+		}
+
+		var sb strings.Builder
+		sb.WriteString("val:")
+		writeFramedDictField(&sb, fmt.Sprintf("%p", defOrigin))
+		sb.WriteString(strconv.Itoa(len(val.TypeArgs)))
+		sb.WriteByte(':')
+		for _, ta := range val.TypeArgs {
+			writeFramedDictField(&sb, ta)
+		}
+		sb.WriteString(strconv.Itoa(len(val.Def.FieldOrder)))
+		sb.WriteByte(':')
+		for _, fName := range val.Def.FieldOrder {
+			writeFramedDictField(&sb, fName)
+			if fVal, ok := val.Fields[fName]; ok && fVal != nil {
+				sb.WriteByte('1')
+				fKey := makeDictKeyWithVisited(fVal, visited, depth+1)
+				writeFramedDictField(&sb, fKey.Type)
+				writeFramedDictField(&sb, fKey.Key)
+			} else {
+				sb.WriteByte('0')
+			}
+		}
+		return DictKey{Type: "Struct", Key: sb.String()}
+	case *Closure, *BuiltinFunc, *ModuleValue, *StructDefValue, *InterfaceDefValue:
+		return DictKey{Type: fmt.Sprintf("%T", val), Key: fmt.Sprintf("%p", val)}
 	default:
 		return DictKey{Type: fmt.Sprintf("%T", val), Key: val.String()}
 	}
@@ -699,16 +794,7 @@ func (d *DictValue) stringWithVisited(visited map[any]bool, depth int) string {
 	visited[d] = true
 	defer delete(visited, d)
 
-	keys := make([]DictKey, 0, len(d.Entries))
-	for k := range d.Entries {
-		keys = append(keys, k)
-	}
-	sort.Slice(keys, func(i, j int) bool {
-		if keys[i].Type != keys[j].Type {
-			return keys[i].Type < keys[j].Type
-		}
-		return keys[i].Key < keys[j].Key
-	})
+	keys := sortedDictKeys(d.Entries)
 
 	var sb strings.Builder
 	sb.WriteString("{")
