@@ -2977,11 +2977,6 @@ func (inf *Inferencer) inferIdentCallee(id *ast.Identifier) (Type, error) {
 			}
 			return outerT, nil
 		}
-		// A struct-typed field (e.g. named field `b: Base`) holds an instance,
-		// not a constructor; do not type-check `b(...)` as constructing `Base`.
-		if _, isStructField := t.(*StructType); isStructField {
-			return TypeUnknown, nil
-		}
 	}
 	return t, nil
 }
@@ -3580,7 +3575,7 @@ func (inf *Inferencer) inferExprInternal(expr ast.Expr) (Type, error) {
 		if err != nil {
 			return nil, err
 		}
-		return inf.inferCallWithCalleeType(e, e.Args, e.Block, calleeT)
+		return inf.inferCallWithCalleeType(e, e.Callee, e.Args, e.Block, calleeT)
 	case *ast.MemberAccessExpr:
 		targetT, err := inf.inferExpr(e.Target)
 		if err != nil {
@@ -5211,12 +5206,83 @@ func (inf *Inferencer) inferTupleMethodCall(e ast.Expr, targetT Type, member str
 	return nil, false, nil
 }
 
-func (inf *Inferencer) inferCallWithCalleeType(e ast.Expr, callArgsOrig []ast.Expr, block *ast.BlockLiteral, calleeT Type) (Type, error) {
-	effCalleeT := calleeT
-	if tp, ok := calleeT.(*TypeParamType); ok && tp.Constraint != nil {
-		effCalleeT = tp.Constraint
+// isTypeConstructorCallee reports whether callee statically names a type
+// definition (struct/interface) rather than a value expression holding an instance.
+func (inf *Inferencer) isTypeConstructorCallee(callee ast.Expr) bool {
+	if inf == nil || callee == nil {
+		return false
 	}
-	if st, ok := effCalleeT.(*StructType); ok {
+	switch c := callee.(type) {
+	case *ast.Identifier:
+		if inf.SkipFieldScope != nil && inf.SkipFieldScope[c] {
+			_, outerSc, found := inf.scope.lookupBeyondFieldsWithScope(c.Name)
+			return found && outerSc.typeNames[c.Name]
+		}
+		_, sc, ok := inf.scope.lookupWithScope(c.Name)
+		return ok && sc.typeNames[c.Name]
+	case *ast.ModuleAccessExpr:
+		if mod, ok := inf.modules[c.Module]; ok && mod.Types != nil {
+			_, isType := mod.Types[c.Member]
+			return isType
+		}
+		return false
+	case *ast.IndexExpr:
+		if c.TypeArg == "" {
+			return false
+		}
+		return inf.isTypeConstructorCallee(c.Target)
+	case *ast.TypeInstExpr:
+		return inf.isTypeConstructorCallee(c.Target)
+	default:
+		return false
+	}
+}
+
+// canValueBeCallableType reports whether any runtime value of type t can be called.
+func canValueBeCallableType(t Type, visited map[*TypeParamType]bool) bool {
+	if t == nil || t == TypeUnknown {
+		return true
+	}
+	switch typ := t.(type) {
+	case PrimType:
+		return typ == TypeUnknown
+	case *TupleType, *DictType, *StructType, *ModuleType:
+		return false
+	case *FuncType, *TypeVar:
+		return true
+	case *InterfaceType:
+		// Function values only provide built-in Inspect/Type methods; interfaces
+		// requiring any other method cannot be satisfied by a callable value.
+		return ImplementsInterface(&FuncType{Arg: TypeUnknown, Ret: TypeUnknown}, typ)
+	case *TypeParamType:
+		if typ.Constraint == nil || visited[typ] {
+			return true
+		}
+		if visited == nil {
+			visited = make(map[*TypeParamType]bool)
+		}
+		visited[typ] = true
+		return canValueBeCallableType(typ.Constraint, visited)
+	case *UnionType:
+		for _, m := range typ.Members {
+			if canValueBeCallableType(m, visited) {
+				return true
+			}
+		}
+		return false
+	default:
+		return true
+	}
+}
+
+func (inf *Inferencer) inferCallWithCalleeType(e ast.Expr, calleeExpr ast.Expr, callArgsOrig []ast.Expr, block *ast.BlockLiteral, calleeT Type) (Type, error) {
+	effCalleeT := calleeT
+	calleeTP, isTypeParam := calleeT.(*TypeParamType)
+	if isTypeParam && calleeTP.Constraint != nil {
+		effCalleeT = calleeTP.Constraint
+	}
+	isConstructor := !isTypeParam && inf.isTypeConstructorCallee(calleeExpr)
+	if st, ok := effCalleeT.(*StructType); ok && isConstructor {
 		if len(st.TypeParams) > 0 && len(st.TypeArgs) == 0 {
 			bindings := make(map[string]Type)
 			argStartIdx := 0
@@ -5461,7 +5527,7 @@ func (inf *Inferencer) inferCallWithCalleeType(e ast.Expr, callArgsOrig []ast.Ex
 		}
 		return st, nil
 	}
-	if iface, ok := effCalleeT.(*InterfaceType); ok && iface.Name == "Error" {
+	if iface, ok := effCalleeT.(*InterfaceType); ok && iface == BuiltinErrorIface && isConstructor {
 		for _, argExpr := range callArgsOrig {
 			if _, err := inf.inferExpr(argExpr); err != nil {
 				return nil, err
@@ -5691,12 +5757,14 @@ func (inf *Inferencer) inferCallWithCalleeType(e ast.Expr, callArgsOrig []ast.Ex
 			return nil, err
 		}
 	}
-	// Reject concrete non-callable values while leaving unresolved callee types alone.
-	switch calleeT.(type) {
-	case PrimType, *TupleType, *DictType:
-		if calleeT != TypeUnknown {
-			return nil, inf.nodeErr(e, "cannot call non-function type %s", calleeT)
-		}
+	// Reject non-callable types (primitives, tuples, dicts, struct/error instances,
+	// non-Error interface definitions or non-callable interfaces, non-callable-only
+	// unions, and type parameters constrained to non-callable types).
+	if iface, isIface := effCalleeT.(*InterfaceType); isConstructor && isIface && iface != BuiltinErrorIface {
+		return nil, inf.nodeErr(e, "cannot call non-function type %s", calleeT)
+	}
+	if !isConstructor && !canValueBeCallableType(calleeT, nil) {
+		return nil, inf.nodeErr(e, "cannot call non-function type %s", calleeT)
 	}
 	return TypeUnknown, nil
 }
@@ -5860,6 +5928,10 @@ func (inf *Inferencer) inferOptionalChainExpr(e *ast.OptionalChainExpr) (Type, e
 
 	for i := 0; i < len(steps); i++ {
 		step := steps[i]
+		var stepCalleeExpr ast.Expr
+		if i == 0 {
+			stepCalleeExpr = base
+		}
 		switch s := step.(type) {
 		case *ast.SafeMemberAccessExpr:
 			curT, err = narrowForSafe(s, curT)
@@ -5939,12 +6011,12 @@ func (inf *Inferencer) inferOptionalChainExpr(e *ast.OptionalChainExpr) (Type, e
 			if err != nil {
 				return nil, err
 			}
-			curT, err = inf.inferCallWithCalleeType(s, s.Args, s.Block, curT)
+			curT, err = inf.inferCallWithCalleeType(s, stepCalleeExpr, s.Args, s.Block, curT)
 			if err != nil {
 				return nil, err
 			}
 		case *ast.CallExpr:
-			curT, err = inf.inferCallWithCalleeType(s, s.Args, s.Block, curT)
+			curT, err = inf.inferCallWithCalleeType(s, stepCalleeExpr, s.Args, s.Block, curT)
 			if err != nil {
 				return nil, err
 			}

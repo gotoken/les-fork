@@ -3461,8 +3461,7 @@ struct W:
     def Go():
         b(k: 1)
 r = W(b: Base(k: 1)).Go()`,
-			varName: "r",
-			want:    "Unknown",
+			wantErr: "cannot call non-function type Base",
 		},
 		{
 			name: "union-callable field does not inherit outer function return type",
@@ -3512,7 +3511,7 @@ r = W(mk: 1).Go()`,
 			want:    "Base",
 		},
 		{
-			name: "if narrowing on b: Base | Nil does not treat b(...) as Base constructor",
+			name: "if narrowing on b: Base | Nil does not treat b(...) as constructor",
 			input: `struct Base:
     k: Int
 struct W:
@@ -3523,8 +3522,7 @@ struct W:
         else:
             nil
 r = W(b: nil).Go()`,
-			varName: "r",
-			want:    "Unknown",
+			wantErr: "cannot call non-function type Base",
 		},
 		{
 			name: "outer struct instance variable does not type b(...) as constructor",
