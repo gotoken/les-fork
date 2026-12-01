@@ -592,6 +592,19 @@ func writeFramedDictField(sb *strings.Builder, s string) {
 	sb.WriteString(s)
 }
 
+func writeStructDefKey(sb *strings.Builder, def *StructDefValue, typeArgs []string) {
+	defOrigin := def
+	if defOrigin.Origin != nil {
+		defOrigin = defOrigin.Origin
+	}
+	writeFramedDictField(sb, fmt.Sprintf("%p", defOrigin))
+	sb.WriteString(strconv.Itoa(len(typeArgs)))
+	sb.WriteByte(':')
+	for _, ta := range typeArgs {
+		writeFramedDictField(sb, ta)
+	}
+}
+
 func sortedDictKeys(entries map[DictKey]Value) []DictKey {
 	keys := make([]DictKey, 0, len(entries))
 	for k := range entries {
@@ -714,22 +727,13 @@ func makeDictKeyWithVisited(v Value, visited map[any]bool, depth int) DictKey {
 			return DictKey{Type: "Struct", Key: fmt.Sprintf("ptr:%p", val)}
 		}
 
-		defOrigin := val.Def
-		if defOrigin.Origin != nil {
-			defOrigin = defOrigin.Origin
-		}
 		if len(val.TypeArgs) == 0 && len(val.Def.TypeParams) > 0 {
 			inferStructInstanceTypeArgs(val)
 		}
 
 		var sb strings.Builder
 		sb.WriteString("val:")
-		writeFramedDictField(&sb, fmt.Sprintf("%p", defOrigin))
-		sb.WriteString(strconv.Itoa(len(val.TypeArgs)))
-		sb.WriteByte(':')
-		for _, ta := range val.TypeArgs {
-			writeFramedDictField(&sb, ta)
-		}
+		writeStructDefKey(&sb, val.Def, val.TypeArgs)
 		sb.WriteString(strconv.Itoa(len(val.Def.FieldOrder)))
 		sb.WriteByte(':')
 		for _, fName := range val.Def.FieldOrder {
@@ -744,7 +748,14 @@ func makeDictKeyWithVisited(v Value, visited map[any]bool, depth int) DictKey {
 			}
 		}
 		return DictKey{Type: "Struct", Key: sb.String()}
-	case *Closure, *BuiltinFunc, *ModuleValue, *StructDefValue, *InterfaceDefValue:
+	case *StructDefValue:
+		if val == nil {
+			return DictKey{Type: "Nil", Key: "nil"}
+		}
+		var sb strings.Builder
+		writeStructDefKey(&sb, val, val.TypeArgs)
+		return DictKey{Type: fmt.Sprintf("%T", val), Key: sb.String()}
+	case *Closure, *BuiltinFunc, *ModuleValue, *InterfaceDefValue:
 		return DictKey{Type: fmt.Sprintf("%T", val), Key: fmt.Sprintf("%p", val)}
 	default:
 		return DictKey{Type: fmt.Sprintf("%T", val), Key: val.String()}

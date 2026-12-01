@@ -240,3 +240,61 @@ print d.Len(), " ", d[fn1], " ", d[fn2], " ", d[(fn1,)], " ", d[(fn2,)]
 		t.Fatalf("expected distinct DictKeys for nil vs empty Regex MatchValue, got identical %v", MakeDictKey(mNil))
 	}
 }
+
+func TestDictKeySpecializedDefsCyclicAndEmptyStructs(t *testing.T) {
+	code := `
+struct Box[T]:
+    v: T
+
+d_defs = {Box[Int]: "int", Box[String]: "str", Box: "raw"}
+
+struct Node:
+    v: Int
+    next: Node | Nil
+
+n1 = Node(1, n1)
+n2 = Node(1, n2)
+n3 = Node(2, n3)
+d_cyc = {n1: "one", n3: "two"}
+
+struct GNode[T]:
+    v: T
+    next: GNode[T] | Nil
+
+gn1 = GNode[Int](1, gn1)
+gn2 = GNode(1, gn2)
+d_gcyc = {gn1: "first", gn2: "second"}
+
+struct EmptyA:
+    def Kind(self) -> Int:
+        1
+
+struct EmptyB:
+    def Kind(self) -> Int:
+        1
+
+d_empty = {EmptyA(): "a", EmptyB(): "b"}
+
+print d_defs.Len(), " ", d_defs[Box[Int]], " ", d_defs[Box[String]], " ", d_defs[Box], "|"
+print d_cyc.Len(), " ", d_cyc[n2], " ", d_cyc[n3], "|"
+print d_gcyc.Len(), " ", d_gcyc[gn1], "|"
+print d_empty.Len(), " ", d_empty[EmptyA()], " ", d_empty[EmptyB()]
+`
+	out, err := runLesCode(code)
+	if err != nil {
+		t.Fatalf("run failed: %v", err)
+	}
+	want := "3 int str raw|2 one two|1 second|2 a b"
+	if out != want {
+		t.Fatalf("expected %q, got %q", want, out)
+	}
+}
+
+func TestDictKeyBinaryBytesNulBoundaries(t *testing.T) {
+	k1 := MakeDictKey(&TupleValue{Elements: []Value{BytesValue("a\x00,Bytes:b"), BytesValue("c")}})
+	k2 := MakeDictKey(&TupleValue{Elements: []Value{BytesValue("a\x00"), BytesValue("b,Bytes:c")}})
+	k3 := MakeDictKey(&TupleValue{Elements: []Value{StringValue("a\x00,Bytes:b"), StringValue("c")}})
+	if k1 == k2 || k1 == k3 || k2 == k3 {
+		t.Fatalf("expected distinct keys for binary Bytes and String tuples, got k1=%v k2=%v k3=%v", k1, k2, k3)
+	}
+}
