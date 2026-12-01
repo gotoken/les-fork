@@ -740,7 +740,12 @@ func (p *Parser) parseFuncParams() ([]ast.FuncParam, *ast.FuncParam) {
 }
 
 func (p *Parser) parseTypeAnnotString() string {
+	tok := p.curToken
+	prevErrors := len(p.errors)
 	annot, _ := p.parseTypeAnnotStringWithLiteral()
+	if annot == "" && len(p.errors) == prevErrors {
+		p.addError(tok.Line, tok.Col, "expected type annotation, got %s", lexer.FormatToken(tok))
+	}
 	return annot
 }
 
@@ -758,16 +763,7 @@ func (p *Parser) parseTypeAnnotStringWithLiteral() (string, *lexer.Token) {
 		if len(closers) == 0 && (isTypeAnnotationBoundary(p.curToken) || p.curTokenIs(lexer.TokenSemicolon)) {
 			break
 		}
-		switch p.curToken.Type {
-		case lexer.TokenLParen:
-			closers = append(closers, lexer.TokenRParen)
-		case lexer.TokenLBracket:
-			closers = append(closers, lexer.TokenRBracket)
-		case lexer.TokenLBrace:
-			closers = append(closers, lexer.TokenRBrace)
-		case lexer.TokenRParen, lexer.TokenRBracket, lexer.TokenRBrace:
-			closers = closers[:len(closers)-1]
-		}
+		closers = updateDelimiterClosers(closers, p.curToken.Type)
 		if literalTok == nil && (p.curTokenIs(lexer.TokenString) || p.curTokenIs(lexer.TokenInt) || p.curTokenIs(lexer.TokenFloat)) {
 			t := p.curToken
 			literalTok = &t
@@ -783,23 +779,67 @@ func (p *Parser) parseTypeAnnotStringWithLiteral() (string, *lexer.Token) {
 					break
 				}
 			}
-		} else {
+		} else if p.checkPeekDelimiterMismatch(closers, "type annotation or case pattern") {
 			// Leave a mismatched token for the caller. It can close an enclosing
 			// construct even when it cannot close this annotation.
-			expected := closers[len(closers)-1]
-			switch p.peekToken.Type {
-			case lexer.TokenEOF, lexer.TokenDedent, lexer.TokenRParen, lexer.TokenRBracket, lexer.TokenRBrace:
-				if !p.peekTokenIs(expected) {
-					p.addError(p.peekToken.Line, p.peekToken.Col, "expected %s to close type annotation or case pattern, got %s", expected, lexer.FormatToken(p.peekToken))
-					return normalizeTypeAnnot(parts), literalTok
-				}
-			}
+			return normalizeTypeAnnot(parts), literalTok
 		}
 		p.nextToken()
 	}
 	annot := normalizeTypeAnnot(parts)
 	p.validateTypeAnnotation(annot, tok.Line, tok.Col)
 	return annot, literalTok
+}
+
+func updateDelimiterClosers(closers []lexer.TokenType, tokType lexer.TokenType) []lexer.TokenType {
+	switch tokType {
+	case lexer.TokenLParen:
+		return append(closers, lexer.TokenRParen)
+	case lexer.TokenLBracket:
+		return append(closers, lexer.TokenRBracket)
+	case lexer.TokenLBrace:
+		return append(closers, lexer.TokenRBrace)
+	case lexer.TokenRParen, lexer.TokenRBracket, lexer.TokenRBrace:
+		if len(closers) > 0 {
+			return closers[:len(closers)-1]
+		}
+	}
+	return closers
+}
+
+func (p *Parser) checkPeekDelimiterMismatch(closers []lexer.TokenType, context string) bool {
+	if len(closers) == 0 {
+		return false
+	}
+	expected := closers[len(closers)-1]
+	switch p.peekToken.Type {
+	case lexer.TokenEOF, lexer.TokenDedent, lexer.TokenRParen, lexer.TokenRBracket, lexer.TokenRBrace:
+		if !p.peekTokenIs(expected) {
+			p.addError(p.peekToken.Line, p.peekToken.Col, "expected %s to close %s, got %s", expected, context, lexer.FormatToken(p.peekToken))
+			return true
+		}
+	}
+	return false
+}
+
+func isIsExprTypeToken(t lexer.TokenType) bool {
+	switch t {
+	case lexer.TokenIdent, lexer.TokenNil, lexer.TokenBool, lexer.TokenPipe,
+		lexer.TokenLParen, lexer.TokenLBracket, lexer.TokenLBrace,
+		lexer.TokenDot, lexer.TokenColonColon, lexer.TokenArrow, lexer.TokenRegex:
+		return true
+	default:
+		return false
+	}
+}
+
+func isIsExprContinuationToken(t lexer.TokenType) bool {
+	switch t {
+	case lexer.TokenPipe, lexer.TokenDot, lexer.TokenColonColon, lexer.TokenArrow:
+		return true
+	default:
+		return false
+	}
 }
 
 func isTypeAnnotationBoundary(tok lexer.Token) bool {
@@ -995,7 +1035,7 @@ func (p *Parser) parseMatchExpr() *ast.MatchExpr {
 			}
 
 			// With an 'as' binding, the parser has advanced past the name.
-			if pattern != "" && asName != "" {
+			if asName != "" {
 				boundary = p.curToken
 			}
 			if len(p.errors) == caseErrors {
@@ -2371,45 +2411,35 @@ func (p *Parser) parseInfix(left ast.Expr) ast.Expr {
 		tok := p.curToken
 		p.nextToken() // consume 'is'
 		var typeParts []string
-		parenDepth := 0
-		bracketDepth := 0
-		braceDepth := 0
+		var closers []lexer.TokenType
+		delimiterError := false
 		for {
-			if parenDepth == 0 && bracketDepth == 0 && braceDepth == 0 {
-				if !p.curTokenIs(lexer.TokenIdent) && !p.curTokenIs(lexer.TokenNil) && !p.curTokenIs(lexer.TokenBool) && !p.curTokenIs(lexer.TokenPipe) && !p.curTokenIs(lexer.TokenLParen) && !p.curTokenIs(lexer.TokenLBracket) && !p.curTokenIs(lexer.TokenLBrace) && !p.curTokenIs(lexer.TokenDot) && !p.curTokenIs(lexer.TokenColonColon) && !p.curTokenIs(lexer.TokenArrow) && !p.curTokenIs(lexer.TokenRegex) {
-					break
-				}
+			if len(closers) == 0 && !isIsExprTypeToken(p.curToken.Type) {
+				break
 			}
-			if p.curTokenIs(lexer.TokenLParen) {
-				parenDepth++
-			} else if p.curTokenIs(lexer.TokenRParen) {
-				parenDepth--
-			} else if p.curTokenIs(lexer.TokenLBracket) {
-				bracketDepth++
-			} else if p.curTokenIs(lexer.TokenRBracket) {
-				bracketDepth--
-			} else if p.curTokenIs(lexer.TokenLBrace) {
-				braceDepth++
-			} else if p.curTokenIs(lexer.TokenRBrace) {
-				braceDepth--
-			}
+			closers = updateDelimiterClosers(closers, p.curToken.Type)
 			typeParts = append(typeParts, p.curToken.Literal)
-			if parenDepth == 0 && bracketDepth == 0 && braceDepth == 0 {
-				if p.curTokenIs(lexer.TokenPipe) || p.curTokenIs(lexer.TokenDot) || p.curTokenIs(lexer.TokenColonColon) || p.curTokenIs(lexer.TokenArrow) {
+			if len(closers) == 0 {
+				if isIsExprContinuationToken(p.curToken.Type) {
 					// Must continue to next component
-				} else if p.peekTokenIs(lexer.TokenPipe) || p.peekTokenIs(lexer.TokenDot) || p.peekTokenIs(lexer.TokenColonColon) || p.peekTokenIs(lexer.TokenArrow) || p.peekTokenIs(lexer.TokenLBracket) {
-					// Continue if followed by '|', '.', '->', or '[' (to capture invalid brackets for error reporting)
+				} else if isIsExprContinuationToken(p.peekToken.Type) || p.peekTokenIs(lexer.TokenLBracket) {
+					// Continue if followed by '|', '.', '::', '->', or '[' (to capture invalid brackets for error reporting)
 				} else {
 					break
 				}
+			} else if p.checkPeekDelimiterMismatch(closers, "type expression") {
+				delimiterError = true
+				break
 			}
 			p.nextToken()
 		}
-		if len(typeParts) == 0 {
+		if len(typeParts) == 0 && !delimiterError {
 			p.addError(tok.Line, tok.Col, "expected type annotation or pattern after 'is'")
 		}
 		annot := normalizeTypeAnnot(typeParts)
-		p.validateTypeAnnotation(annot, tok.Line, tok.Col)
+		if !delimiterError {
+			p.validateTypeAnnotation(annot, tok.Line, tok.Col)
+		}
 		return &ast.IsExpr{
 			Position:  pos,
 			Expr:      left,
@@ -3109,8 +3139,9 @@ func (p *Parser) parseTypeParams() []ast.TypeParam {
 		if p.peekTokenIs(lexer.TokenAssign) {
 			p.nextToken() // advance to '='
 			p.nextToken() // advance to default type start
+			errBefore := len(p.errors)
 			tp.Default = p.parseTypeAnnotString()
-			if tp.Default == "" {
+			if tp.Default == "" && len(p.errors) == errBefore {
 				p.addError(p.curToken.Line, p.curToken.Col, "expected default type after '=' for type parameter '%s'", tp.Name)
 			}
 			seenDefault = true
