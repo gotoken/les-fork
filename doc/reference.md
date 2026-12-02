@@ -322,7 +322,7 @@ interface Error:
     def Message(): String
     def Inspect(): String
 ```
-- **Implicit Satisfaction**: Standard error instances created via the built-in `Error(msg)` function satisfy `Error`. In addition, any user-defined `struct` implementing `Message(): String` (or `Error(): String`) automatically satisfies `Error` structurally without explicit declarations.
+- **Implicit Satisfaction**: Standard error instances created via the built-in `Error(msg)` function satisfy `Error`. In addition, any user-defined `struct` implementing both `Message(): String` and `Inspect(): String` automatically satisfies `Error` structurally without explicit declarations.
 - **Usage**: Extensively used in union return types (`Type | Error`) and type-narrowing expressions (`val is Error` or `match val: case Error:`).
 
 ### `interface Indexable[K, V]`

@@ -847,7 +847,7 @@ match res:
 ```
 
 ### Duck Typing Custom Errors
-Any user-defined struct providing `Message(): String` (or `Error(): String`) automatically satisfies `Error` structurally without explicit declarations:
+Any user-defined struct providing both `Message(): String` and `Inspect(): String` automatically satisfies `Error` structurally without explicit declarations. The same rule applies to static type checking and to `is Error`, `match`, and `else` at runtime:
 ```python
 struct ParseError:
     line: Int
