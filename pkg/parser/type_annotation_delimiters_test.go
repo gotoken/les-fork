@@ -16,7 +16,7 @@ func TestTypeAnnotationDelimiterErrors(t *testing.T) {
 	}{
 		{"unclosed variable annotation", "t:(", "expected ')' to close"},
 		{"unclosed case pattern", "match v:\n    case [", "expected ']' to close"},
-		{"wrong closer in parenthesized annotation", "(x: In{)", "expected '}' to close"},
+		{"wrong closer in parenthesized annotation", "t: (In{) = 0", "expected '}' to close"},
 		{"crossed delimiters with equal counts", "t: ([Int)] = 0", "expected ']' to close"},
 		{"wrong closer in case pattern", "match v:\n    case {String: [Int}:\n        1", "expected ']' to close"},
 		{"case pattern starts with closer", "match v:\n    case ):\n        1", "unmatched ')' in case pattern"},
