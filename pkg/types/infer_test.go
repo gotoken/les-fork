@@ -1643,23 +1643,31 @@ interface ExplicitSelfInt:
 interface Adder:
     +(other: Int): Int
 
-var neg: Negatable = 42
-var add: Adder = 42
-var es: ExplicitSelf = S(val: 10)
-var esi: ExplicitSelfInt = 42
+neg: Negatable = 42
+add: Adder = 42
+es: ExplicitSelf = S(val: 10)
+esi: ExplicitSelfInt = 42
 `
-	progIface := parser.NewParser(lexer.NewLexer(testIfaceCode)).ParseProgram()
+	pIface := parser.NewParser(lexer.NewLexer(testIfaceCode))
+	progIface := pIface.ParseProgram()
+	if len(pIface.Errors()) > 0 {
+		t.Fatalf("unexpected parser errors: %v", pIface.Errors())
+	}
 	infIface := NewInferencer()
 	if err := infIface.InferProgram(progIface); err != nil {
 		t.Fatalf("unexpected type error: %v", err)
 	}
 
 	badIfaceCodes := []string{
-		"interface BadStringer:\n    String(x: String): String\nvar bs: BadStringer = 42",
-		"interface StrBitAnd:\n    &(other: String): Int\nvar sba: StrBitAnd = 42",
+		"interface BadStringer:\n    String(x: String): String\nbs: BadStringer = 42",
+		"interface StrBitAnd:\n    &(other: String): Int\nsba: StrBitAnd = 42",
 	}
 	for _, bad := range badIfaceCodes {
-		p := parser.NewParser(lexer.NewLexer(bad)).ParseProgram()
+		pr := parser.NewParser(lexer.NewLexer(bad))
+		p := pr.ParseProgram()
+		if len(pr.Errors()) > 0 {
+			t.Fatalf("unexpected parser errors for %q: %v", bad, pr.Errors())
+		}
 		i := NewInferencer()
 		if err := i.InferProgram(p); err == nil {
 			t.Fatalf("expected type error for %q, got nil", bad)

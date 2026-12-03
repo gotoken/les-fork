@@ -160,10 +160,14 @@ struct MultiWithShadow:
     m2::Base
     Base: Int = 99
 
-m = MultiWithShadow(Base = 42)
+m = MultiWithShadow(Base: 42)
 res = m.Base
 `
-	prog2 := parser.NewParser(lexer.NewLexer(script2)).ParseProgram()
+	p2 := parser.NewParser(lexer.NewLexer(script2))
+	prog2 := p2.ParseProgram()
+	if len(p2.Errors()) > 0 {
+		t.Fatalf("unexpected parser errors: %v", p2.Errors())
+	}
 	_, err = ev2.EvalProgram(prog2)
 	if err != nil {
 		t.Fatalf("expected shadowing to resolve ambiguous selector, got: %v", err)
