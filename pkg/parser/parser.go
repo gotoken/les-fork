@@ -48,6 +48,8 @@ type Parser struct {
 	inParenOmissionCall bool
 	atStatementStart    bool
 	inClosureDepth      int
+	wrappedExprs        map[ast.Expr]bool
+	pipeBlockCalls      map[*ast.CallExpr]bool
 }
 
 func NewParser(l *lexer.Lexer) *Parser {
@@ -1494,7 +1496,7 @@ func (p *Parser) parseUnpackDeclWithoutParen() *ast.UnpackDecl {
 }
 
 func (p *Parser) finishExprStmt(prevErrors int, expr ast.Expr) {
-	if exprEndsWithBlock(expr) {
+	if p.exprEndsWithBlock(expr) {
 		p.skipNewlines()
 		return
 	}
@@ -1605,21 +1607,21 @@ func (p *Parser) parseBreakStmt() *ast.BreakStmt {
 	return &ast.BreakStmt{Position: pos, Value: val}
 }
 
-func stmtEndsWithBlock(stmt ast.Stmt) bool {
+func (p *Parser) stmtEndsWithBlock(stmt ast.Stmt) bool {
 	switch s := stmt.(type) {
 	case *ast.ExprStmt:
-		return exprEndsWithBlock(s.Value)
+		return p.exprEndsWithBlock(s.Value)
 	case *ast.ReturnStmt:
-		return exprEndsWithBlock(s.Value)
+		return p.exprEndsWithBlock(s.Value)
 	case *ast.BreakStmt:
-		return exprEndsWithBlock(s.Value)
+		return p.exprEndsWithBlock(s.Value)
 	default:
 		return false
 	}
 }
 
-func exprEndsWithBlock(expr ast.Expr) bool {
-	if expr == nil {
+func (p *Parser) exprEndsWithBlock(expr ast.Expr) bool {
+	if expr == nil || p.wrappedExprs[expr] {
 		return false
 	}
 	switch e := expr.(type) {
@@ -1629,18 +1631,26 @@ func exprEndsWithBlock(expr ast.Expr) bool {
 		if e == nil || e.WrappedInParens {
 			return false
 		}
-		if e.Block != nil {
+		if e.Block != nil || p.pipeBlockCalls[e] {
 			return true
 		}
-		return e.ParenOmitted && len(e.Args) > 0 && exprEndsWithBlock(e.Args[len(e.Args)-1])
+		return e.ParenOmitted && len(e.Args) > 0 && p.exprEndsWithBlock(e.Args[len(e.Args)-1])
 	case *ast.SafeCallExpr:
 		return e != nil && e.Block != nil
 	case *ast.OptionalChainExpr:
-		return e != nil && !e.WrappedInParens && exprEndsWithBlock(e.Expr)
+		return e != nil && !e.WrappedInParens && p.exprEndsWithBlock(e.Expr)
 	case *ast.CoalesceExpr:
-		return e != nil && exprEndsWithBlock(e.Right)
+		return e != nil && p.exprEndsWithBlock(e.Right)
+	case *ast.BinaryExpr:
+		return e != nil && p.exprEndsWithBlock(e.Right)
+	case *ast.UnaryExpr:
+		return e != nil && p.exprEndsWithBlock(e.Expr)
+	case *ast.ForceExpr:
+		return e != nil && p.exprEndsWithBlock(e.Expr)
+	case *ast.TernaryExpr:
+		return e != nil && p.exprEndsWithBlock(e.Else)
 	case *ast.LambdaExpr:
-		return e != nil && !e.WrappedInParens && (e.Expr == nil || exprEndsWithBlock(e.Expr))
+		return e != nil && !e.WrappedInParens && (e.Expr == nil || p.exprEndsWithBlock(e.Expr))
 	case *ast.ElseExpr:
 		if e == nil || e.WrappedInParens {
 			return false
@@ -1648,9 +1658,9 @@ func exprEndsWithBlock(expr ast.Expr) bool {
 		if e.IsBlock {
 			return true
 		}
-		return len(e.Body) > 0 && stmtEndsWithBlock(e.Body[len(e.Body)-1])
+		return len(e.Body) > 0 && p.stmtEndsWithBlock(e.Body[len(e.Body)-1])
 	case *ast.NamedArgExpr:
-		return e != nil && exprEndsWithBlock(e.Value)
+		return e != nil && p.exprEndsWithBlock(e.Value)
 	default:
 		return false
 	}
@@ -1700,14 +1710,14 @@ func (p *Parser) parseExpr(precedence int) ast.Expr {
 		}
 	}
 
-	if exprEndsWithBlock(prefix) {
+	if p.exprEndsWithBlock(prefix) {
 		return prefix
 	}
 
 	for !p.peekTokenIs(lexer.TokenNewline) && !p.peekTokenIs(lexer.TokenSemicolon) && !p.peekTokenIs(lexer.TokenEOF) && precedence < p.peekPrecedence() {
 		p.nextToken()
 		prefix = p.parseInfix(prefix)
-		if exprEndsWithBlock(prefix) {
+		if p.exprEndsWithBlock(prefix) {
 			return prefix
 		}
 	}
@@ -2069,7 +2079,7 @@ func (p *Parser) parseTupleElement() ast.Expr {
 }
 
 func (p *Parser) hasNextComma(lastExpr ast.Expr) bool {
-	if exprEndsWithBlock(lastExpr) {
+	if p.exprEndsWithBlock(lastExpr) {
 		p.skipNewlines()
 		return p.curTokenIs(lexer.TokenComma)
 	}
@@ -2081,7 +2091,7 @@ func (p *Parser) hasNextComma(lastExpr ast.Expr) bool {
 }
 
 func (p *Parser) expectDelimitedClose(lastExpr ast.Expr, closing lexer.TokenType, expectedLit string) bool {
-	if exprEndsWithBlock(lastExpr) {
+	if p.exprEndsWithBlock(lastExpr) {
 		p.skipNewlines()
 		if p.curTokenIs(closing) {
 			return true
@@ -2092,7 +2102,14 @@ func (p *Parser) expectDelimitedClose(lastExpr ast.Expr, closing lexer.TokenType
 	return p.expectPeek(closing)
 }
 
-func markWrappedInParens(expr ast.Expr) {
+func (p *Parser) markWrappedInParens(expr ast.Expr) {
+	if expr == nil {
+		return
+	}
+	if p.wrappedExprs == nil {
+		p.wrappedExprs = make(map[ast.Expr]bool)
+	}
+	p.wrappedExprs[expr] = true
 	switch e := expr.(type) {
 	case *ast.LambdaExpr:
 		e.WrappedInParens = true
@@ -2105,6 +2122,16 @@ func markWrappedInParens(expr ast.Expr) {
 	case *ast.OptionalChainExpr:
 		e.WrappedInParens = true
 	}
+}
+
+func (p *Parser) markPipeBlockCall(call *ast.CallExpr) {
+	if call == nil {
+		return
+	}
+	if p.pipeBlockCalls == nil {
+		p.pipeBlockCalls = make(map[*ast.CallExpr]bool)
+	}
+	p.pipeBlockCalls[call] = true
 }
 
 func (p *Parser) parseGroupOrTuple() ast.Expr {
@@ -2152,7 +2179,7 @@ func (p *Parser) parseGroupOrTuple() ast.Expr {
 
 	// Single element without comma: (expr) -> grouped expression
 	p.expectDelimitedClose(first, lexer.TokenRParen, ")")
-	markWrappedInParens(first)
+	p.markWrappedInParens(first)
 	return first
 }
 
@@ -2638,12 +2665,16 @@ func (p *Parser) parseInfix(left ast.Expr) ast.Expr {
 			newArgs := make([]ast.Expr, 0, len(call.Args)+1)
 			newArgs = append(newArgs, left)
 			newArgs = append(newArgs, call.Args...)
-			return &ast.CallExpr{
+			piped := &ast.CallExpr{
 				Position: pos,
 				Callee:   call.Callee,
 				Args:     newArgs,
 				Block:    call.Block,
 			}
+			if p.pipeBlockCalls[call] {
+				p.markPipeBlockCall(piped)
+			}
+			return piped
 		}
 		if oc, isChain := right.(*ast.OptionalChainExpr); isChain && !oc.WrappedInParens {
 			var piped ast.Expr
@@ -2652,12 +2683,16 @@ func (p *Parser) parseInfix(left ast.Expr) ast.Expr {
 				newArgs := make([]ast.Expr, 0, len(inner.Args)+1)
 				newArgs = append(newArgs, left)
 				newArgs = append(newArgs, inner.Args...)
-				piped = &ast.CallExpr{
+				pipedCall := &ast.CallExpr{
 					Position: pos,
 					Callee:   inner.Callee,
 					Args:     newArgs,
 					Block:    inner.Block,
 				}
+				if p.pipeBlockCalls[inner] {
+					p.markPipeBlockCall(pipedCall)
+				}
+				piped = pipedCall
 			case *ast.SafeCallExpr:
 				newArgs := make([]ast.Expr, 0, len(inner.Args)+1)
 				newArgs = append(newArgs, left)
@@ -2669,19 +2704,27 @@ func (p *Parser) parseInfix(left ast.Expr) ast.Expr {
 					Block:    inner.Block,
 				}
 			default:
-				piped = &ast.CallExpr{
+				pipedCall := &ast.CallExpr{
 					Position: pos,
 					Callee:   oc.Expr,
 					Args:     []ast.Expr{left},
 				}
+				if p.exprEndsWithBlock(oc.Expr) {
+					p.markPipeBlockCall(pipedCall)
+				}
+				piped = pipedCall
 			}
 			return rewrapOptionalChain(piped, oc.Base, oc, pos)
 		}
-		return &ast.CallExpr{
+		piped := &ast.CallExpr{
 			Position: pos,
 			Callee:   right,
 			Args:     []ast.Expr{left},
 		}
+		if p.exprEndsWithBlock(right) {
+			p.markPipeBlockCall(piped)
+		}
+		return piped
 	case lexer.TokenElse:
 		return p.parseElseExpr(left)
 	case lexer.TokenNot:

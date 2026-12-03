@@ -109,6 +109,11 @@ func TestStmtEndRejectsTrailingTokens(t *testing.T) {
 			input:     "x = a else return f 42\n",
 			wantToken: "integer 42",
 		},
+		{
+			name:      "parenthesized block expr followed by trailing token",
+			input:     "x = (1 + a else: +; 2 ;;) 2\n",
+			wantToken: "integer 2",
+		},
 	}
 
 	for _, tt := range tests {
@@ -179,6 +184,11 @@ func TestStmtEndErrorRecoveryAndValidBoundaries(t *testing.T) {
 		{"untyped struct field with default", "struct W:\n    mk = 1\n    gid = get_gid()\n"},
 		{"struct field default ending with match block", "struct S:\n    x: Int = match v:\n        case Int: 10\n        case _: 20\n    y: Int = 2\n"},
 		{"inline lambda wrapping do block", "f = |x|: each() do:\n    print x\nz = 1\n"},
+		{"pipe into multiline lambda", "x = a |> |y|:\n    y + 1\nz = 2\n"},
+		{"chained pipe into multiline lambda", "x = a |> b |> |y|:\n    y + 1\nz = 2\n"},
+		{"binary expr ending with match block", "x = 1 + match v:\n    case Int: 2\n    case _: 3\nz = 4\n"},
+		{"ternary ending with match block", "x = cond ? 1 : match v:\n    case Int: 2\n    case _: 3\nz = 4\n"},
+		{"parenthesized block expr continues with infix", "x = (1 + a else: +; 2 ;;) + 3\nz = 4\n"},
 		{"inline else paren omitted call", "x = a else exit 1\nz = 2\n"},
 		{"inline else continue", "def g():\n    for:\n        x = a else continue\n        y = 1\n"},
 	}
