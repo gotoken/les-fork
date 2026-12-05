@@ -15,13 +15,28 @@ func TestStmtEndRejectsTrailingTokens(t *testing.T) {
 		wantToken string
 	}{
 		{
-			name:      "var decl rhs paren-omitted call",
-			input:     "y = f 42",
+			name:      "parenthesized ident rhs trailing token",
+			input:     "y = (f) 42",
 			wantToken: "integer 42",
 		},
 		{
-			name:      "annotated var decl rhs paren-omitted call",
-			input:     "y: Int = f 42",
+			name:      "parenthesized ident statement start trailing token",
+			input:     "(f) 42",
+			wantToken: "integer 42",
+		},
+		{
+			name:      "parenthesized member rhs trailing token",
+			input:     "y = (obj.m) 42",
+			wantToken: "integer 42",
+		},
+		{
+			name:      "generic index callee rhs trailing token",
+			input:     "y = id[Int] 42",
+			wantToken: "integer 42",
+		},
+		{
+			name:      "generic multi-arg callee rhs trailing token",
+			input:     "y = Pair[Int, String] 42",
 			wantToken: "integer 42",
 		},
 		{
@@ -30,34 +45,44 @@ func TestStmtEndRejectsTrailingTokens(t *testing.T) {
 			wantToken: "integer 2",
 		},
 		{
-			name:      "unpack without paren trailing token",
-			input:     "a, b = f 42",
-			wantToken: "integer 42",
+			name:      "var decl trailing string",
+			input:     "y = \"a\" 2",
+			wantToken: "integer 2",
 		},
 		{
-			name:      "unpack with paren trailing token",
-			input:     "(a, b) = f 42",
-			wantToken: "integer 42",
+			name:      "var decl trailing nil",
+			input:     "y = nil 2",
+			wantToken: "integer 2",
 		},
 		{
-			name:      "member assign trailing token",
-			input:     "obj.x = f 42",
-			wantToken: "integer 42",
+			name:      "unpack without paren trailing literal",
+			input:     "a, b = 1 2",
+			wantToken: "integer 2",
 		},
 		{
-			name:      "at member assign trailing token",
-			input:     "@x = f 42",
-			wantToken: "integer 42",
+			name:      "unpack with paren trailing literal",
+			input:     "(a, b) = 1 2",
+			wantToken: "integer 2",
 		},
 		{
-			name:      "return rhs trailing token",
-			input:     "def g():\n    return f 42\n",
-			wantToken: "integer 42",
+			name:      "member assign trailing literal",
+			input:     "obj.x = 1 2",
+			wantToken: "integer 2",
 		},
 		{
-			name:      "break rhs trailing token",
-			input:     "def g():\n    for:\n        break f 42\n",
-			wantToken: "integer 42",
+			name:      "at member assign trailing literal",
+			input:     "@x = 1 2",
+			wantToken: "integer 2",
+		},
+		{
+			name:      "return rhs trailing literal",
+			input:     "def g():\n    return 1 2\n",
+			wantToken: "integer 2",
+		},
+		{
+			name:      "break rhs trailing literal",
+			input:     "def g():\n    for:\n        break 1 2\n",
+			wantToken: "integer 2",
 		},
 		{
 			name:      "continue trailing token",
@@ -65,9 +90,9 @@ func TestStmtEndRejectsTrailingTokens(t *testing.T) {
 			wantToken: "identifier 'extra'",
 		},
 		{
-			name:      "inline func body trailing token",
-			input:     "def g(): y = f 42\n",
-			wantToken: "integer 42",
+			name:      "inline func body trailing literal",
+			input:     "def g(): y = 1 2\n",
+			wantToken: "integer 2",
 		},
 		{
 			name:      "import trailing token",
@@ -105,9 +130,9 @@ func TestStmtEndRejectsTrailingTokens(t *testing.T) {
 			wantToken: "identifier 'extra'",
 		},
 		{
-			name:      "inline else return trailing token",
-			input:     "x = a else return f 42\n",
-			wantToken: "integer 42",
+			name:      "inline else return trailing literal",
+			input:     "x = a else return 1 2\n",
+			wantToken: "integer 2",
 		},
 		{
 			name:      "parenthesized block expr followed by trailing token",
@@ -140,13 +165,13 @@ func TestStmtEndRejectsTrailingTokens(t *testing.T) {
 
 func TestStmtEndErrorRecoveryAndValidBoundaries(t *testing.T) {
 	t.Run("trailing token error recovers cleanly on next line", func(t *testing.T) {
-		p := NewParser(lexer.NewLexer("y = f 42\nz = 1\n"))
+		p := NewParser(lexer.NewLexer("y = 1 2\nz = 1\n"))
 		prog := p.ParseProgram()
 		if len(p.Errors()) != 1 {
 			t.Fatalf("expected exactly 1 parser error, got %v", p.Errors())
 		}
 		if len(prog.Body) != 2 {
-			t.Fatalf("expected 2 statements (y = f and z = 1), got %d: %#v", len(prog.Body), prog.Body)
+			t.Fatalf("expected 2 statements (y = 1 and z = 1), got %d: %#v", len(prog.Body), prog.Body)
 		}
 		v1, ok1 := prog.Body[0].(*ast.VarDecl)
 		v2, ok2 := prog.Body[1].(*ast.VarDecl)

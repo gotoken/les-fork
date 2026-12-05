@@ -8027,3 +8027,38 @@ func TestEvalInlineFuncBody(t *testing.T) {
 		})
 	}
 }
+
+func TestEvalRhsParenOmittedCalls(t *testing.T) {
+	tests := []struct {
+		name string
+		code string
+		want string
+	}{
+		{
+			name: "assignment binds return value and bare ref keeps function",
+			code: "def f(x: Int) -> Int:\n    x + 1\ny = f 42\ng = f\nprint y, \" \", g(10)",
+			want: "43 11",
+		},
+		{
+			name: "multi-arg and unpack",
+			code: "def add(a: Int, b: Int) -> Int:\n    a + b\nsum = add 10, 20\nprint sum",
+			want: "30",
+		},
+		{
+			name: "inline else return with paren omitted call",
+			code: "def fallback(n: Int) -> Int:\n    n * 10\ndef fail() -> Int | Error:\n    Error(\"boom\")\ndef run() -> Int:\n    x = fail() else return fallback 4\n    x\nprint run()",
+			want: "40",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out, err := runLesCode(tt.code)
+			if err != nil {
+				t.Fatalf("run failed: %v", err)
+			}
+			if out != tt.want {
+				t.Fatalf("expected %q, got %q", tt.want, out)
+			}
+		})
+	}
+}

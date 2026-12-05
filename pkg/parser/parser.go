@@ -48,6 +48,7 @@ type Parser struct {
 	inParenOmissionCall bool
 	atStatementStart    bool
 	inClosureDepth      int
+	delimiterDepth      int
 	wrappedExprs        map[ast.Expr]bool
 	pipeBlockCalls      map[*ast.CallExpr]bool
 }
@@ -324,12 +325,12 @@ func (p *Parser) parseStructDef() *ast.StructDef {
 				if p.curTokenIs(lexer.TokenAssign) {
 					p.nextToken() // consume '='
 					prevErrors = len(p.errors)
-					defaultVal = p.parseExpr(PREC_LOWEST)
+					defaultVal = p.parseExprAtStart(PREC_LOWEST)
 				} else if p.peekTokenIs(lexer.TokenAssign) {
 					p.nextToken() // advance to '='
 					p.nextToken() // consume '='
 					prevErrors = len(p.errors)
-					defaultVal = p.parseExpr(PREC_LOWEST)
+					defaultVal = p.parseExprAtStart(PREC_LOWEST)
 				}
 				fields = append(fields, ast.StructField{
 					Position:     fPos,
@@ -344,7 +345,7 @@ func (p *Parser) parseStructDef() *ast.StructDef {
 				p.nextToken() // advance to '='
 				p.nextToken() // consume '='
 				prevErrors := len(p.errors)
-				defaultVal := p.parseExpr(PREC_LOWEST)
+				defaultVal := p.parseExprAtStart(PREC_LOWEST)
 				fields = append(fields, ast.StructField{
 					Position:     fPos,
 					Name:         ident,
@@ -884,6 +885,10 @@ func (p *Parser) parseBlockBody() []ast.Stmt {
 	}
 	p.nextToken() // consume TokenIndent
 
+	prevDelimDepth := p.delimiterDepth
+	p.delimiterDepth = 0
+	defer func() { p.delimiterDepth = prevDelimDepth }()
+
 	body := make([]ast.Stmt, 0)
 	p.skipNewlines()
 
@@ -1360,7 +1365,7 @@ func (p *Parser) parseAtMemberAssignStmt() *ast.MemberAssignStmt {
 	}
 	p.nextToken() // consume '='
 	prevErrors := len(p.errors)
-	val := p.parseExpr(PREC_LOWEST)
+	val := p.parseExprAtStart(PREC_LOWEST)
 	p.finishExprStmt(prevErrors, val)
 	return &ast.MemberAssignStmt{
 		Position: pos,
@@ -1385,7 +1390,7 @@ func (p *Parser) parseMemberAssignStmt() *ast.MemberAssignStmt {
 	}
 	p.nextToken() // consume '='
 	prevErrors := len(p.errors)
-	val := p.parseExpr(PREC_LOWEST)
+	val := p.parseExprAtStart(PREC_LOWEST)
 	p.finishExprStmt(prevErrors, val)
 	return &ast.MemberAssignStmt{
 		Position: pos,
@@ -1437,7 +1442,7 @@ func (p *Parser) parseUnpackDeclWithParen() *ast.UnpackDecl {
 		p.nextToken() // consume '='
 	}
 	prevErrors := len(p.errors)
-	val := p.parseExpr(PREC_LOWEST)
+	val := p.parseExprAtStart(PREC_LOWEST)
 	p.finishExprStmt(prevErrors, val)
 	return &ast.UnpackDecl{
 		Position: pos,
@@ -1482,7 +1487,7 @@ func (p *Parser) parseUnpackDeclWithoutParen() *ast.UnpackDecl {
 		p.nextToken() // consume '='
 	}
 	prevErrors := len(p.errors)
-	val := p.parseExpr(PREC_LOWEST)
+	val := p.parseExprAtStart(PREC_LOWEST)
 	p.finishExprStmt(prevErrors, val)
 	return &ast.UnpackDecl{
 		Position: pos,
@@ -1538,13 +1543,21 @@ func (p *Parser) consumeStmtEnd(suppressError bool) {
 	}
 }
 
+func (p *Parser) parseExprAtStart(precedence int) ast.Expr {
+	prevStmtStart := p.atStatementStart
+	p.atStatementStart = true
+	val := p.parseExpr(precedence)
+	p.atStatementStart = prevStmtStart
+	return val
+}
+
 func (p *Parser) parseVarDecl(typeAnnot string) *ast.VarDecl {
 	pos := p.curPos()
 	name := p.curToken.Literal
 	p.nextToken() // consume ident
 	p.nextToken() // consume '='
 	prevErrors := len(p.errors)
-	val := p.parseExpr(PREC_LOWEST)
+	val := p.parseExprAtStart(PREC_LOWEST)
 	p.finishExprStmt(prevErrors, val)
 	return &ast.VarDecl{
 		Position:  pos,
@@ -1567,7 +1580,7 @@ func (p *Parser) parseAnnotatedVarDecl() *ast.VarDecl {
 	}
 	p.nextToken() // consume '='
 	prevErrors := len(p.errors)
-	val := p.parseExpr(PREC_LOWEST)
+	val := p.parseExprAtStart(PREC_LOWEST)
 	p.finishExprStmt(prevErrors, val)
 	return &ast.VarDecl{
 		Position:  pos,
@@ -1587,7 +1600,7 @@ func (p *Parser) parseReturnStmt() *ast.ReturnStmt {
 		return &ast.ReturnStmt{Position: pos, Value: nil}
 	}
 	prevErrors := len(p.errors)
-	val := p.parseExpr(PREC_LOWEST)
+	val := p.parseExprAtStart(PREC_LOWEST)
 	p.finishExprStmt(prevErrors, val)
 	return &ast.ReturnStmt{Position: pos, Value: val}
 }
@@ -1602,7 +1615,7 @@ func (p *Parser) parseBreakStmt() *ast.BreakStmt {
 		return &ast.BreakStmt{Position: pos, Value: nil}
 	}
 	prevErrors := len(p.errors)
-	val := p.parseExpr(PREC_LOWEST)
+	val := p.parseExprAtStart(PREC_LOWEST)
 	p.finishExprStmt(prevErrors, val)
 	return &ast.BreakStmt{Position: pos, Value: val}
 }
@@ -1669,9 +1682,7 @@ func (p *Parser) exprEndsWithBlock(expr ast.Expr) bool {
 func (p *Parser) parseExprStmt() *ast.ExprStmt {
 	pos := p.curPos()
 	prevErrors := len(p.errors)
-	p.atStatementStart = true
-	expr := p.parseExpr(PREC_LOWEST)
-	p.atStatementStart = false
+	expr := p.parseExprAtStart(PREC_LOWEST)
 	p.finishExprStmt(prevErrors, expr)
 	return &ast.ExprStmt{Position: pos, Value: expr}
 }
@@ -1685,8 +1696,8 @@ func (p *Parser) parseExpr(precedence int) ast.Expr {
 		return nil
 	}
 
-	// Paren-omitted call: only at statement start, not inside nested expressions
-	if isStmtStart && precedence == PREC_LOWEST && !p.inParenOmissionCall && p.canStartArgument() {
+	// Paren-omitted call: only at statement/RHS start, not on parenthesized targets or inside nested expressions
+	if isStmtStart && precedence == PREC_LOWEST && !p.inParenOmissionCall && !p.wrappedExprs[prefix] && p.canStartArgument() {
 		_, isIdent := prefix.(*ast.Identifier)
 		_, isModAccess := prefix.(*ast.ModuleAccessExpr)
 		_, isMemAccess := prefix.(*ast.MemberAccessExpr)
@@ -1722,7 +1733,7 @@ func (p *Parser) parseExpr(precedence int) ast.Expr {
 		}
 	}
 
-	if isStmtStart && precedence == PREC_LOWEST && !p.inParenOmissionCall && p.canStartArgument() {
+	if isStmtStart && precedence == PREC_LOWEST && !p.inParenOmissionCall && !p.wrappedExprs[prefix] && p.canStartArgument() {
 		if _, isMemAccess := prefix.(*ast.MemberAccessExpr); isMemAccess {
 			p.inParenOmissionCall = true
 			args := p.parseCallArgumentsWithoutParens()
@@ -1823,10 +1834,12 @@ func (p *Parser) parseCallArgumentsWithoutParens() []ast.Expr {
 	firstArg := p.parseExpr(PREC_LOWEST)
 	args = append(args, firstArg)
 
-	for p.peekTokenIs(lexer.TokenComma) {
-		p.nextToken() // consume ','
-		p.nextToken() // advance to next arg
-		args = append(args, p.parseExpr(PREC_LOWEST))
+	if p.delimiterDepth == 0 {
+		for p.peekTokenIs(lexer.TokenComma) {
+			p.nextToken() // consume ','
+			p.nextToken() // advance to next arg
+			args = append(args, p.parseExpr(PREC_LOWEST))
+		}
 	}
 
 	return args
@@ -2135,6 +2148,8 @@ func (p *Parser) markPipeBlockCall(call *ast.CallExpr) {
 }
 
 func (p *Parser) parseGroupOrTuple() ast.Expr {
+	p.delimiterDepth++
+	defer func() { p.delimiterDepth-- }()
 	pos := p.curPos()
 	// ( ) -> empty tuple
 	if p.peekTokenIs(lexer.TokenRParen) {
@@ -2184,6 +2199,8 @@ func (p *Parser) parseGroupOrTuple() ast.Expr {
 }
 
 func (p *Parser) parseTuple(closing lexer.TokenType) ast.Expr {
+	p.delimiterDepth++
+	defer func() { p.delimiterDepth-- }()
 	pos := p.curPos()
 	elems := make([]ast.Expr, 0)
 	if p.peekTokenIs(closing) {
@@ -2219,6 +2236,8 @@ func (p *Parser) parseTuple(closing lexer.TokenType) ast.Expr {
 }
 
 func (p *Parser) parseDict() ast.Expr {
+	p.delimiterDepth++
+	defer func() { p.delimiterDepth-- }()
 	pos := p.curPos()
 	entries := make([]ast.DictEntry, 0)
 	if p.peekTokenIs(lexer.TokenRBrace) {
@@ -2382,7 +2401,9 @@ func (p *Parser) parseInfix(left ast.Expr) ast.Expr {
 				p.addError(p.curToken.Line, p.curToken.Col, "bracket expression cannot be empty")
 				return nil
 			}
+			p.delimiterDepth++
 			idx := p.parseExpr(PREC_LOWEST)
+			p.delimiterDepth--
 			if !p.expectDelimitedClose(idx, lexer.TokenRBracket, "]") {
 				return nil
 			}
@@ -2562,7 +2583,9 @@ func (p *Parser) parseInfix(left ast.Expr) ast.Expr {
 			}
 			return node
 		}
+		p.delimiterDepth++
 		idx := p.parseExpr(PREC_LOWEST)
+		p.delimiterDepth--
 		if p.peekTokenIs(lexer.TokenComma) {
 			firstArg := exprToTypeAnnot(idx)
 			if firstArg == "" {
@@ -2790,6 +2813,10 @@ func (p *Parser) parseElseExpr(left ast.Expr) ast.Expr {
 		}
 		p.nextToken() // consume TokenIndent
 
+		prevDelimDepth := p.delimiterDepth
+		p.delimiterDepth = 0
+		defer func() { p.delimiterDepth = prevDelimDepth }()
+
 		body := make([]ast.Stmt, 0)
 		p.skipNewlines()
 		for !p.curTokenIs(lexer.TokenDedent) && !p.curTokenIs(lexer.TokenEOF) {
@@ -2846,7 +2873,7 @@ func (p *Parser) parseElseInlineStmt() ast.Stmt {
 			return &ast.ReturnStmt{Position: pos, Value: nil}
 		}
 		p.nextToken()
-		val := p.parseExpr(PREC_LOWEST)
+		val := p.parseExprAtStart(PREC_LOWEST)
 		return &ast.ReturnStmt{Position: pos, Value: val}
 	case lexer.TokenBreak:
 		if p.inClosureDepth <= 0 {
@@ -2856,7 +2883,7 @@ func (p *Parser) parseElseInlineStmt() ast.Stmt {
 			return &ast.BreakStmt{Position: pos, Value: nil}
 		}
 		p.nextToken()
-		val := p.parseExpr(PREC_LOWEST)
+		val := p.parseExprAtStart(PREC_LOWEST)
 		return &ast.BreakStmt{Position: pos, Value: val}
 	case lexer.TokenContinue:
 		if p.inClosureDepth <= 0 {
@@ -2864,10 +2891,7 @@ func (p *Parser) parseElseInlineStmt() ast.Stmt {
 		}
 		return &ast.ContinueStmt{Position: pos}
 	default:
-		prevStmtStart := p.atStatementStart
-		p.atStatementStart = true
-		val := p.parseExpr(PREC_ELSE - 1)
-		p.atStatementStart = prevStmtStart
+		val := p.parseExprAtStart(PREC_ELSE - 1)
 		if val == nil {
 			return nil
 		}
@@ -2892,6 +2916,8 @@ func (p *Parser) parseCallArgumentItem() ast.Expr {
 }
 
 func (p *Parser) parseCallArguments() []ast.Expr {
+	p.delimiterDepth++
+	defer func() { p.delimiterDepth-- }()
 	args := make([]ast.Expr, 0)
 	if p.peekTokenIs(lexer.TokenRParen) {
 		p.nextToken()

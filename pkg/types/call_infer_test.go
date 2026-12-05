@@ -277,3 +277,32 @@ b = m::Box[String](v: "hi")`
 		})
 	}
 }
+
+func TestInferRhsParenOmittedCalls(t *testing.T) {
+	t.Run("rhs paren-omitted call infers return type", func(t *testing.T) {
+		code := "def f(x: Int) -> Int:\n    x + 1\ny = f 42\nz = f\nw: Int = y\ng: (Int) -> Int = z\n"
+		p := parser.NewParser(lexer.NewLexer(code))
+		prog := p.ParseProgram()
+		if len(p.Errors()) > 0 {
+			t.Fatalf("parser errors: %v", p.Errors())
+		}
+		inf := NewInferencer()
+		if err := inf.InferProgram(prog); err != nil {
+			t.Fatalf("unexpected type error: %v", err)
+		}
+	})
+
+	t.Run("non-callable ident rhs paren-omitted call fails type check", func(t *testing.T) {
+		code := "x = 10\ny = x 42\n"
+		p := parser.NewParser(lexer.NewLexer(code))
+		prog := p.ParseProgram()
+		if len(p.Errors()) > 0 {
+			t.Fatalf("parser errors: %v", p.Errors())
+		}
+		inf := NewInferencer()
+		err := inf.InferProgram(prog)
+		if err == nil || !strings.Contains(err.Error(), "cannot call non-function type Int") {
+			t.Fatalf("expected non-function type error, got %v", err)
+		}
+	})
+}
