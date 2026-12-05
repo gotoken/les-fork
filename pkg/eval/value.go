@@ -3,6 +3,7 @@ package eval
 import (
 	"bufio"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -1401,6 +1402,20 @@ func FormatRuntimeError(filename string, pos ast.Position, err error) error {
 	return err
 }
 
+// thunkRuntimePanic builds the panic message for an error raised while forcing
+// a thunk, attaching the file and position of the thunk's expression.
+func thunkRuntimePanic(thunk *Thunk, err error) string {
+	pos := ast.Position{}
+	if thunk.Expr != nil {
+		pos = thunk.Expr.Pos()
+	}
+	fn := ""
+	if thunk.Env != nil {
+		fn = thunk.Env.Filename
+	}
+	return fmt.Sprintf("runtime error in thunk: %v", FormatRuntimeError(fn, pos, err))
+}
+
 // Force drives evaluation of Thunk until a concrete non-Thunk value is reached.
 func Force(v Value) Value {
 	for {
@@ -1413,7 +1428,7 @@ func Force(v Value) Value {
 			continue
 		}
 		if thunk.Evaluating {
-			panic("blackhole: circular reference detected in lazy thunk")
+			panic(thunkRuntimePanic(thunk, errors.New("blackhole: circular reference detected in lazy thunk")))
 		}
 		thunk.Evaluating = true
 		var val Value
@@ -1426,16 +1441,7 @@ func Force(v Value) Value {
 			val = &TupleValue{Elements: []Value{}}
 		}
 		if err != nil {
-			pos := ast.Position{}
-			if thunk.Expr != nil {
-				pos = thunk.Expr.Pos()
-			}
-			fn := ""
-			if thunk.Env != nil {
-				fn = thunk.Env.Filename
-			}
-			formatted := FormatRuntimeError(fn, pos, err)
-			panic(fmt.Sprintf("runtime error in thunk: %v", formatted))
+			panic(thunkRuntimePanic(thunk, err))
 		}
 		thunk.Value = val // do not force lazily wrapped container elements
 		thunk.Evaluated = true
