@@ -248,15 +248,20 @@ def helper(x: Int) -> Int:
 - Single argument `f(a)` or `f a`: passes `(a,)` (or 1-element tuple view).
 
 ### Parenthesis Omission & Precedence Table
-- Omission of parentheses in function application is permitted.
+- Omission of parentheses in function application is permitted at standalone statement start, on the top-level right-hand side of assignments / field defaults / `return` / `break` statements, and inside inline `else` handlers (`y = f 42`, `return f 42`, `x = a else exit 1`):
+  - Bare 0-argument identifiers on assignment RHS (`y = f`) still evaluate to the function value itself (unlike standalone `f`, which auto-invokes `f()`).
+  - Parenthesized callees (`y = (f) 42`), explicit generic callees (`id[Int] 42`), parameter defaults, nested subexpressions (`1 + f 42`, `(f 42)`, `[f 42]`), and `if`/`for`/`match` headers do **not** allow omitted parentheses.
 - **Precedence**: Function call without parentheses has lowest precedence among expression operators, binding greedily:
   ```python
-  f a + b          # equivalent to f(a + b)
-  print x * 2 + 1  # equivalent to print((x * 2) + 1)
-  print x |> f     # equivalent to print(f(x)) -- pipeline is consumed greedily as argument
+  f a + b                 # equivalent to f(a + b)
+  print x * 2 + 1         # equivalent to print((x * 2) + 1)
+  print x |> f            # equivalent to print(f(x)) -- pipeline is consumed greedily as argument
+  y = load path else fb   # equivalent to y = load(path else fb)
   ```
-- To call `f(a) + b`, explicit parentheses are required: `f(a) + b`.
-- Similarly, to pass a function call result as the input to a pipeline, use explicit parentheses on the call: `f(x) |> g` (evaluates as `g(f(x))`).
+- To apply `+`, `|>`, or `else` to the call result itself, explicit parentheses are required: `f(a) + b`, `f(x) |> g`, `y = load(path) else fb`.
+- **Whitespace sensitivity on statement/RHS start**:
+  - Binary `-`/`+` vs unary argument: `y = x - 1` is subtraction; `y = x -1` (space before `-`, none after) is `x(-1)`.
+  - Indexing / regular calls / postfix `!`: `arr[0]`, `f(x)`, and `x!` must omit the space before `[` / `(` / `!`, because `y = arr [0]` parses as `arr([0])`, `y = f (x).Type()` parses as `f((x).Type())`, and `y = x !` treats `!` as unary NOT.
 
 #### Operators and Precedence
 Listed from highest to lowest precedence:
