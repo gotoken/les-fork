@@ -6454,13 +6454,16 @@ func checkValueMatchesType(val Value, typeAnnot string, optEnv ...*Environment) 
 			}
 			// Check if typeAnnot is "Error"
 			if typeAnnot == "Error" {
-				if _, err := si.LookupMember("Message"); err == nil {
-					return true
+				// Use the same structural rule as the type checker when the
+				// struct's inferred type is available.
+				if si.Def != nil {
+					if st, ok := si.Def.StructType.(*types.StructType); ok && st != nil {
+						return types.ImplementsInterface(st, types.BuiltinErrorIface)
+					}
 				}
-				if _, err := si.LookupMember("Error"); err == nil {
-					return true
-				}
-				return false
+				_, msgErr := si.LookupMember("Message")
+				_, inspErr := si.LookupMember("Inspect")
+				return msgErr == nil && inspErr == nil
 			}
 		}
 
