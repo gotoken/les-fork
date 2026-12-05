@@ -1954,7 +1954,13 @@ func (p *Parser) parsePrefix() ast.Expr {
 	case lexer.TokenLBrace:
 		return p.parseDict()
 	case lexer.TokenMatch:
-		return p.parseMatchExpr()
+		// parseMatchExpr returns a nil *ast.MatchExpr after a syntax error.
+		// Return an untyped nil so callers never see a non-nil interface that
+		// wraps a nil pointer.
+		if m := p.parseMatchExpr(); m != nil {
+			return m
+		}
+		return nil
 	case lexer.TokenPipe, lexer.TokenOr:
 		return p.parseLambdaExpr()
 	default:
