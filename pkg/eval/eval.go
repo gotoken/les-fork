@@ -2062,6 +2062,19 @@ func (env *Environment) evalStmt(stmt ast.Stmt) (Value, error) {
 				if embName == "" {
 					embName = f.Name
 				}
+				if v, ok := env.Get(embName); ok {
+					_, knownInterface := v.(*InterfaceDefValue)
+					if builtin, isBuiltin := v.(*BuiltinFunc); isBuiltin && builtin.TypeDef == nil {
+						if inf, hasInferencer := env.Inferencer.(*types.Inferencer); hasInferencer {
+							if typ, err := inf.ParseTypeAnnot(embName); err == nil {
+								_, knownInterface = typ.(*types.InterfaceType)
+							}
+						}
+					}
+					if knownInterface {
+						return nil, fmt.Errorf("cannot embed interface '%s' in struct '%s'", embName, sDef.Name)
+					}
+				}
 				sDef.EmbeddedNames = append(sDef.EmbeddedNames, embName)
 				sDef.FieldOrder = append(sDef.FieldOrder, f.Name)
 			} else {
@@ -3504,6 +3517,21 @@ func (env *Environment) instantiateStruct(sDef *StructDefValue, args []ast.Expr)
 						}
 					}
 				}
+			}
+		}
+
+		if targetDef == nil && ok {
+			resolved := Force(embDefVal)
+			_, knownInterface := resolved.(*InterfaceDefValue)
+			if builtin, isBuiltin := resolved.(*BuiltinFunc); !knownInterface && isBuiltin && builtin.TypeDef == nil {
+				if inf, hasInferencer := searchEnv.Inferencer.(*types.Inferencer); hasInferencer {
+					if typ, err := inf.ParseTypeAnnot(embName); err == nil {
+						_, knownInterface = typ.(*types.InterfaceType)
+					}
+				}
+			}
+			if knownInterface {
+				return nil, fmt.Errorf("cannot embed interface '%s' in struct '%s'", embName, sDef.Name)
 			}
 		}
 
