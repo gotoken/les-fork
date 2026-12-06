@@ -12,9 +12,10 @@ import (
 
 // FileModuleLoader loads other .les files and infers their exported types.
 type FileModuleLoader struct {
-	baseDir string
-	cache   map[string]*ModuleType
-	loading map[string]bool // circular import detection
+	baseDir  string
+	cache    map[string]*ModuleType
+	loading  map[string]bool // circular import detection
+	observer func(filename string, source []byte, inf *Inferencer)
 }
 
 func NewFileModuleLoader(baseDir string) *FileModuleLoader {
@@ -23,6 +24,12 @@ func NewFileModuleLoader(baseDir string) *FileModuleLoader {
 		cache:   make(map[string]*ModuleType),
 		loading: make(map[string]bool),
 	}
+}
+
+// SetInferenceObserver optionally records successful module inference snapshots.
+// Install before loading any modules. The callback must not mutate the snapshot.
+func (fml *FileModuleLoader) SetInferenceObserver(observer func(string, []byte, *Inferencer)) {
+	fml.observer = observer
 }
 
 // Load resolves, parses, and type-checks a module, returning its ModuleType with exported symbols.
@@ -77,8 +84,15 @@ func (fml *FileModuleLoader) Load(modPath string) (*ModuleType, error) {
 	modInf.declModule = canonicalModulePath(targetFile)
 	modInf.declModuleName = modName
 	modInf.SetModuleLoader(fml.Load)
+	if fml.observer != nil {
+		modInf.EnableTypeEvidence()
+	}
 	if err := modInf.InferProgram(prog); err != nil {
 		return nil, fmt.Errorf("type error in module '%s': %w", modName, err)
+	}
+
+	if fml.observer != nil {
+		fml.observer(targetFile, contentBytes, modInf)
 	}
 
 	// Collect exported members: uppercase identifiers [A-Z]

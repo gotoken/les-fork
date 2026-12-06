@@ -519,6 +519,13 @@ type Inferencer struct {
 	// functions written without explicit type arguments, keyed by the
 	// *ast.CallExpr, in type parameter order.
 	CallTypeArgs map[ast.Expr][]Type
+	// ParamOrigins records existing lexical type-parameter bindings for elaboration.
+	// It is observational metadata, not consulted by inference.
+	ParamOrigins map[*TypeParamType]ast.TypeParam
+	// StructTypeArgs records selected struct type arguments before the legacy
+	// instantiation cache can coalesce distinct lexical parameter origins.
+	// Used only by elaboration; never consulted for type inference.
+	StructTypeArgs map[ast.Expr][]Type
 	// SkipFieldScope marks bare callee identifiers that resolve past
 	// receiver field scopes to an outer function or struct definition.
 	SkipFieldScope map[ast.Expr]bool
@@ -1636,6 +1643,7 @@ func (inf *Inferencer) inferOtherStmt(stmt ast.Stmt) error {
 			tpTypes := make([]*TypeParamType, len(s.TypeParams))
 			for i, tp := range s.TypeParams {
 				tpType := &TypeParamType{Name: tp.Name}
+				inf.recordParamOrigin(tpType, tp)
 				tpTypes[i] = tpType
 				_ = tpScope.DeclareType(tp.Name, tpType)
 			}
@@ -1954,6 +1962,7 @@ func (inf *Inferencer) inferOtherStmt(stmt ast.Stmt) error {
 			tpTypes := make([]*TypeParamType, len(s.TypeParams))
 			for i, tp := range s.TypeParams {
 				tpType := &TypeParamType{Name: tp.Name}
+				inf.recordParamOrigin(tpType, tp)
 				tpTypes[i] = tpType
 				_ = tpScope.DeclareType(tp.Name, tpType)
 			}
@@ -2078,6 +2087,7 @@ func (inf *Inferencer) inferOtherStmt(stmt ast.Stmt) error {
 				tpTypes := make([]*TypeParamType, len(m.TypeParams))
 				for i, tp := range m.TypeParams {
 					tpTypes[i] = &TypeParamType{Name: tp.Name}
+					inf.recordParamOrigin(tpTypes[i], tp)
 					_ = mScope.DeclareType(tp.Name, tpTypes[i])
 				}
 				inf.scope = mScope
@@ -2339,6 +2349,7 @@ func (inf *Inferencer) inferOtherStmt(stmt ast.Stmt) error {
 			tpArgs := make([]Type, len(st.TypeParams))
 			for i, tp := range st.TypeParams {
 				tpArgs[i] = &TypeParamType{Name: tp.Name, Constraint: tp.Constraint}
+				inf.recordParamOrigin(tpArgs[i].(*TypeParamType), s.TypeParams[i])
 			}
 			passBSelfType = InstantiateStruct(st, tpArgs)
 			if p, ok := passBSelfType.(*StructType); ok {
@@ -2513,6 +2524,7 @@ func (inf *Inferencer) inferOtherStmt(stmt ast.Stmt) error {
 			tpTypes := make([]*TypeParamType, len(s.TypeParams))
 			for i, tp := range s.TypeParams {
 				tpType := &TypeParamType{Name: tp.Name}
+				inf.recordParamOrigin(tpType, tp)
 				tpTypes[i] = tpType
 				_ = tpScope.DeclareType(tp.Name, tpType)
 			}
@@ -2601,6 +2613,7 @@ func (inf *Inferencer) inferOtherStmt(stmt ast.Stmt) error {
 				tpTypes := make([]*TypeParamType, len(m.TypeParams))
 				for i, tp := range m.TypeParams {
 					tpTypes[i] = &TypeParamType{Name: tp.Name}
+					inf.recordParamOrigin(tpTypes[i], tp)
 					_ = mScope.DeclareType(tp.Name, tpTypes[i])
 				}
 				inf.scope = mScope
@@ -2875,6 +2888,15 @@ func (inf *Inferencer) instantiateExplicitTypeArgs(e ast.Expr, targetT Type, arg
 		if !requireTypeParams || len(origin.TypeParams) > 0 {
 			if err := ValidateTypeConstraints(origin.TypeParams, args); err != nil {
 				return nil, false, inf.nodeErr(e, "%s", err.Error())
+			}
+			if inf.StructTypeArgs != nil {
+				// Missing/defaulted arguments are not recovered from a cached
+				// instance: leave them unavailable in this experiment.
+				var evidence []Type
+				if len(args) == len(origin.TypeParams) {
+					evidence = append([]Type(nil), args...)
+				}
+				inf.StructTypeArgs[e] = evidence
 			}
 			return InstantiateStruct(origin, args), true, nil
 		}
@@ -5392,8 +5414,18 @@ func (inf *Inferencer) inferCallWithCalleeType(e ast.Expr, calleeExpr ast.Expr, 
 			if err := ValidateTypeConstraints(st.TypeParams, typeArgs); err != nil {
 				return nil, inf.nodeErr(e, "%s", err.Error())
 			}
+			if inf.StructTypeArgs != nil {
+				inf.StructTypeArgs[e] = append([]Type(nil), typeArgs...)
+			}
 			st = InstantiateStruct(st, typeArgs)
 			calleeT = st
+		}
+		// Explicit type application has already selected its arguments.
+		// Preserve that observation, not the potentially cached arguments.
+		if inf.StructTypeArgs != nil {
+			if args, ok := inf.StructTypeArgs[calleeExpr]; ok {
+				inf.StructTypeArgs[e] = args
+			}
 		}
 		isCopyUpdate := false
 		if len(callArgsOrig) >= 2 {
@@ -6045,4 +6077,22 @@ func getFirstParamType(fnT *FuncType) (Type, bool) {
 		return tup.Elems[0], true
 	}
 	return nil, false
+}
+
+// EnableTypeEvidence requests provenance recording before InferProgram.
+// It changes no inference rule; existing callers incur no map allocation.
+func (inf *Inferencer) EnableTypeEvidence() {
+	if inf.ParamOrigins == nil {
+		inf.ParamOrigins = make(map[*TypeParamType]ast.TypeParam)
+	}
+	if inf.StructTypeArgs == nil {
+		inf.StructTypeArgs = make(map[ast.Expr][]Type)
+	}
+}
+
+// recordParamOrigin does not affect lookup, equality or substitution.
+func (inf *Inferencer) recordParamOrigin(t *TypeParamType, p ast.TypeParam) {
+	if inf.ParamOrigins != nil {
+		inf.ParamOrigins[t] = p
+	}
 }
