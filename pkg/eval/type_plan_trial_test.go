@@ -63,7 +63,7 @@ pair = mixed(9)
 		if !ok {
 			t.Fatalf("%s: not a struct", tc.name)
 		}
-		want := typerep.Resolve(typerep.Primitive(tc.prim), typerep.Bindings{})
+		want := plan.Registry().Resolve(typerep.Primitive(tc.prim), typerep.Bindings{})
 		if len(s.typeArgsRep) != 1 || s.typeArgsRep[0] != want {
 			t.Errorf("%s: missing/wrong evidence %#v", tc.name, s.typeArgsRep)
 		}
@@ -72,7 +72,7 @@ pair = mixed(9)
 	tuple := Force(pair).(*TupleValue)
 	for i, prim := range []string{"Int", "String"} {
 		s := Force(tuple.Elements[i]).(*StructInstance)
-		want := typerep.Resolve(typerep.Primitive(prim), typerep.Bindings{})
+		want := plan.Registry().Resolve(typerep.Primitive(prim), typerep.Bindings{})
 		if len(s.typeArgsRep) != 1 || s.typeArgsRep[0] != want {
 			t.Errorf("pair[%d]: incorrect bound type %#v", i, s.typeArgsRep)
 		}
@@ -82,7 +82,7 @@ pair = mixed(9)
 	}
 	v, _ := ev.globalEnv.Get("a")
 	a := Force(v).(*StructInstance)
-	if th, ok := v.(*Thunk); !ok || !th.staticRep.Known() {
+	if th, ok := v.(*Thunk); !ok || !th.staticType.Resolve().Known() {
 		t.Error("missing static evidence on captured thunk")
 	}
 	Force(a.Fields["val"])

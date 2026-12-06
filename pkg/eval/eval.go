@@ -1507,13 +1507,13 @@ func (ev *Evaluator) EvalProgram(prog *ast.Program) (val Value, err error) {
 		inf.EnableTypeEvidence()
 		if ev.fileModuleLoader != nil {
 			tl := types.NewFileModuleLoader(ev.fileModuleLoader.baseDir)
-			tl.SetInferenceObserver(catalog.RegisterModule)
+
 			inf.SetModuleLoader(tl.Load)
 		}
 		inferErr := inf.InferProgram(prog)
 		ev.SetInferencer(inf)
 		if inferErr == nil {
-			ev.SetElaboration(catalog.Elaborate("", nil, inf))
+			ev.SetElaboration(catalog.Elaborate(inf))
 			if ev.fileModuleLoader != nil {
 				ev.fileModuleLoader.SetTypeCatalog(catalog)
 			}
@@ -2067,6 +2067,7 @@ func (env *Environment) evalStmt(stmt ast.Stmt) (Value, error) {
 	case *ast.StructDef:
 		sDef := &StructDefValue{
 			declRep:         env.elaboration.Decl(s),
+			registry:        env.elaboration.Registry(),
 			typeParamsRep:   env.elaboration.Params(s.TypeParams),
 			Name:            s.Name,
 			TypeParams:      s.TypeParams,

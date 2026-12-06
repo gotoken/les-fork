@@ -54,7 +54,7 @@ def g():
 		if err := inf.InferProgram(prog); err != nil {
 			t.Fatal(err)
 		}
-		info := c.Elaborate(filename, content, inf)
+		info := c.Elaborate(inf)
 		ids := map[ast.Position]typerep.ID{}
 		for s := range inf.StmtTypes {
 			if d, ok := s.(*ast.StructDef); ok {
@@ -88,8 +88,8 @@ def g():
 		if id != b[pos] || id != samePath[pos] {
 			t.Errorf("same source / alias / independent parse mismatch at %v", pos)
 		}
-		if id == distinct[pos] || id == revision[pos] || id == separate[pos] {
-			t.Errorf("identity crosses source/revision/session boundary at %v", pos)
+		if id == distinct[pos] || id != revision[pos] || id != separate[pos] {
+			t.Errorf("source identity mismatch (revision and session do not change declaration ID in this trial) at %v", pos)
 		}
 	}
 }

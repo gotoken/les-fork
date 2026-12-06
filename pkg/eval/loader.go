@@ -100,13 +100,13 @@ func (fml *FileModuleLoader) Load(modPath string) (*ModuleValue, error) {
 	modEnv.typeBindings = typerep.Bindings{}
 	if fml.catalog != nil {
 		modInf.EnableTypeEvidence()
-		staticLoader.SetInferenceObserver(fml.catalog.RegisterModule)
+
 	}
 	inferErr := modInf.InferProgram(prog)
 	// Preserve the existing unchecked execution contract. Failed module inference
 	// must not publish partial evidence as if it were a successful snapshot.
 	if fml.catalog != nil && inferErr == nil {
-		modEnv.elaboration = fml.catalog.Elaborate(targetFile, contentBytes, modInf)
+		modEnv.elaboration = fml.catalog.Elaborate(modInf)
 	}
 	modEnv.Inferencer = modInf
 

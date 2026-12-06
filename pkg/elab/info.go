@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"les/pkg/ast"
+	"les/pkg/typeid"
 	"les/pkg/typerep"
 	"les/pkg/types"
 )
@@ -13,9 +14,10 @@ import (
 // Info is immutable after construction. Its AST keys are valid only for the
 // exact parsed program and inference results used to build it.
 // Function/interface identity and Self remain unavailable. Imported declarations
-// are resolved via a session catalog during elaboration.
+// carry the same declaration IDs as local declarations.
 type Info struct {
-	unit         uint64
+	source       typeid.ID
+	registry     *typerep.Registry
 	decls        map[*ast.StructDef]typerep.ID
 	exprs        map[ast.Expr]typerep.Expr
 	calls        map[ast.Expr][]typerep.Expr
@@ -25,7 +27,7 @@ type Info struct {
 }
 
 func (p *Info) id(pos ast.Position) typerep.ID {
-	return typerep.ID{Unit: p.unit, Line: pos.Line, Col: pos.Col}
+	return typerep.ID{Source: p.source.Source, Line: pos.Line, Col: pos.Col}
 }
 
 // Decl returns the identity of a locally declared struct, if known.
@@ -45,49 +47,65 @@ func (p *Info) Params(ps []ast.TypeParam) []typerep.ID {
 	}
 	return ids
 }
+
+// Registry returns the registry shared by this execution's modules.
+func (p *Info) Registry() *typerep.Registry {
+	if p == nil {
+		return nil
+	}
+	return p.registry
+}
+
+// Static captures the type expression without resolving it in the call frame.
+func (p *Info) Static(e ast.Expr, b typerep.Bindings) typerep.Deferred {
+	if p == nil {
+		return typerep.Deferred{}
+	}
+	return p.registry.Defer(p.exprs[e], b)
+}
 func (p *Info) Expr(e ast.Expr, b typerep.Bindings) typerep.Rep {
 	if p == nil {
 		return typerep.Rep{}
 	}
-	return typerep.Resolve(p.exprs[e], b)
+	return p.registry.Resolve(p.exprs[e], b)
 }
 func (p *Info) Call(e ast.Expr, b typerep.Bindings) []typerep.Rep {
 	if p == nil {
 		return nil
 	}
-	return typerep.ResolveArgs(p.calls[e], b)
+	return p.registry.ResolveArgs(p.calls[e], b)
 }
 func (p *Info) Constructor(e ast.Expr, b typerep.Bindings) []typerep.Rep {
 	if p == nil {
 		return nil
 	}
-	return typerep.ResolveArgs(p.constructors[e], b)
+	return p.registry.ResolveArgs(p.constructors[e], b)
 }
 func (p *Info) Application(e ast.Expr, b typerep.Bindings) []typerep.Rep {
 	if p == nil {
 		return nil
 	}
-	return typerep.ResolveArgs(p.applications[e], b)
+	return p.registry.ResolveArgs(p.applications[e], b)
 }
 
 // Elaborate reads a single inference snapshot. The caller is responsible for
 // determining whether type checking succeeded. Evidence is not a proof that an
 // unchecked value matches its type. Use a new info after changing the AST.
 func Elaborate(inf *types.Inferencer) *Info {
-	return NewCatalog().Elaborate("", nil, inf)
+	return NewCatalog().Elaborate(inf)
 }
 
-// Elaborate registers this snapshot and projects only its own AST. Imported
-// type objects must have been registered by the static loader before this call.
-func (c *Catalog) Elaborate(filename string, source []byte, inf *types.Inferencer) *Info {
-	p := &Info{unit: c.register(filename, source, inf), decls: make(map[*ast.StructDef]typerep.ID), exprs: make(map[ast.Expr]typerep.Expr), calls: make(map[ast.Expr][]typerep.Expr), constructors: make(map[ast.Expr][]typerep.Expr), applications: make(map[ast.Expr][]typerep.Expr), patterns: make(map[ast.Expr]map[int]map[string]Pattern)}
+// Elaborate projects this snapshot using the session registry.
+func (c *Catalog) Elaborate(inf *types.Inferencer) *Info {
+	p := &Info{registry: c.registry, decls: make(map[*ast.StructDef]typerep.ID), exprs: make(map[ast.Expr]typerep.Expr), calls: make(map[ast.Expr][]typerep.Expr), constructors: make(map[ast.Expr][]typerep.Expr), applications: make(map[ast.Expr][]typerep.Expr), patterns: make(map[ast.Expr]map[int]map[string]Pattern)}
 	if inf == nil {
 		return p
 	}
+	p.source = inf.DeclarationID(ast.Position{})
 	for s, t := range inf.StmtTypes {
 		if d, ok := s.(*ast.StructDef); ok {
 			if st, ok := t.(*types.StructType); ok {
-				p.decls[d] = c.structs[st]
+				p.decls[d] = st.DeclID
 			}
 		}
 	}
@@ -110,13 +128,13 @@ func (c *Catalog) Elaborate(filename string, source []byte, inf *types.Inference
 		case types.PrimType:
 			return typerep.Primitive(string(x))
 		case *types.TypeParamType:
-			return typerep.Param(c.params[x])
+			return typerep.Param(x.ParamID)
 		case *types.StructType:
 			origin := x
 			if x.GenericOrigin != nil {
 				origin = x.GenericOrigin
 			}
-			id := c.structs[origin]
+			id := origin.DeclID
 			if !id.Valid() || len(origin.TypeParams) != len(x.TypeArgs) {
 				return typerep.Expr{}
 			}
@@ -130,25 +148,18 @@ func (c *Catalog) Elaborate(filename string, source []byte, inf *types.Inference
 		}
 		return typerep.Expr{}
 	}
-	convert := func(ts []types.Type) []typerep.Expr { return args(ts, map[types.Type]bool{}) }
+	convert := func(ts []types.Type) []typerep.Expr {
+		es := args(ts, map[types.Type]bool{})
+		for i, e := range es {
+			es[i] = p.registry.Prepare(e)
+		}
+		return es
+	}
 	for e, t := range inf.ExprTypes {
-		p.exprs[e] = project(t, map[types.Type]bool{})
+		p.exprs[e] = p.registry.Prepare(project(t, map[types.Type]bool{}))
 		switch x := t.(type) {
 		case *types.StructType:
-			ts := x.TypeArgs
-			if selected, ok := inf.StructTypeArgs[e]; ok {
-				ts = selected
-				origin := x
-				if x.GenericOrigin != nil {
-					origin = x.GenericOrigin
-				}
-				if len(ts) == len(origin.TypeParams) {
-					p.exprs[e] = typerep.Named(c.structs[origin], convert(ts)...)
-				} else {
-					p.exprs[e] = typerep.Expr{}
-				}
-			}
-			p.constructors[e] = convert(ts)
+			p.constructors[e] = convert(x.TypeArgs)
 		case *types.FuncType:
 			p.applications[e] = convert(x.TypeArgs)
 		}
@@ -166,23 +177,24 @@ func (c *Catalog) Elaborate(filename string, source []byte, inf *types.Inference
 		m := make(map[int]map[string]Pattern)
 		for i, resolutions := range cases {
 			entries := make(map[string]Pattern)
-			for text, resolution := range resolutions {
-				t := resolution.Type
+			for text, t := range resolutions {
 				if st, ok := t.(*types.StructType); ok {
 					origin := st
 					if st.GenericOrigin != nil {
 						origin = st.GenericOrigin
 					}
-					id := c.structs[origin]
+					id := origin.DeclID
 					ts := st.TypeArgs
-					if resolution.SelectedArgs != nil {
-						ts = resolution.SelectedArgs
+					kind := PatternNamed
+					if !id.Valid() && origin.DeclModule == "" {
+						// Built-in/synthetic declarations do not carry source IDs.
+						kind = PatternLegacy
 					}
-					if id.Valid() {
-						entries[text] = Pattern{Decl: id, Bare: len(ts) == 0, Expr: typerep.Named(id, convert(ts)...)}
-					}
+					entries[text] = Pattern{Kind: kind, Decl: id, Bare: len(ts) == 0, Expr: p.registry.Prepare(typerep.Named(id, convert(ts)...))}
 				} else if _, ok := t.(*types.TypeParamType); ok {
-					entries[text] = Pattern{Expr: project(t, map[types.Type]bool{})}
+					entries[text] = Pattern{Kind: PatternParameter, Expr: project(t, map[types.Type]bool{})}
+				} else {
+					entries[text] = Pattern{Kind: PatternLegacy}
 				}
 			}
 			m[i] = entries
@@ -194,7 +206,17 @@ func (c *Catalog) Elaborate(filename string, source []byte, inf *types.Inference
 
 // Pattern holds a resolved nominal pattern; other pattern kinds keep legacy evaluation.
 // Bare generic declarations match every specialization of that declaration.
+type PatternKind uint8
+
+const (
+	PatternAbsent PatternKind = iota
+	PatternLegacy
+	PatternNamed
+	PatternParameter
+)
+
 type Pattern struct {
+	Kind PatternKind
 	Decl typerep.ID
 	Bare bool
 	Expr typerep.Expr

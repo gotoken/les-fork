@@ -1,79 +1,16 @@
 package typerep
 
-import (
-	"strconv"
-	"strings"
-)
-
-// A decoded identity key, used only for the nominal subset of assignability.
-type decoded struct {
-	kind, primitive string
-	id              ID
-	variadic        bool
-	args            []Rep
-}
-
-func decode(r Rep) (decoded, bool) {
-	var d decoded
-	key := r.key
-	take := func() (string, bool) {
-		i := strings.IndexByte(key, ':')
-		if i < 1 {
-			return "", false
-		}
-		n, e := strconv.Atoi(key[:i])
-		if e != nil || n < 0 || n > len(key)-i-1 {
-			return "", false
-		}
-		part := key[i+1 : i+1+n]
-		key = key[i+1+n:]
-		return part, true
-	}
-	fields := make([]string, 6)
-	for i := range fields {
-		v, ok := take()
-		if !ok {
-			return d, false
-		}
-		fields[i] = v
-	}
-	d.kind, d.primitive = fields[0], fields[1]
-	u, e1 := strconv.ParseUint(fields[2], 10, 64)
-	l, e2 := strconv.Atoi(fields[3])
-	c, e3 := strconv.Atoi(fields[4])
-	if e1 != nil || e2 != nil || e3 != nil {
-		return d, false
-	}
-	d.id = ID{u, l, c}
-	d.variadic = fields[5] == "true"
-	for key != "" {
-		part, ok := take()
-		if !ok {
-			return d, false
-		}
-		d.args = append(d.args, Rep{part})
-	}
-	return d, true
-}
-
 // NominalAssignable returns a definite answer only for identity/nominal,
 // primitive, union, tuple and dictionary types. Unsupported types return unknown.
 // A bare target named type accepts any specialization of that declaration.
 func NominalAssignable(src, target Rep) (match, known bool) {
-	if !src.Known() || !target.Known() {
+	if !src.Known() || !target.Known() || src.n.owner != target.n.owner {
 		return false, false
 	}
 	if src == target {
 		return true, true
 	}
-	a, ok := decode(src)
-	if !ok {
-		return false, false
-	}
-	b, ok := decode(target)
-	if !ok {
-		return false, false
-	}
+	a, b := src.n, target.n
 	if a.kind == "union" {
 		uncertain := false
 		for _, m := range a.args {
@@ -178,9 +115,8 @@ func NominalAssignable(src, target Rep) (match, known bool) {
 
 // NamedDeclaration returns a declaration ID for a known nominal representation.
 func NamedDeclaration(r Rep) ID {
-	d, ok := decode(r)
-	if ok && d.kind == "named" {
-		return d.id
+	if r.Known() && r.n.kind == "named" {
+		return r.n.id
 	}
 	return ID{}
 }
@@ -206,17 +142,10 @@ func assignablePairs(a, b []Rep) (bool, bool) {
 // patterns, including unions of them. This is not a test of the actual value.
 // Compound value patterns may require demand and are left to the legacy path.
 func NominalOverlap(src, target Rep) (bool, bool) {
-	if !src.Known() || !target.Known() {
+	if !src.Known() || !target.Known() || src.n.owner != target.n.owner {
 		return false, false
 	}
-	a, ok := decode(src)
-	if !ok {
-		return false, false
-	}
-	b, ok := decode(target)
-	if !ok {
-		return false, false
-	}
+	a, b := src.n, target.n
 	if a.kind == "union" {
 		uncertain := false
 		for _, m := range a.args {

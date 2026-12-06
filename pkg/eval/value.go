@@ -885,6 +885,7 @@ func (m *ModuleValue) String() string { return fmt.Sprintf("<module %s>", m.Name
 
 // StructDefValue represents struct type definition (usable as constructor).
 type StructDefValue struct {
+	registry        *typerep.Registry
 	declRep         typerep.ID
 	typeParamsRep   []typerep.ID
 	Name            string
@@ -936,11 +937,7 @@ func (si *StructInstance) typeRep() typerep.Rep {
 	if si.Def == nil || !si.Def.declRep.Valid() || len(si.typeArgsRep) != len(si.Def.TypeParams) {
 		return typerep.Rep{}
 	}
-	args := make([]typerep.Expr, len(si.typeArgsRep))
-	for i, rep := range si.typeArgsRep {
-		args[i] = typerep.Concrete(rep)
-	}
-	return typerep.Resolve(typerep.Named(si.Def.declRep, args...), typerep.Bindings{})
+	return si.Def.registry.NamedRep(si.Def.declRep, si.typeArgsRep)
 }
 
 func (si *StructInstance) Inspect() string {
@@ -1347,7 +1344,7 @@ func (si *StructInstance) LookupMember(name string) (Value, error) {
 
 // Thunk implements aggressive lazy evaluation (memoized call-by-need).
 type Thunk struct {
-	staticRep    typerep.Rep // optional static evidence, not the dynamic type of Value
+	staticType   typerep.Deferred // static evidence, not the dynamic type of Value
 	Evaluated    bool
 	Value        Value
 	Expr         ast.Expr
@@ -1476,6 +1473,7 @@ func Force(v Value) Value {
 // Environment stores bindings in current scope.
 type Environment struct {
 	elaboration        *elab.Info
+	evidenceObserver   func(typeEvidenceEvent)
 	typeBindings       typerep.Bindings
 	store              map[string]Value
 	modules            map[string]*ModuleValue
@@ -1510,6 +1508,7 @@ func NewEnvironment(parent *Environment) *Environment {
 		env.Loader = parent.Loader
 		env.Inferencer = parent.Inferencer
 		env.elaboration = parent.elaboration
+		env.evidenceObserver = parent.evidenceObserver
 		env.typeBindings = parent.typeBindings
 		env.EnclosingFuncID = parent.EnclosingFuncID
 		env.ActiveClosureID = parent.ActiveClosureID

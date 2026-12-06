@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 
 	"les/pkg/ast"
+	"les/pkg/typeid"
 )
 
 func removeNilFromType(t Type) Type {
@@ -520,17 +521,10 @@ type Inferencer struct {
 	// functions written without explicit type arguments, keyed by the
 	// *ast.CallExpr, in type parameter order.
 	CallTypeArgs map[ast.Expr][]Type
-	// ParamOrigins records existing lexical type-parameter bindings for elaboration.
-	// It is observational metadata, not consulted by inference.
-	ParamOrigins map[*TypeParamType]ast.TypeParam
 	// PatternTypes records resolved type patterns, keyed by expression, case index
 	// (-1 for is), and the original subpattern text. These maps are observational.
-	PatternTypes map[ast.Expr]map[int]map[string]PatternResolution
-	patternSink  map[string]PatternResolution
-	// StructTypeArgs records selected struct type arguments before the legacy
-	// instantiation cache can coalesce distinct lexical parameter origins.
-	// Used only by elaboration; never consulted for type inference.
-	StructTypeArgs map[ast.Expr][]Type
+	PatternTypes map[ast.Expr]map[int]map[string]Type
+	patternSink  map[string]Type
 	// SkipFieldScope marks bare callee identifiers that resolve past
 	// receiver field scopes to an outer function or struct definition.
 	SkipFieldScope map[ast.Expr]bool
@@ -1955,6 +1949,7 @@ func (inf *Inferencer) inferOtherStmt(stmt ast.Stmt) error {
 
 		st := &StructType{
 			Name:            s.Name,
+			DeclID:          inf.DeclarationID(s.Pos()),
 			DeclModule:      inf.declModule,
 			DeclModuleName:  inf.declModuleName,
 			Fields:          make(map[string]Type),
@@ -2902,15 +2897,6 @@ func (inf *Inferencer) instantiateExplicitTypeArgs(e ast.Expr, targetT Type, arg
 		if !requireTypeParams || len(origin.TypeParams) > 0 {
 			if err := ValidateTypeConstraints(origin.TypeParams, args); err != nil {
 				return nil, false, inf.nodeErr(e, "%s", err.Error())
-			}
-			if inf.StructTypeArgs != nil {
-				// Missing/defaulted arguments are not recovered from a cached
-				// instance: leave them unavailable in this experiment.
-				var evidence []Type
-				if len(args) == len(origin.TypeParams) {
-					evidence = append([]Type(nil), args...)
-				}
-				inf.StructTypeArgs[e] = evidence
 			}
 			return InstantiateStruct(origin, args), true, nil
 		}
@@ -4134,11 +4120,6 @@ func (inf *Inferencer) parseTypeAnnot(annot string) (Type, error) {
 					if err := ValidateTypeConstraints(origin.TypeParams, argTypes); err != nil {
 						return nil, err
 					}
-					if inf != nil && inf.patternSink != nil && len(argTypes) == len(origin.TypeParams) {
-						r := inf.patternSink[annot]
-						r.SelectedArgs = append([]Type(nil), argTypes...)
-						inf.patternSink[annot] = r
-					}
 					return InstantiateStruct(origin, argTypes), nil
 				}
 				if iface, ok := baseType.(*InterfaceType); ok {
@@ -4247,9 +4228,7 @@ func (inf *Inferencer) parsePatternTypeAnnot(annot string) (Type, Type, error) {
 	narrow, covered, err := inf.parsePatternTypeAnnotInternal(annot)
 	if err == nil && inf != nil && inf.patternSink != nil {
 		key := strings.TrimSpace(annot)
-		r := inf.patternSink[key]
-		r.Type = narrow
-		inf.patternSink[key] = r
+		inf.patternSink[key] = narrow
 	}
 	return narrow, covered, err
 }
@@ -5445,18 +5424,8 @@ func (inf *Inferencer) inferCallWithCalleeType(e ast.Expr, calleeExpr ast.Expr, 
 			if err := ValidateTypeConstraints(st.TypeParams, typeArgs); err != nil {
 				return nil, inf.nodeErr(e, "%s", err.Error())
 			}
-			if inf.StructTypeArgs != nil {
-				inf.StructTypeArgs[e] = append([]Type(nil), typeArgs...)
-			}
 			st = InstantiateStruct(st, typeArgs)
 			calleeT = st
-		}
-		// Explicit type application has already selected its arguments.
-		// Preserve that observation, not the potentially cached arguments.
-		if inf.StructTypeArgs != nil {
-			if args, ok := inf.StructTypeArgs[calleeExpr]; ok {
-				inf.StructTypeArgs[e] = args
-			}
 		}
 		isCopyUpdate := false
 		if len(callArgsOrig) >= 2 {
@@ -6113,29 +6082,19 @@ func getFirstParamType(fnT *FuncType) (Type, bool) {
 // EnableTypeEvidence requests provenance recording before InferProgram.
 // It changes no inference rule; existing callers incur no map allocation.
 func (inf *Inferencer) EnableTypeEvidence() {
-	if inf.ParamOrigins == nil {
-		inf.ParamOrigins = make(map[*TypeParamType]ast.TypeParam)
-	}
 	if inf.PatternTypes == nil {
-		inf.PatternTypes = make(map[ast.Expr]map[int]map[string]PatternResolution)
-	}
-	if inf.StructTypeArgs == nil {
-		inf.StructTypeArgs = make(map[ast.Expr][]Type)
+		inf.PatternTypes = make(map[ast.Expr]map[int]map[string]Type)
 	}
 }
 
-// recordParamOrigin does not affect lookup, equality or substitution.
+// DeclarationID identifies a lexical declaration in this inference unit.
+func (inf *Inferencer) DeclarationID(pos ast.Position) typeid.ID {
+	return typeid.ID{Source: inf.declModule, Line: pos.Line, Col: pos.Col}
+}
+
+// recordParamOrigin records provenance, without changing parameter equality.
 func (inf *Inferencer) recordParamOrigin(t *TypeParamType, p ast.TypeParam) {
-	if inf.ParamOrigins != nil {
-		inf.ParamOrigins[t] = p
-	}
-}
-
-// PatternResolution keeps the already selected nominal type and, when available,
-// the explicit argument vector before the legacy instantiation cache.
-type PatternResolution struct {
-	Type         Type
-	SelectedArgs []Type
+	t.ParamID = inf.DeclarationID(p.Pos())
 }
 
 func (inf *Inferencer) inferObservedPattern(e ast.Expr, index int, annot string) (Type, Type, error) {
@@ -6143,14 +6102,14 @@ func (inf *Inferencer) inferObservedPattern(e ast.Expr, index int, annot string)
 		return inf.parsePatternTypeAnnot(annot)
 	}
 	previous := inf.patternSink
-	sink := make(map[string]PatternResolution)
+	sink := make(map[string]Type)
 	inf.patternSink = sink
 	defer func() { inf.patternSink = previous }()
 	narrow, covered, err := inf.parsePatternTypeAnnot(annot)
 	if err == nil {
 		m := inf.PatternTypes[e]
 		if m == nil {
-			m = make(map[int]map[string]PatternResolution)
+			m = make(map[int]map[string]Type)
 			inf.PatternTypes[e] = m
 		}
 		m[index] = sink

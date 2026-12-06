@@ -3,27 +3,19 @@
 package typerep
 
 import (
+	"les/pkg/typeid"
 	"sort"
-	"strconv"
-	"strings"
 )
 
-// ID identifies a declaration or a type parameter within a source revision.
-// Unit is allocated by the session catalog (or a standalone elaboration).
-// Identities are not portable between independent catalogs.
-type ID struct {
-	Unit      uint64
-	Line, Col int
-}
-
-func (id ID) Valid() bool { return id.Unit != 0 && id.Line > 0 && id.Col > 0 }
+type ID = typeid.ID
 
 // Rep is comparable, immutable, and has no reference to the inferencer.
-// Its private encoding is an identity key, not a human-facing type name.
+// Equality is pointer identity within a session registry. Foreign handles are
+// not interchangeable; the registry and its nodes die with the session.
 // The zero value denotes unavailable evidence, not a wildcard type.
-type Rep struct{ key string }
+type Rep struct{ n *repNode }
 
-func (r Rep) Known() bool { return r.key != "" }
+func (r Rep) Known() bool { return r.n != nil }
 
 // Identical compares known representations only. Unavailable is not a type.
 func Identical(a, b Rep) bool { return a.Known() && a == b }
@@ -31,6 +23,11 @@ func Identical(a, b Rep) bool { return a.Known() && a == b }
 // Expr is an immutable type expression, potentially containing bound parameters.
 // Zero denotes unavailable evidence. Constructors copy their argument slices.
 type Expr struct{ n *node }
+
+// Available reports whether the expression was representable at elaboration.
+// It may still contain unbound type parameters.
+func (e Expr) Available() bool { return e.n != nil }
+
 type node struct {
 	kind, prim string
 	id         ID
@@ -117,64 +114,130 @@ func (b Bindings) lookup(id ID) Rep {
 	return Rep{}
 }
 
+// Registry interns immutable runtime types for one execution. A short hash
+// selects a bucket; exact child identities resolve collisions. No source type
+// syntax or serialized descriptor is used. Like the evaluator, it is intended
+// for single-threaded use.
+type Registry struct {
+	nodes map[repKey][]*repNode
+	next  uint64
+}
+
+type repKey struct {
+	kind, primitive string
+	id              ID
+	variadic        bool
+	arity           int
+	hash            uint64
+}
+
+type repNode struct {
+	repKey
+	owner  *Registry
+	serial uint64
+	args   []Rep
+}
+
+func NewRegistry() *Registry { return &Registry{nodes: make(map[repKey][]*repNode)} }
+
+func (r *Registry) owns(rep Rep) bool { return r != nil && rep.n != nil && rep.n.owner == r }
+
+func (r *Registry) intern(kind, primitive string, id ID, variadic bool, args []Rep) Rep {
+	if r == nil {
+		return Rep{}
+	}
+	hash := uint64(14695981039346656037)
+	for _, a := range args {
+		if !r.owns(a) {
+			return Rep{}
+		}
+		hash = (hash ^ a.n.serial) * 1099511628211
+	}
+	key := repKey{kind, primitive, id, variadic, len(args), hash}
+	for _, n := range r.nodes[key] {
+		same := true
+		for i, a := range args {
+			if a != n.args[i] {
+				same = false
+				break
+			}
+		}
+		if same {
+			return Rep{n}
+		}
+	}
+	r.next++
+	n := &repNode{repKey: key, owner: r, serial: r.next, args: append([]Rep(nil), args...)}
+	r.nodes[key] = append(r.nodes[key], n)
+	return Rep{n}
+}
+
+// NamedRep constructs an instance descriptor from already-resolved arguments.
+// No temporary symbolic expressions are needed.
+func (r *Registry) NamedRep(id ID, args []Rep) Rep {
+	if !id.Valid() {
+		return Rep{}
+	}
+	return r.intern("named", "", id, false, args)
+}
+
 // Resolve substitutes already-resolved implicit arguments; it does not infer or
-// force anything. The resulting key uses an unambiguous structured encoding.
-func Resolve(e Expr, b Bindings) Rep {
-	if e.n == nil {
+// force anything. All concrete descriptors belong to this registry.
+func (r *Registry) Resolve(e Expr, b Bindings) Rep {
+	if r == nil || e.n == nil {
 		return Rep{}
 	}
 	n := e.n
 	if n.kind == "concrete" {
-		return n.concrete
+		if r.owns(n.concrete) {
+			return n.concrete
+		}
+		return Rep{}
 	}
 	if n.kind == "param" {
-		return b.lookup(n.id)
-	}
-	keys := make([]string, 0, len(n.args))
-	for _, a := range n.args {
-		r := Resolve(a, b)
-		if !r.Known() {
-			return Rep{}
+		rep := b.lookup(n.id)
+		if r.owns(rep) {
+			return rep
 		}
-		keys = append(keys, r.key)
+		return Rep{}
 	}
-	// Canonicalize the ordering of union members, without inferring subtyping.
-	// Nested union flattening is intentionally not implemented in this trial.
-	if n.kind == "union" {
-		sort.Strings(keys)
-		out := keys[:0]
-		for _, k := range keys {
-			if len(out) == 0 || out[len(out)-1] != k {
-				out = append(out, k)
+	var args []Rep
+	if len(n.args) > 0 {
+		args = make([]Rep, len(n.args))
+		for i, a := range n.args {
+			args[i] = r.Resolve(a, b)
+			if !args[i].Known() {
+				return Rep{}
 			}
 		}
-		keys = out
-		if len(keys) == 1 {
-			return Rep{keys[0]}
+	}
+	// Union member order has no semantic significance. Registry-local serials
+	// provide a total ordering, with no string serialization or type inference.
+	if n.kind == "union" {
+		sort.Slice(args, func(i, j int) bool { return args[i].n.serial < args[j].n.serial })
+		out := args[:0]
+		for _, a := range args {
+			if len(out) == 0 || out[len(out)-1] != a {
+				out = append(out, a)
+			}
+		}
+		args = out
+		if len(args) == 1 {
+			return args[0]
 		}
 	}
-	// Length-framing avoids ambiguity and recursively escaping child keys.
-	// It is not the Les type syntax and is never used for name resolution.
-	var key strings.Builder
-	appendPart := func(part string) { key.WriteString(strconv.Itoa(len(part))); key.WriteByte(':'); key.WriteString(part) }
-	for _, part := range []string{n.kind, n.prim, strconv.FormatUint(n.id.Unit, 10), strconv.Itoa(n.id.Line), strconv.Itoa(n.id.Col), strconv.FormatBool(n.variadic)} {
-		appendPart(part)
-	}
-	for _, part := range keys {
-		appendPart(part)
-	}
-	return Rep{key.String()}
+	return r.intern(n.kind, n.prim, n.id, n.variadic, args)
 }
 
 // ResolveArgs is all-or-nothing: partial information is not treated as a
 // concrete instantiation. A missing vector is represented by nil.
-func ResolveArgs(es []Expr, b Bindings) []Rep {
+func (r *Registry) ResolveArgs(es []Expr, b Bindings) []Rep {
 	if len(es) == 0 {
 		return nil
 	}
 	rs := make([]Rep, len(es))
 	for i, e := range es {
-		rs[i] = Resolve(e, b)
+		rs[i] = r.Resolve(e, b)
 		if !rs[i].Known() {
 			return nil
 		}

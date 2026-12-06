@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"les/pkg/ast"
+	"les/pkg/typeid"
 )
 
 // Type represents a Les static type.
@@ -55,6 +56,7 @@ type TypeParamDef struct {
 
 // TypeParamType represents a type parameter inside a generic body or constraint.
 type TypeParamType struct {
+	ParamID    typeid.ID
 	Name       string
 	Constraint Type // nil if unconstrained
 }
@@ -1399,7 +1401,8 @@ type StructFieldInfo struct {
 
 // StructType represents user-defined struct type with fields, embedded structs, and methods.
 type StructType struct {
-	Name string
+	DeclID typeid.ID
+	Name   string
 	// DeclModule identifies where the struct was declared: the canonical
 	// path of the declaring source file, or a session-local anonymous-root ID.
 	// "" means unknown (e.g. a type built from a bare name) and matches any
@@ -1451,11 +1454,13 @@ func (s *StructType) Equals(other Type) bool {
 	return true
 }
 
-// sameStructDecl reports whether a and b are declarations of the same struct:
-// same name declared in the same module. An empty DeclModule means the
-// identity is unknown (e.g. a type built from a bare name) and matches any
-// module. Type arguments are not compared.
+// sameStructDecl compares lexical declaration identities when both are known.
+// Synthetic and bare-name types retain the legacy module/name fallback.
+// Type arguments are not compared here.
 func sameStructDecl(a, b *StructType) bool {
+	if a.DeclID.Valid() && b.DeclID.Valid() {
+		return a.DeclID == b.DeclID
+	}
 	return a.Name == b.Name && (a.DeclModule == "" || b.DeclModule == "" || a.DeclModule == b.DeclModule)
 }
 
@@ -1592,26 +1597,39 @@ func instCacheKey(typeArgs []Type) string {
 	parts := make([]string, len(typeArgs))
 	for i, a := range typeArgs {
 		parts[i] = formatTypeWith(a, func(s *StructType) string {
+			if s.DeclID.Valid() {
+				return fmt.Sprintf("%q@%d:%d::%s", s.DeclID.Source, s.DeclID.Line, s.DeclID.Col, s.Name)
+			}
 			if s.DeclModule != "" {
 				return s.DeclModule + "::" + s.Name
 			}
 			return s.Name
+		}, func(p *TypeParamType) string {
+			if p.ParamID.Valid() {
+				return fmt.Sprintf("%q@%d:%d::%s", p.ParamID.Source, p.ParamID.Line, p.ParamID.Col, p.Name)
+			}
+			return p.Name
 		})
 	}
 	return strings.Join(parts, ", ")
 }
 
-func formatTypeWith(t Type, structName func(*StructType) string) string {
+func formatTypeWith(t Type, structName func(*StructType) string, paramName ...func(*TypeParamType) string) string {
 	if t == nil {
 		return ""
 	}
 	switch typ := t.(type) {
+	case *TypeParamType:
+		if len(paramName) != 0 {
+			return paramName[0](typ)
+		}
+		return typ.String()
 	case *StructType:
 		name := structName(typ)
 		if len(typ.TypeArgs) > 0 {
 			args := make([]string, len(typ.TypeArgs))
 			for i, a := range typ.TypeArgs {
-				args[i] = formatTypeWith(a, structName)
+				args[i] = formatTypeWith(a, structName, paramName...)
 			}
 			return fmt.Sprintf("%s[%s]", name, strings.Join(args, ", "))
 		}
@@ -1620,7 +1638,7 @@ func formatTypeWith(t Type, structName func(*StructType) string) string {
 		if len(typ.TypeArgs) > 0 {
 			args := make([]string, len(typ.TypeArgs))
 			for i, a := range typ.TypeArgs {
-				args[i] = formatTypeWith(a, structName)
+				args[i] = formatTypeWith(a, structName, paramName...)
 			}
 			return fmt.Sprintf("%s[%s]", typ.Name, strings.Join(args, ", "))
 		}
@@ -1635,7 +1653,7 @@ func formatTypeWith(t Type, structName func(*StructType) string) string {
 			if i > 0 {
 				b.WriteString(", ")
 			}
-			b.WriteString(formatTypeWith(el, structName))
+			b.WriteString(formatTypeWith(el, structName, paramName...))
 		}
 		if typ.IsVariadic {
 			if len(typ.Elems) > 0 {
@@ -1650,25 +1668,25 @@ func formatTypeWith(t Type, structName func(*StructType) string) string {
 		if typ.Key == TypeUnknown && typ.Value == TypeUnknown {
 			return "{...}"
 		}
-		return fmt.Sprintf("{%s: %s}", formatTypeWith(typ.Key, structName), formatTypeWith(typ.Value, structName))
+		return fmt.Sprintf("{%s: %s}", formatTypeWith(typ.Key, structName, paramName...), formatTypeWith(typ.Value, structName, paramName...))
 	case *FuncType:
 		if len(typ.Overloads) > 0 {
 			parts := make([]string, len(typ.Overloads))
 			for i, ov := range typ.Overloads {
-				parts[i] = formatTypeWith(ov, structName)
+				parts[i] = formatTypeWith(ov, structName, paramName...)
 			}
 			return strings.Join(parts, " | ")
 		}
 		if typ.OverloadUnion != "" {
 			return typ.OverloadUnion
 		}
-		argStr := formatTypeWith(typ.Arg, structName)
+		argStr := formatTypeWith(typ.Arg, structName, paramName...)
 		if typ.BlockParam != nil {
-			bpStr := formatTypeWith(typ.BlockParam, structName)
+			bpStr := formatTypeWith(typ.BlockParam, structName, paramName...)
 			if tup, ok := typ.Arg.(*TupleType); ok {
 				parts := make([]string, 0, len(tup.Elems)+2)
 				for _, el := range tup.Elems {
-					parts = append(parts, formatTypeWith(el, structName))
+					parts = append(parts, formatTypeWith(el, structName, paramName...))
 				}
 				if tup.IsVariadic {
 					parts = append(parts, "...")
@@ -1676,14 +1694,14 @@ func formatTypeWith(t Type, structName func(*StructType) string) string {
 				parts = append(parts, bpStr)
 				argStr = "(" + strings.Join(parts, ", ") + ")"
 			} else {
-				argStr = fmt.Sprintf("(%s, %s)", formatTypeWith(typ.Arg, structName), bpStr)
+				argStr = fmt.Sprintf("(%s, %s)", formatTypeWith(typ.Arg, structName, paramName...), bpStr)
 			}
 		}
-		return fmt.Sprintf("%s -> %s", argStr, formatTypeWith(typ.Ret, structName))
+		return fmt.Sprintf("%s -> %s", argStr, formatTypeWith(typ.Ret, structName, paramName...))
 	case *UnionType:
 		parts := make([]string, len(typ.Members))
 		for i, m := range typ.Members {
-			parts[i] = formatTypeWith(m, structName)
+			parts[i] = formatTypeWith(m, structName, paramName...)
 		}
 		return strings.Join(parts, " | ")
 	default:
@@ -2267,6 +2285,7 @@ func InstantiateStruct(s *StructType, typeArgs []Type) *StructType {
 
 	inst := &StructType{
 		Name:            origin.Name,
+		DeclID:          origin.DeclID,
 		DeclModule:      origin.DeclModule,
 		DeclModuleName:  origin.DeclModuleName,
 		TypeParams:      origin.TypeParams,

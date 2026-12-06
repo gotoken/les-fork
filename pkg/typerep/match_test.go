@@ -3,7 +3,8 @@ package typerep
 import "testing"
 
 func TestNominalAssignableSubset(t *testing.T) {
-	a, b, box := ID{1, 1, 1}, ID{2, 1, 1}, ID{3, 1, 1}
+	reg := NewRegistry()
+	a, b, box := ID{Source: "1", Line: 1, Col: 1}, ID{Source: "2", Line: 1, Col: 1}, ID{Source: "3", Line: 1, Col: 1}
 	i, s := Primitive("Int"), Primitive("String")
 	A, B := Named(a), Named(b)
 	X := func(e Expr) Expr { return Named(box, e) }
@@ -21,16 +22,16 @@ func TestNominalAssignableSubset(t *testing.T) {
 		{"unavailable", Expr{}, A, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			yes, k := NominalAssignable(Resolve(tc.src, Bindings{}), Resolve(tc.dst, Bindings{}))
+			yes, k := NominalAssignable(reg.Resolve(tc.src, Bindings{}), reg.Resolve(tc.dst, Bindings{}))
 			if yes != tc.yes || k != tc.known {
 				t.Fatalf("got %v,%v want %v,%v", yes, k, tc.yes, tc.known)
 			}
 		})
 	}
-	if yes, k := NominalOverlap(Resolve(Union(A, B), Bindings{}), Resolve(A, Bindings{})); !yes || !k {
+	if yes, k := NominalOverlap(reg.Resolve(Union(A, B), Bindings{}), reg.Resolve(A, Bindings{})); !yes || !k {
 		t.Fatal("union should overlap")
 	}
-	if yes, k := NominalOverlap(Resolve(A, Bindings{}), Resolve(B, Bindings{})); yes || !k {
+	if yes, k := NominalOverlap(reg.Resolve(A, Bindings{}), reg.Resolve(B, Bindings{})); yes || !k {
 		t.Fatal("distinct nominal types must not overlap")
 	}
 }

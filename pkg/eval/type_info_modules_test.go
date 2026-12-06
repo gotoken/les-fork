@@ -93,14 +93,14 @@ l = later3()
 	}
 	cat := elab.NewCatalog()
 	tl := types.NewFileModuleLoader(dir)
-	tl.SetInferenceObserver(cat.RegisterModule)
+
 	inf := types.NewInferencer()
 	inf.EnableTypeEvidence()
 	inf.SetModuleLoader(tl.Load)
 	if err := inf.InferProgram(prog); err != nil {
 		t.Fatal(err)
 	}
-	info := cat.Elaborate(filename, []byte(code), inf)
+	info := cat.Elaborate(inf)
 	ev := NewEvaluator()
 	var out strings.Builder
 	ev.SetOutput(&out)
@@ -128,8 +128,8 @@ l = later3()
 			t.Errorf("%s: runtime identity unavailable: args=%#v", name, s.typeArgsRep)
 		}
 		if th, ok := v.(*Thunk); ok {
-			if !typerep.Identical(th.staticRep, actual) {
-				t.Errorf("%s: static/runtime identity mismatch (static=%#v, runtime=%#v)", name, th.staticRep, actual)
+			if !typerep.Identical(th.staticType.Resolve(), actual) {
+				t.Errorf("%s: static/runtime identity mismatch (static=%#v, runtime=%#v)", name, th.staticType.Resolve(), actual)
 			}
 		} else {
 			t.Errorf("%s: not a thunk", name)

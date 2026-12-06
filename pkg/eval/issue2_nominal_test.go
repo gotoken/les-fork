@@ -167,7 +167,7 @@ import_match = bymatch(a::Item(val: 9))
 	}
 	cat := elab.NewCatalog()
 	tl := types.NewFileModuleLoader(dir)
-	tl.SetInferenceObserver(cat.RegisterModule)
+
 	inf := types.NewInferencer()
 	inf.EnableTypeEvidence()
 	inf.SetModuleLoader(tl.Load)
@@ -175,10 +175,31 @@ import_match = bymatch(a::Item(val: 9))
 		t.Fatal(err)
 	}
 	ev := NewEvaluator()
+	var evidence []typeEvidenceEvent
+	observe := func(event typeEvidenceEvent) { evidence = append(evidence, event) }
+	ev.globalEnv.evidenceObserver = observe
+	ev.builtinsEnv.evidenceObserver = observe
+	verifyEvidence := func(t *testing.T) {
+		t.Helper()
+		decided := 0
+		for _, event := range evidence {
+			if event.reason == evidenceDecided {
+				decided++
+				continue
+			}
+			if event.kind == elab.PatternNamed || event.kind == elab.PatternParameter || event.reason == evidenceNoInfo || event.reason == evidenceUnrecordedPattern {
+				t.Errorf("unexpected fallback %s:%v %q: kind=%d reason=%d", event.file, event.expr.Pos(), event.pattern, event.kind, event.reason)
+			}
+		}
+		if decided == 0 {
+			t.Error("test did not exercise elaborated matching")
+		}
+	}
+
 	var out strings.Builder
 	ev.SetOutput(&out)
 	ev.SetInferencer(inf)
-	ev.SetElaboration(cat.Elaborate(filename, []byte(code), inf))
+	ev.SetElaboration(cat.Elaborate(inf))
 	vl := NewFileModuleLoader(dir)
 	vl.SetTypeCatalog(cat)
 	ev.SetFileModuleLoader(vl)
@@ -194,6 +215,7 @@ import_match = bymatch(a::Item(val: 9))
 		{"box_ok", true}, {"box_alias_ok", true}, {"box_wrong", false}, {"box_other_wrong", false}, {"box_union_ok", true}, {"box_bare_ok", true}, {"nested_ok", true}, {"nested_wrong", false}, {"method_ok", true}, {"maker_ok", true}, {"delay_ok", true}, {"delay_other_ok", true}, {"delay_wrong", false}, {"param_ok", true}, {"param_box_ok", true}, {"mixed_same", true}, {"mixed_other", false}, {"group_other", false}, {"param_union_other", false}, {"param_union_same", true}, {"param_tuple_same", true}, {"param_tuple_other", false}, {"nested_tuple_correct", true}, {"nested_tuple_other", false}, {"nested_tuple_local", false}, {"default_correct", true}, {"default_full", true}, {"default_local", false}, {"default_other", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			evidence = nil
 			if tc.name == "symlink_ok" && !symlinkAvailable {
 				t.Skip("symlink not available")
 			}
@@ -204,10 +226,12 @@ import_match = bymatch(a::Item(val: 9))
 			if got := Force(v); got != BoolValue(tc.want) {
 				t.Errorf("got %v want %v", got, tc.want)
 			}
+			verifyEvidence(t)
 		})
 	}
 	for _, tc := range []struct{ name, want string }{{"local_narrow", "3"}, {"import_narrow", "7"}, {"local_match", "3"}, {"import_match", "9"}} {
 		t.Run(tc.name, func(t *testing.T) {
+			evidence = nil
 			v, ok := ev.globalEnv.Get(tc.name)
 			if !ok {
 				t.Fatal("missing")
@@ -215,6 +239,7 @@ import_match = bymatch(a::Item(val: 9))
 			if got := Force(v).String(); got != tc.want {
 				t.Errorf("got %s want %s", got, tc.want)
 			}
+			verifyEvidence(t)
 		})
 	}
 	if out.Len() != 0 {
