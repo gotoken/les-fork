@@ -519,6 +519,9 @@ type Inferencer struct {
 	// functions written without explicit type arguments, keyed by the
 	// *ast.CallExpr, in type parameter order.
 	CallTypeArgs map[ast.Expr][]Type
+	// ParamOrigins records existing lexical type-parameter bindings for elaboration.
+	// It is observational metadata, not consulted by inference.
+	ParamOrigins map[*TypeParamType]ast.TypeParam
 	// SkipFieldScope marks bare callee identifiers that resolve past
 	// receiver field scopes to an outer function or struct definition.
 	SkipFieldScope map[ast.Expr]bool
@@ -1636,6 +1639,7 @@ func (inf *Inferencer) inferOtherStmt(stmt ast.Stmt) error {
 			tpTypes := make([]*TypeParamType, len(s.TypeParams))
 			for i, tp := range s.TypeParams {
 				tpType := &TypeParamType{Name: tp.Name}
+				inf.recordParamOrigin(tpType, tp)
 				tpTypes[i] = tpType
 				_ = tpScope.DeclareType(tp.Name, tpType)
 			}
@@ -1954,6 +1958,7 @@ func (inf *Inferencer) inferOtherStmt(stmt ast.Stmt) error {
 			tpTypes := make([]*TypeParamType, len(s.TypeParams))
 			for i, tp := range s.TypeParams {
 				tpType := &TypeParamType{Name: tp.Name}
+				inf.recordParamOrigin(tpType, tp)
 				tpTypes[i] = tpType
 				_ = tpScope.DeclareType(tp.Name, tpType)
 			}
@@ -2078,6 +2083,7 @@ func (inf *Inferencer) inferOtherStmt(stmt ast.Stmt) error {
 				tpTypes := make([]*TypeParamType, len(m.TypeParams))
 				for i, tp := range m.TypeParams {
 					tpTypes[i] = &TypeParamType{Name: tp.Name}
+					inf.recordParamOrigin(tpTypes[i], tp)
 					_ = mScope.DeclareType(tp.Name, tpTypes[i])
 				}
 				inf.scope = mScope
@@ -2339,6 +2345,7 @@ func (inf *Inferencer) inferOtherStmt(stmt ast.Stmt) error {
 			tpArgs := make([]Type, len(st.TypeParams))
 			for i, tp := range st.TypeParams {
 				tpArgs[i] = &TypeParamType{Name: tp.Name, Constraint: tp.Constraint}
+				inf.recordParamOrigin(tpArgs[i].(*TypeParamType), s.TypeParams[i])
 			}
 			passBSelfType = InstantiateStruct(st, tpArgs)
 			if p, ok := passBSelfType.(*StructType); ok {
@@ -2513,6 +2520,7 @@ func (inf *Inferencer) inferOtherStmt(stmt ast.Stmt) error {
 			tpTypes := make([]*TypeParamType, len(s.TypeParams))
 			for i, tp := range s.TypeParams {
 				tpType := &TypeParamType{Name: tp.Name}
+				inf.recordParamOrigin(tpType, tp)
 				tpTypes[i] = tpType
 				_ = tpScope.DeclareType(tp.Name, tpType)
 			}
@@ -2601,6 +2609,7 @@ func (inf *Inferencer) inferOtherStmt(stmt ast.Stmt) error {
 				tpTypes := make([]*TypeParamType, len(m.TypeParams))
 				for i, tp := range m.TypeParams {
 					tpTypes[i] = &TypeParamType{Name: tp.Name}
+					inf.recordParamOrigin(tpTypes[i], tp)
 					_ = mScope.DeclareType(tp.Name, tpTypes[i])
 				}
 				inf.scope = mScope
@@ -6045,4 +6054,19 @@ func getFirstParamType(fnT *FuncType) (Type, bool) {
 		return tup.Elems[0], true
 	}
 	return nil, false
+}
+
+// EnableTypeEvidence requests provenance recording before InferProgram.
+// It changes no inference rule; existing callers incur no map allocation.
+func (inf *Inferencer) EnableTypeEvidence() {
+	if inf.ParamOrigins == nil {
+		inf.ParamOrigins = make(map[*TypeParamType]ast.TypeParam)
+	}
+}
+
+// recordParamOrigin does not affect lookup, equality or substitution.
+func (inf *Inferencer) recordParamOrigin(t *TypeParamType, p ast.TypeParam) {
+	if inf.ParamOrigins != nil {
+		inf.ParamOrigins[t] = p
+	}
 }

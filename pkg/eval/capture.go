@@ -8,7 +8,14 @@ import (
 
 // newCapturedThunk creates a lazy thunk for expr that keeps observing the
 // bindings visible now, even if some of them are rebound before it is forced.
-func newCapturedThunk(expr ast.Expr, env *Environment) *Thunk {
+func newCapturedThunk(expr ast.Expr, env *Environment) (th *Thunk) {
+	if env != nil {
+		defer func() {
+			if th != nil {
+				th.staticRep = env.typePlan.Expr(expr, env.typeBindings)
+			}
+		}()
+	}
 	if id, ok := expr.(*ast.Identifier); ok && env != nil {
 		// A bare variable reference needs no scope of its own: the current
 		// value (possibly an unevaluated thunk itself, which Force follows)

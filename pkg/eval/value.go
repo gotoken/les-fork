@@ -16,6 +16,8 @@ import (
 	"unicode/utf8"
 
 	"les/pkg/ast"
+	"les/pkg/elab"
+	"les/pkg/typerep"
 	"les/pkg/types"
 )
 
@@ -847,6 +849,8 @@ func (d *DictValue) stringWithVisited(visited map[any]bool, depth int) string {
 
 // Closure represents user defined function with closure environment.
 type Closure struct {
+	typeParamsRep   []typerep.ID
+	typeArgsRep     []typerep.Rep
 	TypeParams      []ast.TypeParam
 	TypeArgs        []string
 	Params          []ast.FuncParam
@@ -881,6 +885,7 @@ func (m *ModuleValue) String() string { return fmt.Sprintf("<module %s>", m.Name
 
 // StructDefValue represents struct type definition (usable as constructor).
 type StructDefValue struct {
+	typeParamsRep   []typerep.ID
 	Name            string
 	TypeParams      []ast.TypeParam
 	TypeArgs        []string
@@ -917,6 +922,7 @@ func (i *InterfaceDefValue) String() string {
 
 // StructInstance represents an instantiated struct value.
 type StructInstance struct {
+	typeArgsRep    []typerep.Rep
 	Def            *StructDefValue
 	TypeArgs       []string
 	Fields         map[string]Value
@@ -985,6 +991,7 @@ func (si *StructInstance) stringWithVisited(visited map[any]bool, depth int) str
 func (si *StructInstance) bindMethod(m *ast.FuncDef) *Closure {
 	methodEnv := NewEnvironment(si.Def.Env)
 	methodEnv.isFieldScope = true
+	methodEnv.typeBindings = methodEnv.typeBindings.Extend(si.Def.typeParamsRep, si.typeArgsRep)
 	methodEnv.Set("self", si)
 	if len(si.Def.TypeParams) > 0 {
 		if len(si.TypeArgs) == 0 {
@@ -1024,6 +1031,7 @@ func (si *StructInstance) bindMethod(m *ast.FuncDef) *Closure {
 	}
 
 	closure := &Closure{
+		typeParamsRep:   methodEnv.typePlan.Params(m.TypeParams),
 		TypeParams:      m.TypeParams,
 		Params:          params,
 		BlockParam:      m.BlockParam,
@@ -1326,6 +1334,7 @@ func (si *StructInstance) LookupMember(name string) (Value, error) {
 
 // Thunk implements aggressive lazy evaluation (memoized call-by-need).
 type Thunk struct {
+	staticRep    typerep.Rep // optional static evidence, not the dynamic type of Value
 	Evaluated    bool
 	Value        Value
 	Expr         ast.Expr
@@ -1453,6 +1462,8 @@ func Force(v Value) Value {
 
 // Environment stores bindings in current scope.
 type Environment struct {
+	typePlan           *elab.Plan
+	typeBindings       typerep.Bindings
 	store              map[string]Value
 	modules            map[string]*ModuleValue
 	parent             *Environment
@@ -1485,6 +1496,8 @@ func NewEnvironment(parent *Environment) *Environment {
 	if parent != nil {
 		env.Loader = parent.Loader
 		env.Inferencer = parent.Inferencer
+		env.typePlan = parent.typePlan
+		env.typeBindings = parent.typeBindings
 		env.EnclosingFuncID = parent.EnclosingFuncID
 		env.ActiveClosureID = parent.ActiveClosureID
 		env.ActiveLoopID = parent.ActiveLoopID

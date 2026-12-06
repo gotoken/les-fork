@@ -14,6 +14,8 @@ import (
 	"unicode/utf8"
 
 	"les/pkg/ast"
+	"les/pkg/elab"
+	"les/pkg/typerep"
 	"les/pkg/types"
 )
 
@@ -63,6 +65,7 @@ func NewEvaluator() *Evaluator {
 
 func (ev *Evaluator) SetInferencer(inf *types.Inferencer) {
 	ev.inferencer = inf
+	ev.SetTypePlan(nil)
 	if ev.builtinsEnv != nil {
 		ev.builtinsEnv.Inferencer = inf
 	}
@@ -71,7 +74,18 @@ func (ev *Evaluator) SetInferencer(inf *types.Inferencer) {
 	}
 }
 
+// SetTypePlan attaches optional observational evidence for this exact AST.
+// SetInferencer/SetExprTypes invalidate it; install it after setting inference.
+// Trial contract: use a fresh evaluator for one program (not REPL reload).
+// It does not change which programs the evaluator accepts.
+func (ev *Evaluator) SetTypePlan(plan *elab.Plan) {
+	if ev.globalEnv != nil {
+		ev.globalEnv.typePlan = plan
+	}
+}
+
 func (ev *Evaluator) SetExprTypes(exprTypes map[ast.Expr]types.Type) {
+	ev.SetTypePlan(nil)
 	if ev.inferencer == nil {
 		ev.inferencer = types.NewInferencer()
 	}
@@ -2008,12 +2022,13 @@ func (env *Environment) evalStmt(stmt ast.Stmt) (Value, error) {
 
 	case *ast.FuncDef:
 		closure := &Closure{
-			TypeParams: s.TypeParams,
-			Params:     s.Params,
-			BlockParam: s.BlockParam,
-			Body:       s.Body,
-			Env:        env,
-			IsFuncDef:  true,
+			typeParamsRep: env.typePlan.Params(s.TypeParams),
+			TypeParams:    s.TypeParams,
+			Params:        s.Params,
+			BlockParam:    s.BlockParam,
+			Body:          s.Body,
+			Env:           env,
+			IsFuncDef:     true,
 		}
 		if env != nil && env.Inferencer != nil {
 			if inf, ok := env.Inferencer.(*types.Inferencer); ok {
@@ -2038,6 +2053,7 @@ func (env *Environment) evalStmt(stmt ast.Stmt) (Value, error) {
 
 	case *ast.StructDef:
 		sDef := &StructDefValue{
+			typeParamsRep:   env.typePlan.Params(s.TypeParams),
 			Name:            s.Name,
 			TypeParams:      s.TypeParams,
 			FieldOrder:      make([]string, 0),
@@ -2358,6 +2374,7 @@ func (env *Environment) evalBlock(body []ast.Stmt) (Value, error) {
 
 func (env *Environment) invokeClosure(fn *Closure, argValues []Value, optBlock ...Value) (val Value, err error) {
 	callEnv := NewEnvironment(fn.Env)
+	callEnv.typeBindings = callEnv.typeBindings.Extend(fn.typeParamsRep, fn.typeArgsRep)
 	var myCallID uint64
 
 	if fn.IsFuncDef {
@@ -2590,11 +2607,16 @@ func (env *Environment) evalExpr(expr ast.Expr) (Value, error) {
 
 	case *ast.TypeInstExpr:
 		targetVal := Force(NewThunk(e.Target, env))
-		return specializeGenericValue(targetVal, e.TypeArgs, env)
+		v, err := specializeGenericValue(targetVal, e.TypeArgs, env)
+		return env.attachApplicationEvidence(e, v, err)
 
 	case *ast.IndexExpr:
 		targetVal := Force(NewThunk(e.Target, env))
-		return env.evalIndexOnValue(targetVal, e.Index, e.TypeArg)
+		v, err := env.evalIndexOnValue(targetVal, e.Index, e.TypeArg)
+		if e.TypeArg != "" {
+			return env.attachApplicationEvidence(e, v, err)
+		}
+		return v, err
 
 	case *ast.BinaryExpr:
 		if e.Op == "&&" {
@@ -3054,6 +3076,11 @@ func (env *Environment) evalCallWithCalleeValue(callNode ast.Expr, args []ast.Ex
 				fn = &specialized
 			}
 		}
+		if reps := env.typePlan.Call(callNode, env.typeBindings); len(reps) > 0 && len(reps) == len(fn.typeParamsRep) {
+			observed := *fn
+			observed.typeArgsRep = reps
+			fn = &observed
+		}
 		if fn.BlockParam != nil {
 			if blockClosure != nil {
 				return env.invokeClosure(fn, argValues, blockClosure)
@@ -3094,6 +3121,10 @@ func (env *Environment) evalCallWithCalleeValue(callNode ast.Expr, args []ast.Ex
 					}
 				}
 			}
+		}
+		if reps := env.typePlan.Constructor(callNode, env.typeBindings); len(reps) > 0 && len(reps) == len(targetDef.typeParamsRep) {
+			// Preserve existing struct-definition identity: pass evidence separately.
+			return env.instantiateStructWithEvidence(targetDef, args, reps)
 		}
 		return env.instantiateStruct(targetDef, args)
 
@@ -3158,6 +3189,10 @@ func (env *Environment) evalOptionalChainExpr(e *ast.OptionalChainExpr) (Value, 
 }
 
 func (env *Environment) instantiateStruct(sDef *StructDefValue, args []ast.Expr) (*StructInstance, error) {
+	return env.instantiateStructWithEvidence(sDef, args, nil)
+}
+
+func (env *Environment) instantiateStructWithEvidence(sDef *StructDefValue, args []ast.Expr, reps []typerep.Rep) (*StructInstance, error) {
 	fields := make(map[string]Value)
 	embedded := make(map[string]*StructInstance)
 
@@ -3354,10 +3389,11 @@ func (env *Environment) instantiateStruct(sDef *StructDefValue, args []ast.Expr)
 			}
 		}
 		inst := &StructInstance{
-			Def:      sDef,
-			TypeArgs: append([]string(nil), sDef.TypeArgs...),
-			Fields:   fields,
-			Embedded: embedded,
+			typeArgsRep: reps,
+			Def:         sDef,
+			TypeArgs:    append([]string(nil), sDef.TypeArgs...),
+			Fields:      fields,
+			Embedded:    embedded,
 		}
 		if len(inst.TypeArgs) == 0 && baseInstance != nil && len(baseInstance.TypeArgs) > 0 {
 			inst.TypeArgs = append([]string(nil), baseInstance.TypeArgs...)
@@ -3394,7 +3430,7 @@ func (env *Environment) instantiateStruct(sDef *StructDefValue, args []ast.Expr)
 	}
 
 	if initDef, hasInit := sDef.Methods["init"]; hasInit {
-		return env.instantiateStructWithInit(sDef, initDef, args)
+		return env.instantiateStructWithInit(sDef, initDef, args, reps)
 	}
 
 	// Positional index for non-named arguments
@@ -3559,10 +3595,11 @@ func (env *Environment) instantiateStruct(sDef *StructDefValue, args []ast.Expr)
 	}
 
 	inst := &StructInstance{
-		Def:      sDef,
-		TypeArgs: append([]string(nil), sDef.TypeArgs...),
-		Fields:   fields,
-		Embedded: embedded,
+		typeArgsRep: reps,
+		Def:         sDef,
+		TypeArgs:    append([]string(nil), sDef.TypeArgs...),
+		Fields:      fields,
+		Embedded:    embedded,
 	}
 	if len(inst.TypeArgs) == 0 && len(sDef.TypeParams) > 0 {
 		inferStructInstanceTypeArgs(inst)
@@ -3596,7 +3633,7 @@ func (env *Environment) instantiateStruct(sDef *StructDefValue, args []ast.Expr)
 	return inst, nil
 }
 
-func (env *Environment) instantiateStructWithInit(sDef *StructDefValue, initDef *ast.FuncDef, args []ast.Expr) (*StructInstance, error) {
+func (env *Environment) instantiateStructWithInit(sDef *StructDefValue, initDef *ast.FuncDef, args []ast.Expr, reps []typerep.Rep) (*StructInstance, error) {
 	fields := make(map[string]Value)
 	embedded := make(map[string]*StructInstance)
 
@@ -3702,6 +3739,7 @@ func (env *Environment) instantiateStructWithInit(sDef *StructDefValue, initDef 
 
 	// 3. Create initializing instance
 	inst := &StructInstance{
+		typeArgsRep:    reps,
 		Def:            sDef,
 		TypeArgs:       append([]string(nil), sDef.TypeArgs...),
 		Fields:         fields,
@@ -7067,4 +7105,18 @@ func structImplementsInterfaceValue(si *StructInstance, iface *InterfaceDefValue
 		env = si.Def.Env
 	}
 	return valueImplementsInterfaceValue(si, iface, env)
+}
+
+func (env *Environment) attachApplicationEvidence(e ast.Expr, v Value, err error) (Value, error) {
+	if err != nil {
+		return v, err
+	}
+	if fn, ok := v.(*Closure); ok {
+		if reps := env.typePlan.Application(e, env.typeBindings); len(reps) > 0 && len(reps) == len(fn.typeParamsRep) {
+			copy := *fn
+			copy.typeArgsRep = reps
+			return &copy, nil
+		}
+	}
+	return v, err
 }
