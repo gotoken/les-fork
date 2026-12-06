@@ -31,19 +31,15 @@ func FileUnit(canonicalPath string, content []byte) string {
 // Key identifies a named type according to the language's identity rule.
 // It is deliberately distinct from the declaration provenance used in caches.
 type Key struct {
-	Module, Name string
-	Decl         ID
+	Decl ID
 }
 
-func (k Key) Valid() bool { return k.Decl.Valid() || k.Module != "" && k.Name != "" }
+func (k Key) Valid() bool { return k.Decl.Valid() }
 
-// Identity returns the module/name key for a known declaration.
-func Identity(id ID, module, name string) Key {
+// Identity returns the lexical declaration key for a known declaration.
+func Identity(id ID) Key {
 	if !id.Valid() {
 		return Key{}
 	}
-	if module == "" || name == "" {
-		return Key{}
-	}
-	return Key{Module: module, Name: name}
+	return Key{Decl: id}
 }

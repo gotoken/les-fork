@@ -1974,6 +1974,7 @@ func (inf *Inferencer) inferOtherStmt(stmt ast.Stmt) error {
 			DeclID:          inf.DeclarationID(s.Pos()),
 			DeclModule:      inf.declModule,
 			DeclModuleName:  inf.declModuleName,
+			DeclFilename:    inf.filename,
 			Fields:          make(map[string]Type),
 			FieldOrder:      make([]string, 0),
 			Embedded:        make([]*StructType, 0),

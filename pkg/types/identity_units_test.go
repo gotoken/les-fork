@@ -56,15 +56,12 @@ func TestSequentialAnonymousRedeclaration(t *testing.T) {
 	if err := inf.InferProgram(a); err != nil {
 		t.Fatal(err)
 	}
-	if err := inf.InferProgram(b); err != nil {
-		t.Fatal(err)
+	if err := inf.InferProgram(b); err == nil {
+		t.Fatal("distinct lexical declaration was accepted as the previous type")
 	}
 	at, bt := inf.StmtTypes[a.Body[0]].(*StructType), inf.StmtTypes[b.Body[0]].(*StructType)
-	if at.DeclID == bt.DeclID || at.DeclModule == "" || at.DeclModule != bt.DeclModule || !at.Equals(bt) {
-		t.Fatal("anonymous module identity must be stable across distinct inputs")
-	}
-	if err := inf.InferProgram(parse("v = A(y: 1)\n", "-")); err != nil {
-		t.Fatal(err)
+	if at.DeclID == bt.DeclID || at.DeclModule == "" || at.DeclModule != bt.DeclModule || at.Equals(bt) {
+		t.Fatal("anonymous module identity must remain stable without merging declarations")
 	}
 	other := NewInferencer()
 	if err := other.InferProgram(a); err != nil {

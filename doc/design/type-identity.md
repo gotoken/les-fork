@@ -1,6 +1,6 @@
 # Type identity and runtime type evidence
 
-Status: proposed fix with a separate lexical-identity alternative.
+Status: lexical-identity proposal, built on the module/name fix. This is not an accepted language decision.
 
 ## Problem and proposed scope
 
@@ -11,10 +11,10 @@ name could be confused, even inside generic arguments. A checked call could
 then fail at runtime because the object has a different field set.
 
 Separate declaration provenance from the language's nominal identity rule.
-The first stage preserves module/name identity (including a distinct main
-program). A separate proposal considers lexical declaration identity.
-The latter is a separate language decision; no user-facing mode switch is
-proposed. Both stages use the same evidence transport.
+The underlying fix preserves module/name identity (including a distinct main
+program). This proposal additionally adopts lexical declaration identity.
+The latter is a separate language decision; there is no user-facing mode
+switch. Both alternatives use the same evidence transport.
 
 ## Provenance, identity and representation
 
@@ -90,8 +90,11 @@ site, familiar from Go. It improves type safety for distinct local structs but
 also changes assignment, method signatures, interface satisfaction, generic
 constraints, and union normalization. It is not just a refactoring. The module
 stage preserves more existing programs but leaves a known type-safety hole.
-Diagnostics for colliding lexical declarations include declaration positions;
-ordinary type display is unchanged. The union member-access limitation is a
+Diagnostics for colliding lexical declarations include declaration positions
+and the original diagnostic filename when available; canonical source identity
+is independent of diagnostic display. Separate anonymous inputs at identical
+positions may still have identical diagnostic labels. Ordinary type display is
+unchanged. The union member-access limitation is a
 separate language issue, not a requirement to implement general union access
 in this proposal.
 

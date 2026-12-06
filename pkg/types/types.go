@@ -1410,7 +1410,9 @@ type StructType struct {
 	DeclModule string
 	// DeclModuleName is the module's own name, used only to qualify
 	// messages; it takes no part in identity.
-	DeclModuleName  string
+	DeclModuleName string
+	// DeclFilename is the original diagnostic filename, not an identity key.
+	DeclFilename    string
 	TypeParams      []TypeParamDef
 	TypeArgs        []Type
 	GenericOrigin   *StructType
@@ -1456,7 +1458,7 @@ func (s *StructType) Equals(other Type) bool {
 
 // IdentityKey is the language-level identity, distinct from declaration provenance.
 func (s *StructType) IdentityKey() typeid.Key {
-	return typeid.Identity(s.DeclID, s.DeclModule, s.Name)
+	return typeid.Identity(s.DeclID)
 }
 
 // sameStructDecl uses the shared identity rule when both origins are known.
@@ -1474,10 +1476,11 @@ func sameStructDecl(a, b *StructType) bool {
 type qualifiedType struct {
 	typ   Type
 	ambig map[string]bool
+	local map[string]bool
 }
 
 func (q qualifiedType) String() string {
-	return formatQualifiedType(q.typ, q.ambig)
+	return formatQualifiedType(q.typ, q.ambig, q.local)
 }
 
 // qual returns t for printing in a mismatch message. When any struct name
@@ -1488,16 +1491,16 @@ func qual(t, other Type) fmt.Stringer {
 	if t == nil {
 		return nil
 	}
-	ambig := conflictingStructNames(t, other)
-	if len(ambig) == 0 {
+	ambig, local := conflictingStructNames(t, other)
+	if len(ambig) == 0 && len(local) == 0 {
 		return t
 	}
-	return qualifiedType{typ: t, ambig: ambig}
+	return qualifiedType{typ: t, ambig: ambig, local: local}
 }
 
 // conflictingStructNames collects simple struct names that resolve to more than
 // one distinct non-empty DeclModule across roots.
-func conflictingStructNames(roots ...Type) map[string]bool {
+func conflictingStructNames(roots ...Type) (map[string]bool, map[string]bool) {
 	seenTypes := make(map[Type]bool)
 	byName := make(map[string][]*StructType)
 	var visit func(t Type)
@@ -1565,10 +1568,24 @@ func conflictingStructNames(roots ...Type) map[string]bool {
 	for _, r := range roots {
 		visit(r)
 	}
-	var ambig map[string]bool
+	var ambig, local map[string]bool
 	for name, list := range byName {
 		if len(list) < 2 {
 			continue
+		}
+		firstByModule := make(map[string]typeid.ID)
+		for _, s := range list {
+			if !s.DeclID.Valid() {
+				continue
+			}
+			if first, ok := firstByModule[s.DeclModule]; ok && first != s.DeclID {
+				if local == nil {
+					local = make(map[string]bool)
+				}
+				local[name] = true
+			} else {
+				firstByModule[s.DeclModule] = s.DeclID
+			}
 		}
 		firstMod := ""
 		for _, s := range list {
@@ -1586,15 +1603,22 @@ func conflictingStructNames(roots ...Type) map[string]bool {
 			}
 		}
 	}
-	return ambig
+	return ambig, local
 }
 
-func formatQualifiedType(t Type, ambig map[string]bool) string {
+func formatQualifiedType(t Type, ambig map[string]bool, local ...map[string]bool) string {
 	return formatTypeWith(t, func(s *StructType) string {
+		name := s.Name
 		if ambig[s.Name] && s.DeclModuleName != "" {
-			return s.DeclModuleName + "::" + s.Name
+			name = s.DeclModuleName + "::" + name
 		}
-		return s.Name
+		if len(local) > 0 && local[0][s.Name] && s.DeclID.Valid() {
+			if s.DeclFilename != "" && s.DeclFilename != "-" && s.DeclFilename != "-e" {
+				return fmt.Sprintf("%s (declared at %s:%d:%d)", name, s.DeclFilename, s.DeclID.Line, s.DeclID.Col)
+			}
+			return fmt.Sprintf("%s (declared at %d:%d)", name, s.DeclID.Line, s.DeclID.Col)
+		}
+		return name
 	})
 }
 
@@ -2293,6 +2317,7 @@ func InstantiateStruct(s *StructType, typeArgs []Type) *StructType {
 		DeclID:          origin.DeclID,
 		DeclModule:      origin.DeclModule,
 		DeclModuleName:  origin.DeclModuleName,
+		DeclFilename:    origin.DeclFilename,
 		TypeParams:      origin.TypeParams,
 		TypeArgs:        typeArgs,
 		GenericOrigin:   origin,

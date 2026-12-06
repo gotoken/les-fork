@@ -27,7 +27,7 @@ func TestEvaluatorContracts(t *testing.T) {
 			t.Fatalf("unchecked: %q, %v", got, err)
 		}
 	}
-	const want = "true"
+	const want = "false"
 	if got, err := runCheckedLesCode(localPattern); err != nil || got != want {
 		t.Fatalf("checked: %q, %v", got, err)
 	}
@@ -72,7 +72,7 @@ func TestEvaluatorContracts(t *testing.T) {
 }
 
 func TestLocalIdentityCompatibility(t *testing.T) {
-	cases := []struct{ name, code, want string }{
+	cases := []struct{ name, code string }{
 		{"same-shape assignment", `def f():
     struct L:
         x: Int
@@ -84,7 +84,7 @@ def g():
 a = f()
 a = g()
 print a.x, "\n"
-`, "2"},
+`},
 		{"union member", `def f(b: Bool):
     if b:
         struct L:
@@ -95,7 +95,7 @@ print a.x, "\n"
             x: Int
         L(x: 4)
 print f(true).x, "\n"
-`, "3"},
+`},
 		{"same-shape argument", `def f():
     struct L:
         x: Int
@@ -107,7 +107,7 @@ def g():
         v.x
     read(f())
 print g(), "\n"
-`, "1"},
+`},
 		{"different-shape argument", `def f():
     struct L:
         x: Int
@@ -119,17 +119,13 @@ def g():
         v.y
     read(f())
 print g(), "\n"
-`, ""},
+`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := runCheckedLesCode(tc.code)
-			if tc.name == "different-shape argument" {
-				if err == nil || !strings.Contains(err.Error(), "has no field or method 'y'") {
-					t.Fatalf("expected existing runtime limitation, got %q, %v", got, err)
-				}
-			} else if err != nil || got != tc.want {
-				t.Fatalf("got %q, %v", got, err)
+			if err == nil || !strings.Contains(err.Error(), "declared at") {
+				t.Fatalf("expected disambiguated type error, got %q, %v", got, err)
 			}
 		})
 	}
