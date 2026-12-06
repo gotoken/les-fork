@@ -39,7 +39,7 @@ func (k Key) Valid() bool { return k.Decl.Valid() || k.Module != "" && k.Name !=
 
 // LexicalIdentity is the proposed change of semantics, isolated from evidence
 // transport. The review series starts with module/name compatibility.
-const LexicalIdentity = false
+const LexicalIdentity = true
 
 func Identity(id ID, module, name string) Key {
 	if !id.Valid() {
