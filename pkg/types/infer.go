@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"les/pkg/ast"
+	"les/pkg/typeid"
 )
 
 func removeNilFromType(t Type) Type {
@@ -519,6 +520,10 @@ type Inferencer struct {
 	// functions written without explicit type arguments, keyed by the
 	// *ast.CallExpr, in type parameter order.
 	CallTypeArgs map[ast.Expr][]Type
+	// PatternTypes records resolved type patterns, keyed by expression, case index
+	// (-1 for is), and the original subpattern text. These maps are observational.
+	PatternTypes map[ast.Expr]map[int]map[string]Type
+	patternSink  map[string]Type
 	// SkipFieldScope marks bare callee identifiers that resolve past
 	// receiver field scopes to an outer function or struct definition.
 	SkipFieldScope map[ast.Expr]bool
@@ -533,11 +538,13 @@ type Inferencer struct {
 	breakCtx      *breakTargetCtx
 	selfType      Type
 
-	// declModule and declModuleName identify the module being inferred; they
-	// are copied to every struct it declares. Both are empty for the main
-	// program, whose structs therefore have unknown identity.
-	declModule     string
-	declModuleName string
+	// Module identity is separate from the unit of analysis.
+	declModule, declModuleName, unit string
+	anonymousModule                  string
+	declFilePending                  bool
+	legacyEvaluation                 bool
+	checkedProgram                   *ast.Program
+	inferenceRuns                    int
 }
 
 var BuiltinBytesFuncType = &FuncType{
@@ -1504,7 +1511,34 @@ func (inf *Inferencer) posErr(pos ast.Position, format string, args ...any) erro
 	return fmt.Errorf("%s", msg)
 }
 
+// UseLegacyEvaluation preserves the original unchecked evaluator's inference
+// identity and cache rules. Set before inference, not between inputs.
+func (inf *Inferencer) UseLegacyEvaluation() { inf.legacyEvaluation = true }
+
+// CheckedProgram reports whether evidence was recorded for exactly one
+// successful program. The checked evaluator requires a fresh snapshot.
+func (inf *Inferencer) CheckedProgram(prog *ast.Program) bool {
+	return inf != nil && prog != nil && inf.checkedProgram == prog && inf.PatternTypes != nil && !inf.legacyEvaluation && inf.inferenceRuns == 1
+}
+
 func (inf *Inferencer) InferProgram(prog *ast.Program) error {
+	inf.checkedProgram = nil
+	inf.inferenceRuns++
+	if !inf.declFilePending {
+		inf.unit = typeid.NewUnit()
+		inf.declModule, inf.declModuleName = "", ""
+		if !inf.legacyEvaluation {
+			if prog.Filename != "" && prog.Filename != "-" && prog.Filename != "-e" {
+				inf.declModule = canonicalModulePath(prog.Filename)
+			} else {
+				if inf.anonymousModule == "" {
+					inf.anonymousModule = inf.unit
+				}
+				inf.declModule = inf.anonymousModule
+			}
+		}
+	}
+	inf.declFilePending = false
 	if prog.Filename != "" {
 		inf.filename = prog.Filename
 	}
@@ -1512,6 +1546,9 @@ func (inf *Inferencer) InferProgram(prog *ast.Program) error {
 		if err := inf.inferStmt(stmt); err != nil {
 			return inf.nodeErr(stmt, "%s", err.Error())
 		}
+	}
+	if inf.PatternTypes != nil && !inf.legacyEvaluation {
+		inf.checkedProgram = prog
 	}
 	return nil
 }
@@ -1636,6 +1673,7 @@ func (inf *Inferencer) inferOtherStmt(stmt ast.Stmt) error {
 			tpTypes := make([]*TypeParamType, len(s.TypeParams))
 			for i, tp := range s.TypeParams {
 				tpType := &TypeParamType{Name: tp.Name}
+				inf.recordParamOrigin(tpType, tp)
 				tpTypes[i] = tpType
 				_ = tpScope.DeclareType(tp.Name, tpType)
 			}
@@ -1933,6 +1971,7 @@ func (inf *Inferencer) inferOtherStmt(stmt ast.Stmt) error {
 
 		st := &StructType{
 			Name:            s.Name,
+			DeclID:          inf.DeclarationID(s.Pos()),
 			DeclModule:      inf.declModule,
 			DeclModuleName:  inf.declModuleName,
 			Fields:          make(map[string]Type),
@@ -1954,6 +1993,7 @@ func (inf *Inferencer) inferOtherStmt(stmt ast.Stmt) error {
 			tpTypes := make([]*TypeParamType, len(s.TypeParams))
 			for i, tp := range s.TypeParams {
 				tpType := &TypeParamType{Name: tp.Name}
+				inf.recordParamOrigin(tpType, tp)
 				tpTypes[i] = tpType
 				_ = tpScope.DeclareType(tp.Name, tpType)
 			}
@@ -2078,6 +2118,7 @@ func (inf *Inferencer) inferOtherStmt(stmt ast.Stmt) error {
 				tpTypes := make([]*TypeParamType, len(m.TypeParams))
 				for i, tp := range m.TypeParams {
 					tpTypes[i] = &TypeParamType{Name: tp.Name}
+					inf.recordParamOrigin(tpTypes[i], tp)
 					_ = mScope.DeclareType(tp.Name, tpTypes[i])
 				}
 				inf.scope = mScope
@@ -2339,6 +2380,7 @@ func (inf *Inferencer) inferOtherStmt(stmt ast.Stmt) error {
 			tpArgs := make([]Type, len(st.TypeParams))
 			for i, tp := range st.TypeParams {
 				tpArgs[i] = &TypeParamType{Name: tp.Name, Constraint: tp.Constraint}
+				inf.recordParamOrigin(tpArgs[i].(*TypeParamType), s.TypeParams[i])
 			}
 			passBSelfType = InstantiateStruct(st, tpArgs)
 			if p, ok := passBSelfType.(*StructType); ok {
@@ -2513,6 +2555,7 @@ func (inf *Inferencer) inferOtherStmt(stmt ast.Stmt) error {
 			tpTypes := make([]*TypeParamType, len(s.TypeParams))
 			for i, tp := range s.TypeParams {
 				tpType := &TypeParamType{Name: tp.Name}
+				inf.recordParamOrigin(tpType, tp)
 				tpTypes[i] = tpType
 				_ = tpScope.DeclareType(tp.Name, tpType)
 			}
@@ -2601,6 +2644,7 @@ func (inf *Inferencer) inferOtherStmt(stmt ast.Stmt) error {
 				tpTypes := make([]*TypeParamType, len(m.TypeParams))
 				for i, tp := range m.TypeParams {
 					tpTypes[i] = &TypeParamType{Name: tp.Name}
+					inf.recordParamOrigin(tpTypes[i], tp)
 					_ = mScope.DeclareType(tp.Name, tpTypes[i])
 				}
 				inf.scope = mScope
@@ -3629,7 +3673,8 @@ func (inf *Inferencer) inferExprInternal(expr ast.Expr) (Type, error) {
 		if err != nil {
 			return nil, err
 		}
-		if _, _, err := inf.parsePatternTypeAnnot(e.TypeAnnot); err != nil {
+		_, _, err = inf.inferObservedPattern(e, -1, e.TypeAnnot)
+		if err != nil {
 			return nil, inf.nodeErr(e, "%s", err.Error())
 		}
 		return TypeBool, nil
@@ -4202,6 +4247,15 @@ func (inf *Inferencer) parseTypeAnnot(annot string) (Type, error) {
 }
 
 func (inf *Inferencer) parsePatternTypeAnnot(annot string) (Type, Type, error) {
+	narrow, covered, err := inf.parsePatternTypeAnnotInternal(annot)
+	if err == nil && inf != nil && inf.patternSink != nil {
+		key := strings.TrimSpace(annot)
+		inf.patternSink[key] = narrow
+	}
+	return narrow, covered, err
+}
+
+func (inf *Inferencer) parsePatternTypeAnnotInternal(annot string) (Type, Type, error) {
 	annot = strings.TrimSpace(annot)
 	if annot == "" {
 		return nil, nil, fmt.Errorf("empty type annotation or pattern")
@@ -4719,7 +4773,7 @@ func (inf *Inferencer) inferMatchExpr(e *ast.MatchExpr) (Type, bool, error) {
 	hasFalse := false
 	var coveredTypes []Type
 
-	for _, c := range e.Cases {
+	for caseIndex, c := range e.Cases {
 		caseScope := NewScope(inf.scope)
 		if c.RegexPattern != nil {
 			if err := ValidateRegex(c.RegexPattern.Pattern, c.RegexPattern.Flags); err != nil {
@@ -4809,7 +4863,7 @@ func (inf *Inferencer) inferMatchExpr(e *ast.MatchExpr) (Type, bool, error) {
 					_ = caseScope.Declare(c.AsName, narrowedTargetT)
 				}
 			} else if pat != "" {
-				narrowT, coveredT, err := inf.parsePatternTypeAnnot(pat)
+				narrowT, coveredT, err := inf.inferObservedPattern(e, caseIndex, pat)
 				if err != nil {
 					return nil, false, err
 				}
@@ -5017,7 +5071,7 @@ func (inf *Inferencer) inferMemberOnType(e ast.Expr, targetT Type, member string
 			}
 		}
 	}
-	return nil, inf.nodeErr(e, "cannot access member '%s' on non-struct/interface type %s", member, targetT)
+	return nil, inf.nodeErr(e, "cannot access member '%s' on non-struct/interface type %s", member, qual(targetT, targetT))
 }
 
 func (inf *Inferencer) inferIndexOnType(e ast.Expr, targetT Type, indexExpr ast.Expr, typeArg string) (Type, error) {
@@ -6045,4 +6099,45 @@ func getFirstParamType(fnT *FuncType) (Type, bool) {
 		return tup.Elems[0], true
 	}
 	return nil, false
+}
+
+// EnableTypeEvidence requests pattern resolution evidence before InferProgram.
+// Declaration provenance and the checked identity rule are independent of this map.
+func (inf *Inferencer) EnableTypeEvidence() {
+	if inf.PatternTypes == nil {
+		inf.PatternTypes = make(map[ast.Expr]map[int]map[string]Type)
+	}
+}
+
+// DeclarationID identifies a lexical declaration in this inference unit.
+func (inf *Inferencer) DeclarationID(pos ast.Position) typeid.ID {
+	if inf.legacyEvaluation {
+		return typeid.ID{}
+	}
+	return typeid.ID{Source: inf.unit, Line: pos.Line, Col: pos.Col}
+}
+
+// recordParamOrigin records provenance, without changing parameter equality.
+func (inf *Inferencer) recordParamOrigin(t *TypeParamType, p ast.TypeParam) {
+	t.ParamID = inf.DeclarationID(p.Pos())
+}
+
+func (inf *Inferencer) inferObservedPattern(e ast.Expr, index int, annot string) (Type, Type, error) {
+	if inf.PatternTypes == nil {
+		return inf.parsePatternTypeAnnot(annot)
+	}
+	previous := inf.patternSink
+	sink := make(map[string]Type)
+	inf.patternSink = sink
+	defer func() { inf.patternSink = previous }()
+	narrow, covered, err := inf.parsePatternTypeAnnot(annot)
+	if err == nil {
+		m := inf.PatternTypes[e]
+		if m == nil {
+			m = make(map[int]map[string]Type)
+			inf.PatternTypes[e] = m
+		}
+		m[index] = sink
+	}
+	return narrow, covered, err
 }

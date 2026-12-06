@@ -16,6 +16,8 @@ import (
 	"unicode/utf8"
 
 	"les/pkg/ast"
+	"les/pkg/elab"
+	"les/pkg/typerep"
 	"les/pkg/types"
 )
 
@@ -847,6 +849,8 @@ func (d *DictValue) stringWithVisited(visited map[any]bool, depth int) string {
 
 // Closure represents user defined function with closure environment.
 type Closure struct {
+	typeParamsRep   *elab.FuncInfo
+	typeArgsRep     []typerep.Rep
 	TypeParams      []ast.TypeParam
 	TypeArgs        []string
 	Params          []ast.FuncParam
@@ -881,6 +885,9 @@ func (m *ModuleValue) String() string { return fmt.Sprintf("<module %s>", m.Name
 
 // StructDefValue represents struct type definition (usable as constructor).
 type StructDefValue struct {
+	registry        *typerep.Registry
+	declRep         typerep.Key
+	typeParamsRep   []typerep.ID
 	Name            string
 	TypeParams      []ast.TypeParam
 	TypeArgs        []string
@@ -917,11 +924,20 @@ func (i *InterfaceDefValue) String() string {
 
 // StructInstance represents an instantiated struct value.
 type StructInstance struct {
+	typeArgsRep    []typerep.Rep
 	Def            *StructDefValue
 	TypeArgs       []string
 	Fields         map[string]Value
 	Embedded       map[string]*StructInstance
 	IsInitializing bool
+}
+
+// typeRep returns optional observed identity, not a runtime type check.
+func (si *StructInstance) typeRep() typerep.Rep {
+	if si.Def == nil || !si.Def.declRep.Valid() || len(si.typeArgsRep) != len(si.Def.TypeParams) {
+		return typerep.Rep{}
+	}
+	return si.Def.registry.NamedRep(si.Def.declRep, si.typeArgsRep)
 }
 
 func (si *StructInstance) Inspect() string {
@@ -985,6 +1001,7 @@ func (si *StructInstance) stringWithVisited(visited map[any]bool, depth int) str
 func (si *StructInstance) bindMethod(m *ast.FuncDef) *Closure {
 	methodEnv := NewEnvironment(si.Def.Env)
 	methodEnv.isFieldScope = true
+	methodEnv.extendTypeBindings(si.Def.typeParamsRep, si.typeArgsRep)
 	methodEnv.Set("self", si)
 	if len(si.Def.TypeParams) > 0 {
 		if len(si.TypeArgs) == 0 {
@@ -1024,6 +1041,7 @@ func (si *StructInstance) bindMethod(m *ast.FuncDef) *Closure {
 	}
 
 	closure := &Closure{
+		typeParamsRep:   methodEnv.typeInfo().FuncParams(m),
 		TypeParams:      m.TypeParams,
 		Params:          params,
 		BlockParam:      m.BlockParam,
@@ -1326,6 +1344,7 @@ func (si *StructInstance) LookupMember(name string) (Value, error) {
 
 // Thunk implements aggressive lazy evaluation (memoized call-by-need).
 type Thunk struct {
+	staticType   typerep.Deferred // static evidence, not the dynamic type of Value
 	Evaluated    bool
 	Value        Value
 	Expr         ast.Expr
@@ -1453,6 +1472,7 @@ func Force(v Value) Value {
 
 // Environment stores bindings in current scope.
 type Environment struct {
+	evidence           *evidenceScope
 	store              map[string]Value
 	modules            map[string]*ModuleValue
 	parent             *Environment
@@ -1485,6 +1505,7 @@ func NewEnvironment(parent *Environment) *Environment {
 	if parent != nil {
 		env.Loader = parent.Loader
 		env.Inferencer = parent.Inferencer
+		env.evidence = parent.evidence
 		env.EnclosingFuncID = parent.EnclosingFuncID
 		env.ActiveClosureID = parent.ActiveClosureID
 		env.ActiveLoopID = parent.ActiveLoopID

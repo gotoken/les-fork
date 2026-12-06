@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"les/pkg/elab"
 	"les/pkg/lexer"
 	"les/pkg/parser"
 	"les/pkg/types"
@@ -14,6 +15,7 @@ import (
 // FileModuleLoader loads and executes other .les files as modules.
 type FileModuleLoader struct {
 	baseDir   string
+	catalog   *elab.Catalog
 	parentEnv *Environment
 	cache     map[string]*ModuleValue
 	loading   map[string]bool // circular import detection
@@ -30,6 +32,10 @@ func NewFileModuleLoader(baseDir string) *FileModuleLoader {
 func (fml *FileModuleLoader) SetParentEnv(env *Environment) {
 	fml.parentEnv = env
 }
+
+// setTypeCatalog opts into module elaboration. Use the same catalog with the
+// caller's static loader and install it before loading any modules.
+func (fml *FileModuleLoader) setTypeCatalog(c *elab.Catalog) { fml.catalog = c }
 
 // Load loads the module from path (e.g. "math" -> baseDir/math.les or baseDir/math/module.les).
 func (fml *FileModuleLoader) Load(modPath string) (*ModuleValue, error) {
@@ -85,8 +91,24 @@ func (fml *FileModuleLoader) Load(modPath string) (*ModuleValue, error) {
 	modEnv.Set("scriptName", StringValue(targetFile))
 
 	modInf := types.NewInferencer()
-	modInf.SetModuleLoader(types.NewFileModuleLoader(fml.baseDir).Load)
-	_ = modInf.InferProgram(prog)
+	staticLoader := types.NewFileModuleLoader(fml.baseDir)
+	modInf.SetModuleLoader(staticLoader.Load)
+	// A module has its own AST and no caller type-parameter bindings.
+	modEnv.setTypeInfo(nil)
+	if fml.catalog != nil {
+		modInf.SetDeclarationSource(targetFile, modName, contentBytes)
+		modInf.EnableTypeEvidence()
+		if err := modInf.InferProgram(prog); err != nil {
+			return nil, fmt.Errorf("type error in checked module '%s': %w", modName, err)
+		}
+		modEnv.setTypeInfo(fml.catalog.Elaborate(modInf))
+	} else {
+		// Keep the unchecked evaluator's original inference behavior, even
+		// when inference fails. No nominal evidence is constructed.
+		modInf.UseLegacyEvaluation()
+		staticLoader.UseLegacyEvaluation()
+		_ = modInf.InferProgram(prog)
+	}
 	modEnv.Inferencer = modInf
 
 	for _, stmt := range prog.Body {

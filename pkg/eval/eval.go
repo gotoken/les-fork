@@ -14,6 +14,8 @@ import (
 	"unicode/utf8"
 
 	"les/pkg/ast"
+	"les/pkg/elab"
+	"les/pkg/typerep"
 	"les/pkg/types"
 )
 
@@ -28,6 +30,7 @@ type Evaluator struct {
 	builtinsEnv            *Environment
 	globalEnv              *Environment
 	inferencer             *types.Inferencer
+	checkedRun             bool
 	fileModuleLoader       *FileModuleLoader
 	errorStructDef         *StructDefValue
 	termBackend            termBackend
@@ -63,6 +66,7 @@ func NewEvaluator() *Evaluator {
 
 func (ev *Evaluator) SetInferencer(inf *types.Inferencer) {
 	ev.inferencer = inf
+	ev.setElaboration(nil)
 	if ev.builtinsEnv != nil {
 		ev.builtinsEnv.Inferencer = inf
 	}
@@ -71,9 +75,21 @@ func (ev *Evaluator) SetInferencer(inf *types.Inferencer) {
 	}
 }
 
+// setElaboration attaches optional resolved type evidence for this exact AST.
+// SetInferencer/SetExprTypes invalidate it; install it after setting inference.
+// A checked evaluation uses a fresh evaluator for one program.
+// Nominal patterns prefer this evidence; unsupported patterns retain legacy behavior.
+func (ev *Evaluator) setElaboration(info *elab.Info) {
+	if ev.globalEnv != nil {
+		ev.globalEnv.setTypeInfo(info)
+	}
+}
+
 func (ev *Evaluator) SetExprTypes(exprTypes map[ast.Expr]types.Type) {
+	ev.setElaboration(nil)
 	if ev.inferencer == nil {
 		ev.inferencer = types.NewInferencer()
+		ev.inferencer.UseLegacyEvaluation()
 	}
 	ev.inferencer.ExprTypes = exprTypes
 	if ev.builtinsEnv != nil {
@@ -1475,7 +1491,37 @@ func (env *Environment) inferredCallTypeArgs(call ast.Expr, n int) []string {
 	return res
 }
 
-func (ev *Evaluator) EvalProgram(prog *ast.Program) (val Value, err error) {
+// EvalCheckedProgram evaluates a single, successfully checked AST. The caller
+// must enable type evidence before inference and must not mutate the AST or
+// inference snapshot afterward. Use a fresh evaluator and module loader.
+// Registry and module elaboration are managed here, not by the caller.
+func (ev *Evaluator) EvalCheckedProgram(prog *ast.Program, inf *types.Inferencer) (Value, error) {
+	if !inf.CheckedProgram(prog) {
+		return nil, fmt.Errorf("checked evaluation requires a successful inference snapshot of this program with type evidence enabled")
+	}
+	if ev.checkedRun || ev.inferencer != nil || (ev.fileModuleLoader != nil && len(ev.fileModuleLoader.cache) != 0) {
+		return nil, fmt.Errorf("checked evaluation requires a fresh evaluator and module loader")
+	}
+	cat := elab.NewCatalog()
+	ev.SetInferencer(inf)
+	ev.setElaboration(cat.Elaborate(inf))
+	if ev.fileModuleLoader != nil {
+		ev.fileModuleLoader.setTypeCatalog(cat)
+	}
+	ev.checkedRun = true
+	return ev.evalProgram(prog)
+}
+
+// EvalProgram retains the unchecked evaluation contract, including best-effort
+// internal inference. A checked evaluator is a separate single-program session.
+func (ev *Evaluator) EvalProgram(prog *ast.Program) (Value, error) {
+	if ev.checkedRun {
+		return nil, fmt.Errorf("checked evaluator cannot be reused")
+	}
+	return ev.evalProgram(prog)
+}
+
+func (ev *Evaluator) evalProgram(prog *ast.Program) (val Value, err error) {
 	if prog != nil && prog.Filename != "" {
 		if ev.globalEnv != nil {
 			ev.globalEnv.Filename = prog.Filename
@@ -1486,8 +1532,11 @@ func (ev *Evaluator) EvalProgram(prog *ast.Program) (val Value, err error) {
 	}
 	if ev.inferencer == nil {
 		inf := types.NewInferencer()
+		inf.UseLegacyEvaluation()
 		if ev.fileModuleLoader != nil {
-			inf.SetModuleLoader(types.NewFileModuleLoader(ev.fileModuleLoader.baseDir).Load)
+			tl := types.NewFileModuleLoader(ev.fileModuleLoader.baseDir)
+			tl.UseLegacyEvaluation()
+			inf.SetModuleLoader(tl.Load)
 		}
 		_ = inf.InferProgram(prog)
 		ev.SetInferencer(inf)
@@ -2008,12 +2057,13 @@ func (env *Environment) evalStmt(stmt ast.Stmt) (Value, error) {
 
 	case *ast.FuncDef:
 		closure := &Closure{
-			TypeParams: s.TypeParams,
-			Params:     s.Params,
-			BlockParam: s.BlockParam,
-			Body:       s.Body,
-			Env:        env,
-			IsFuncDef:  true,
+			typeParamsRep: env.typeInfo().FuncParams(s),
+			TypeParams:    s.TypeParams,
+			Params:        s.Params,
+			BlockParam:    s.BlockParam,
+			Body:          s.Body,
+			Env:           env,
+			IsFuncDef:     true,
 		}
 		if env != nil && env.Inferencer != nil {
 			if inf, ok := env.Inferencer.(*types.Inferencer); ok {
@@ -2038,6 +2088,9 @@ func (env *Environment) evalStmt(stmt ast.Stmt) (Value, error) {
 
 	case *ast.StructDef:
 		sDef := &StructDefValue{
+			declRep:         env.typeInfo().Identity(s),
+			registry:        env.typeInfo().Registry(),
+			typeParamsRep:   env.typeInfo().Params(s.TypeParams),
 			Name:            s.Name,
 			TypeParams:      s.TypeParams,
 			FieldOrder:      make([]string, 0),
@@ -2358,6 +2411,7 @@ func (env *Environment) evalBlock(body []ast.Stmt) (Value, error) {
 
 func (env *Environment) invokeClosure(fn *Closure, argValues []Value, optBlock ...Value) (val Value, err error) {
 	callEnv := NewEnvironment(fn.Env)
+	callEnv.extendTypeBindings(fn.typeParamsRep.ParamIDs(), fn.typeArgsRep)
 	var myCallID uint64
 
 	if fn.IsFuncDef {
@@ -2590,11 +2644,16 @@ func (env *Environment) evalExpr(expr ast.Expr) (Value, error) {
 
 	case *ast.TypeInstExpr:
 		targetVal := Force(NewThunk(e.Target, env))
-		return specializeGenericValue(targetVal, e.TypeArgs, env)
+		v, err := specializeGenericValue(targetVal, e.TypeArgs, env)
+		return env.attachApplicationEvidence(e, v, err)
 
 	case *ast.IndexExpr:
 		targetVal := Force(NewThunk(e.Target, env))
-		return env.evalIndexOnValue(targetVal, e.Index, e.TypeArg)
+		v, err := env.evalIndexOnValue(targetVal, e.Index, e.TypeArg)
+		if e.TypeArg != "" {
+			return env.attachApplicationEvidence(e, v, err)
+		}
+		return v, err
 
 	case *ast.BinaryExpr:
 		if e.Op == "&&" {
@@ -2760,12 +2819,12 @@ func (env *Environment) evalExpr(expr ast.Expr) (Value, error) {
 
 	case *ast.IsExpr:
 		val := Force(NewThunk(e.Expr, env))
-		matches := checkValueMatchesType(val, e.TypeAnnot, env)
+		matches := env.checkObservedPattern(val, e, -1, e.TypeAnnot)
 		return BoolValue(matches), nil
 
 	case *ast.MatchExpr:
 		val := Force(NewThunk(e.Target, env))
-		for _, c := range e.Cases {
+		for caseIndex, c := range e.Cases {
 			if c.TuplePattern != nil {
 				tVal, ok := val.(*TupleValue)
 				if !ok {
@@ -2829,7 +2888,7 @@ func (env *Environment) evalExpr(expr ast.Expr) (Value, error) {
 			}
 
 			pattern := strings.TrimSpace(c.Pattern)
-			if pattern == "_" || checkValueMatchesType(val, pattern, env) {
+			if pattern == "_" || env.checkObservedPattern(val, e, caseIndex, pattern) {
 				if c.AsName != "" && c.AsName != "_" {
 					caseEnv := NewEnvironment(env)
 					caseEnv.Set(c.AsName, val)
@@ -3054,6 +3113,11 @@ func (env *Environment) evalCallWithCalleeValue(callNode ast.Expr, args []ast.Ex
 				fn = &specialized
 			}
 		}
+		if reps := env.typeInfo().Call(callNode, env.typeBindings()); len(reps) > 0 && len(reps) == len(fn.typeParamsRep.ParamIDs()) {
+			observed := *fn
+			observed.typeArgsRep = reps
+			fn = &observed
+		}
 		if fn.BlockParam != nil {
 			if blockClosure != nil {
 				return env.invokeClosure(fn, argValues, blockClosure)
@@ -3094,6 +3158,10 @@ func (env *Environment) evalCallWithCalleeValue(callNode ast.Expr, args []ast.Ex
 					}
 				}
 			}
+		}
+		if reps := env.typeInfo().Constructor(callNode, env.typeBindings()); len(reps) > 0 && len(reps) == len(targetDef.typeParamsRep) {
+			// Preserve existing struct-definition identity: pass evidence separately.
+			return env.instantiateStructWithEvidence(targetDef, args, reps)
 		}
 		return env.instantiateStruct(targetDef, args)
 
@@ -3158,6 +3226,10 @@ func (env *Environment) evalOptionalChainExpr(e *ast.OptionalChainExpr) (Value, 
 }
 
 func (env *Environment) instantiateStruct(sDef *StructDefValue, args []ast.Expr) (*StructInstance, error) {
+	return env.instantiateStructWithEvidence(sDef, args, nil)
+}
+
+func (env *Environment) instantiateStructWithEvidence(sDef *StructDefValue, args []ast.Expr, reps []typerep.Rep) (*StructInstance, error) {
 	fields := make(map[string]Value)
 	embedded := make(map[string]*StructInstance)
 
@@ -3354,10 +3426,11 @@ func (env *Environment) instantiateStruct(sDef *StructDefValue, args []ast.Expr)
 			}
 		}
 		inst := &StructInstance{
-			Def:      sDef,
-			TypeArgs: append([]string(nil), sDef.TypeArgs...),
-			Fields:   fields,
-			Embedded: embedded,
+			typeArgsRep: reps,
+			Def:         sDef,
+			TypeArgs:    append([]string(nil), sDef.TypeArgs...),
+			Fields:      fields,
+			Embedded:    embedded,
 		}
 		if len(inst.TypeArgs) == 0 && baseInstance != nil && len(baseInstance.TypeArgs) > 0 {
 			inst.TypeArgs = append([]string(nil), baseInstance.TypeArgs...)
@@ -3394,7 +3467,7 @@ func (env *Environment) instantiateStruct(sDef *StructDefValue, args []ast.Expr)
 	}
 
 	if initDef, hasInit := sDef.Methods["init"]; hasInit {
-		return env.instantiateStructWithInit(sDef, initDef, args)
+		return env.instantiateStructWithInit(sDef, initDef, args, reps)
 	}
 
 	// Positional index for non-named arguments
@@ -3559,10 +3632,11 @@ func (env *Environment) instantiateStruct(sDef *StructDefValue, args []ast.Expr)
 	}
 
 	inst := &StructInstance{
-		Def:      sDef,
-		TypeArgs: append([]string(nil), sDef.TypeArgs...),
-		Fields:   fields,
-		Embedded: embedded,
+		typeArgsRep: reps,
+		Def:         sDef,
+		TypeArgs:    append([]string(nil), sDef.TypeArgs...),
+		Fields:      fields,
+		Embedded:    embedded,
 	}
 	if len(inst.TypeArgs) == 0 && len(sDef.TypeParams) > 0 {
 		inferStructInstanceTypeArgs(inst)
@@ -3596,7 +3670,7 @@ func (env *Environment) instantiateStruct(sDef *StructDefValue, args []ast.Expr)
 	return inst, nil
 }
 
-func (env *Environment) instantiateStructWithInit(sDef *StructDefValue, initDef *ast.FuncDef, args []ast.Expr) (*StructInstance, error) {
+func (env *Environment) instantiateStructWithInit(sDef *StructDefValue, initDef *ast.FuncDef, args []ast.Expr, reps []typerep.Rep) (*StructInstance, error) {
 	fields := make(map[string]Value)
 	embedded := make(map[string]*StructInstance)
 
@@ -3702,6 +3776,7 @@ func (env *Environment) instantiateStructWithInit(sDef *StructDefValue, initDef 
 
 	// 3. Create initializing instance
 	inst := &StructInstance{
+		typeArgsRep:    reps,
 		Def:            sDef,
 		TypeArgs:       append([]string(nil), sDef.TypeArgs...),
 		Fields:         fields,
@@ -5961,9 +6036,22 @@ func hasTopLevelComma(s string) bool {
 }
 
 func checkValueMatchesType(val Value, typeAnnot string, optEnv ...*Environment) bool {
+	return checkValueMatchesTypeObserved(val, typeAnnot, nil, optEnv...)
+}
+
+// observed is a conservative nominal-pattern check on the original annotation.
+// It cannot force any values; the legacy checker retains its demand behavior.
+func checkValueMatchesTypeObserved(val Value, typeAnnot string, observed func(Value, string) (bool, bool), optEnv ...*Environment) bool {
 	typeAnnot = strings.TrimSpace(typeAnnot)
 	if typeAnnot == "" {
 		return true
+	}
+
+	original := typeAnnot
+	if observed != nil {
+		if yes, known := observed(val, original); known {
+			return yes
+		}
 	}
 
 	if strings.Contains(typeAnnot, "Self") && len(optEnv) > 0 && optEnv[0] != nil {
@@ -5984,53 +6072,28 @@ func checkValueMatchesType(val Value, typeAnnot string, optEnv ...*Environment) 
 		typeAnnot = strings.TrimSpace(optEnv[0].substituteTypeParams(typeAnnot))
 	}
 
-	// Unwrap enclosing grouping parens if no top-level comma (e.g. (Int | /foo/))
-	for ast.HasEnclosingDelims(typeAnnot, '(', ')') {
-		inner := strings.TrimSpace(typeAnnot[1 : len(typeAnnot)-1])
-		if inner != "" && inner != "..." && !ast.HasTopLevelComma(inner) {
-			typeAnnot = inner
-		} else {
-			break
-		}
-	}
-
-	// Check top-level union: A | B (respecting parens, brackets, braces, and regex literals)
-	var unionParts []string
-	pDepth := 0
-	bDepth := 0
-	brDepth := 0
-	start := 0
-	runes := []rune(typeAnnot)
-	for i := 0; i < len(runes); i++ {
-		r := runes[i]
-		if r == '/' {
-			nextIdx := ast.SkipRegexInTypeAnnot(runes, i)
-			if nextIdx > i {
-				i = nextIdx - 1
-				continue
+	substituted := unwrapPatternGrouping(typeAnnot)
+	typeAnnot = substituted
+	if observed != nil {
+		raw := unwrapPatternGrouping(original)
+		if raw != original {
+			if yes, known := observed(val, raw); known {
+				return yes
 			}
 		}
-		if r == '(' {
-			pDepth++
-		} else if r == ')' {
-			pDepth--
-		} else if r == '[' {
-			bDepth++
-		} else if r == ']' {
-			bDepth--
-		} else if r == '{' {
-			brDepth++
-		} else if r == '}' {
-			brDepth--
-		} else if r == '|' && pDepth == 0 && bDepth == 0 && brDepth == 0 {
-			unionParts = append(unionParts, string(runes[start:i]))
-			start = i + 1
+		// The lexical pattern tree is traversed before string substitution can
+		// erase the origin of a parameter. Each leaf still uses the legacy
+		// substitution if it has no usable evidence. Retain substituted text
+		// for the legacy thunk-overlap and demand check at composite nodes.
+		if len(splitPatternUnion(raw)) > 0 || ast.HasEnclosingDelims(raw, '(', ')') || ast.HasEnclosingDelims(raw, '{', '}') {
+			typeAnnot = raw
+		} else if raw != substituted {
+			observed = nil
 		}
 	}
-	if len(unionParts) > 0 {
-		unionParts = append(unionParts, string(runes[start:]))
+	if unionParts := splitPatternUnion(typeAnnot); len(unionParts) > 0 {
 		for _, p := range unionParts {
-			if checkValueMatchesType(val, strings.TrimSpace(p), optEnv...) {
+			if checkValueMatchesTypeObserved(val, strings.TrimSpace(p), observed, optEnv...) {
 				return true
 			}
 		}
@@ -6041,10 +6104,10 @@ func checkValueMatchesType(val Value, typeAnnot string, optEnv ...*Environment) 
 		if evaluated, isEval := PeekEvaluated(thunk); isEval {
 			val = evaluated
 		} else {
-			if !checkThunkInferredType(thunk, typeAnnot, optEnv...) {
+			if !checkThunkInferredType(thunk, substituted, optEnv...) {
 				return false
 			}
-			if requiresRuntimeValueCheck(typeAnnot) {
+			if requiresRuntimeValueCheck(substituted) {
 				val = Force(thunk)
 			} else {
 				return true
@@ -6235,11 +6298,11 @@ func checkValueMatchesType(val Value, typeAnnot string, optEnv ...*Environment) 
 				if kVal == nil {
 					kVal = StringValue(dk.Key)
 				}
-				if !checkValueMatchesType(kVal, keyAnnot, optEnv...) {
+				if !checkValueMatchesTypeObserved(kVal, keyAnnot, observed, optEnv...) {
 					return false
 				}
 				// Check value:
-				if !checkValueMatchesType(v, valAnnot, optEnv...) {
+				if !checkValueMatchesTypeObserved(v, valAnnot, observed, optEnv...) {
 					return false
 				}
 			}
@@ -6307,7 +6370,7 @@ func checkValueMatchesType(val Value, typeAnnot string, optEnv ...*Environment) 
 						return false
 					}
 				}
-				if !checkValueMatchesType(el, expectedAnnot, optEnv...) {
+				if !checkValueMatchesTypeObserved(el, expectedAnnot, observed, optEnv...) {
 					return false
 				}
 			}
@@ -6527,6 +6590,58 @@ func checkValueMatchesType(val Value, typeAnnot string, optEnv ...*Environment) 
 
 		return false
 	}
+}
+
+// unwrapPatternGrouping removes grouping but not tuple delimiters.
+func unwrapPatternGrouping(typeAnnot string) string {
+	for ast.HasEnclosingDelims(typeAnnot, '(', ')') {
+		inner := strings.TrimSpace(typeAnnot[1 : len(typeAnnot)-1])
+		if inner != "" && inner != "..." && !ast.HasTopLevelComma(inner) {
+			typeAnnot = inner
+		} else {
+			break
+		}
+	}
+	return typeAnnot
+}
+
+func splitPatternUnion(typeAnnot string) []string {
+	var unionParts []string
+	pDepth := 0
+	bDepth := 0
+	brDepth := 0
+	start := 0
+	runes := []rune(typeAnnot)
+	for i := 0; i < len(runes); i++ {
+		r := runes[i]
+		if r == '/' {
+			nextIdx := ast.SkipRegexInTypeAnnot(runes, i)
+			if nextIdx > i {
+				i = nextIdx - 1
+				continue
+			}
+		}
+		if r == '(' {
+			pDepth++
+		} else if r == ')' {
+			pDepth--
+		} else if r == '[' {
+			bDepth++
+		} else if r == ']' {
+			bDepth--
+		} else if r == '{' {
+			brDepth++
+		} else if r == '}' {
+			brDepth--
+		} else if r == '|' && pDepth == 0 && bDepth == 0 && brDepth == 0 {
+			unionParts = append(unionParts, string(runes[start:i]))
+			start = i + 1
+		}
+	}
+	if len(unionParts) > 0 {
+		unionParts = append(unionParts, string(runes[start:]))
+	}
+	return unionParts
 }
 
 func checkThunkInferredType(thunk *Thunk, targetAnnot string, optEnv ...*Environment) bool {
@@ -7067,4 +7182,18 @@ func structImplementsInterfaceValue(si *StructInstance, iface *InterfaceDefValue
 		env = si.Def.Env
 	}
 	return valueImplementsInterfaceValue(si, iface, env)
+}
+
+func (env *Environment) attachApplicationEvidence(e ast.Expr, v Value, err error) (Value, error) {
+	if err != nil {
+		return v, err
+	}
+	if fn, ok := v.(*Closure); ok {
+		if reps := env.typeInfo().Application(e, env.typeBindings()); len(reps) > 0 && len(reps) == len(fn.typeParamsRep.ParamIDs()) {
+			specialized := *fn
+			specialized.typeArgsRep = reps
+			return &specialized, nil
+		}
+	}
+	return v, err
 }
