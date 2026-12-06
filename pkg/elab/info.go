@@ -3,6 +3,8 @@
 package elab
 
 import (
+	"strings"
+
 	"les/pkg/ast"
 	"les/pkg/typerep"
 	"les/pkg/types"
@@ -19,6 +21,7 @@ type Info struct {
 	calls        map[ast.Expr][]typerep.Expr
 	constructors map[ast.Expr][]typerep.Expr
 	applications map[ast.Expr][]typerep.Expr
+	patterns     map[ast.Expr]map[int]map[string]Pattern
 }
 
 func (p *Info) id(pos ast.Position) typerep.ID {
@@ -77,7 +80,7 @@ func Elaborate(inf *types.Inferencer) *Info {
 // Elaborate registers this snapshot and projects only its own AST. Imported
 // type objects must have been registered by the static loader before this call.
 func (c *Catalog) Elaborate(filename string, source []byte, inf *types.Inferencer) *Info {
-	p := &Info{unit: c.register(filename, source, inf), decls: make(map[*ast.StructDef]typerep.ID), exprs: make(map[ast.Expr]typerep.Expr), calls: make(map[ast.Expr][]typerep.Expr), constructors: make(map[ast.Expr][]typerep.Expr), applications: make(map[ast.Expr][]typerep.Expr)}
+	p := &Info{unit: c.register(filename, source, inf), decls: make(map[*ast.StructDef]typerep.ID), exprs: make(map[ast.Expr]typerep.Expr), calls: make(map[ast.Expr][]typerep.Expr), constructors: make(map[ast.Expr][]typerep.Expr), applications: make(map[ast.Expr][]typerep.Expr), patterns: make(map[ast.Expr]map[int]map[string]Pattern)}
 	if inf == nil {
 		return p
 	}
@@ -158,5 +161,48 @@ func (c *Catalog) Elaborate(filename string, source []byte, inf *types.Inference
 			p.calls[e] = p.applications[c.Callee]
 		}
 	}
+
+	for e, cases := range inf.PatternTypes {
+		m := make(map[int]map[string]Pattern)
+		for i, resolutions := range cases {
+			entries := make(map[string]Pattern)
+			for text, resolution := range resolutions {
+				t := resolution.Type
+				if st, ok := t.(*types.StructType); ok {
+					origin := st
+					if st.GenericOrigin != nil {
+						origin = st.GenericOrigin
+					}
+					id := c.structs[origin]
+					ts := st.TypeArgs
+					if resolution.SelectedArgs != nil {
+						ts = resolution.SelectedArgs
+					}
+					if id.Valid() {
+						entries[text] = Pattern{Decl: id, Bare: len(ts) == 0, Expr: typerep.Named(id, convert(ts)...)}
+					}
+				} else if _, ok := t.(*types.TypeParamType); ok {
+					entries[text] = Pattern{Expr: project(t, map[types.Type]bool{})}
+				}
+			}
+			m[i] = entries
+		}
+		p.patterns[e] = m
+	}
 	return p
+}
+
+// Pattern holds a resolved nominal pattern; other pattern kinds keep legacy evaluation.
+// Bare generic declarations match every specialization of that declaration.
+type Pattern struct {
+	Decl typerep.ID
+	Bare bool
+	Expr typerep.Expr
+}
+
+func (p *Info) Pattern(e ast.Expr, index int, text string) Pattern {
+	if p == nil {
+		return Pattern{}
+	}
+	return p.patterns[e][index][strings.TrimSpace(text)]
 }

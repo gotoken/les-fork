@@ -3,6 +3,7 @@ package elab
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"les/pkg/ast"
@@ -32,8 +33,13 @@ def g():
 			t.Fatal(err)
 		}
 	}
+	symlinkAvailable := true
 	if err := os.Symlink(file, alias); err != nil {
-		t.Fatal(err)
+		if runtime.GOOS != "windows" {
+			t.Fatal(err)
+		}
+		symlinkAvailable = false
+		t.Logf("symlink unavailable on Windows: %v", err)
 	}
 	infer := func(c *Catalog, filename string, content []byte) map[ast.Position]typerep.ID {
 		t.Helper()
@@ -61,7 +67,11 @@ def g():
 		return ids
 	}
 	c := NewCatalog()
-	a, b, samePath := infer(c, file, source), infer(c, alias, source), infer(c, file, source)
+	a, samePath := infer(c, file, source), infer(c, file, source)
+	b := samePath
+	if symlinkAvailable {
+		b = infer(c, alias, source)
+	}
 	distinct := infer(c, other, source)
 	revised := append(append([]byte(nil), source...), []byte("# changed revision\n")...)
 	if err := os.WriteFile(file, revised, 0600); err != nil {

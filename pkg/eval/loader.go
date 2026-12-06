@@ -92,6 +92,7 @@ func (fml *FileModuleLoader) Load(modPath string) (*ModuleValue, error) {
 	modEnv.Set("scriptName", StringValue(targetFile))
 
 	modInf := types.NewInferencer()
+	modInf.SetDeclarationFile(targetFile, modName)
 	staticLoader := types.NewFileModuleLoader(fml.baseDir)
 	modInf.SetModuleLoader(staticLoader.Load)
 	// A module has its own AST and no caller type-parameter bindings.

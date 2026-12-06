@@ -6209,8 +6209,8 @@ isItemUnqualified = item is Item
 		t.Fatalf("expected isItemDirect to be true, got %v", v3)
 	}
 	v4, ok := ev.globalEnv.Get("isItemUnqualified")
-	if !ok || Force(v4) != BoolValue(true) {
-		t.Fatalf("expected isItemUnqualified to be true, got %v", v4)
+	if !ok || Force(v4) != BoolValue(false) {
+		t.Fatalf("expected isItemUnqualified to be false, got %v", v4)
 	}
 }
 

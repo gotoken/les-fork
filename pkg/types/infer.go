@@ -3,6 +3,7 @@ package types
 import (
 	"fmt"
 	"strings"
+	"sync/atomic"
 
 	"les/pkg/ast"
 )
@@ -522,6 +523,10 @@ type Inferencer struct {
 	// ParamOrigins records existing lexical type-parameter bindings for elaboration.
 	// It is observational metadata, not consulted by inference.
 	ParamOrigins map[*TypeParamType]ast.TypeParam
+	// PatternTypes records resolved type patterns, keyed by expression, case index
+	// (-1 for is), and the original subpattern text. These maps are observational.
+	PatternTypes map[ast.Expr]map[int]map[string]PatternResolution
+	patternSink  map[string]PatternResolution
 	// StructTypeArgs records selected struct type arguments before the legacy
 	// instantiation cache can coalesce distinct lexical parameter origins.
 	// Used only by elaboration; never consulted for type inference.
@@ -1511,7 +1516,16 @@ func (inf *Inferencer) posErr(pos ast.Position, format string, args ...any) erro
 	return fmt.Errorf("%s", msg)
 }
 
+// Anonymous roots have session-local declaration identities.
+var anonymousRoots atomic.Uint64
+
 func (inf *Inferencer) InferProgram(prog *ast.Program) error {
+	if inf.declModule == "" {
+		inf.declModule = fmt.Sprintf("<main:%d>", anonymousRoots.Add(1))
+		if prog.Filename != "" && prog.Filename != "-" && prog.Filename != "-e" {
+			inf.declModule = canonicalModulePath(prog.Filename)
+		}
+	}
 	if prog.Filename != "" {
 		inf.filename = prog.Filename
 	}
@@ -3651,7 +3665,8 @@ func (inf *Inferencer) inferExprInternal(expr ast.Expr) (Type, error) {
 		if err != nil {
 			return nil, err
 		}
-		if _, _, err := inf.parsePatternTypeAnnot(e.TypeAnnot); err != nil {
+		_, _, err = inf.inferObservedPattern(e, -1, e.TypeAnnot)
+		if err != nil {
 			return nil, inf.nodeErr(e, "%s", err.Error())
 		}
 		return TypeBool, nil
@@ -4119,6 +4134,11 @@ func (inf *Inferencer) parseTypeAnnot(annot string) (Type, error) {
 					if err := ValidateTypeConstraints(origin.TypeParams, argTypes); err != nil {
 						return nil, err
 					}
+					if inf != nil && inf.patternSink != nil && len(argTypes) == len(origin.TypeParams) {
+						r := inf.patternSink[annot]
+						r.SelectedArgs = append([]Type(nil), argTypes...)
+						inf.patternSink[annot] = r
+					}
 					return InstantiateStruct(origin, argTypes), nil
 				}
 				if iface, ok := baseType.(*InterfaceType); ok {
@@ -4224,6 +4244,17 @@ func (inf *Inferencer) parseTypeAnnot(annot string) (Type, error) {
 }
 
 func (inf *Inferencer) parsePatternTypeAnnot(annot string) (Type, Type, error) {
+	narrow, covered, err := inf.parsePatternTypeAnnotInternal(annot)
+	if err == nil && inf != nil && inf.patternSink != nil {
+		key := strings.TrimSpace(annot)
+		r := inf.patternSink[key]
+		r.Type = narrow
+		inf.patternSink[key] = r
+	}
+	return narrow, covered, err
+}
+
+func (inf *Inferencer) parsePatternTypeAnnotInternal(annot string) (Type, Type, error) {
 	annot = strings.TrimSpace(annot)
 	if annot == "" {
 		return nil, nil, fmt.Errorf("empty type annotation or pattern")
@@ -4741,7 +4772,7 @@ func (inf *Inferencer) inferMatchExpr(e *ast.MatchExpr) (Type, bool, error) {
 	hasFalse := false
 	var coveredTypes []Type
 
-	for _, c := range e.Cases {
+	for caseIndex, c := range e.Cases {
 		caseScope := NewScope(inf.scope)
 		if c.RegexPattern != nil {
 			if err := ValidateRegex(c.RegexPattern.Pattern, c.RegexPattern.Flags); err != nil {
@@ -4831,7 +4862,7 @@ func (inf *Inferencer) inferMatchExpr(e *ast.MatchExpr) (Type, bool, error) {
 					_ = caseScope.Declare(c.AsName, narrowedTargetT)
 				}
 			} else if pat != "" {
-				narrowT, coveredT, err := inf.parsePatternTypeAnnot(pat)
+				narrowT, coveredT, err := inf.inferObservedPattern(e, caseIndex, pat)
 				if err != nil {
 					return nil, false, err
 				}
@@ -6085,6 +6116,9 @@ func (inf *Inferencer) EnableTypeEvidence() {
 	if inf.ParamOrigins == nil {
 		inf.ParamOrigins = make(map[*TypeParamType]ast.TypeParam)
 	}
+	if inf.PatternTypes == nil {
+		inf.PatternTypes = make(map[ast.Expr]map[int]map[string]PatternResolution)
+	}
 	if inf.StructTypeArgs == nil {
 		inf.StructTypeArgs = make(map[ast.Expr][]Type)
 	}
@@ -6095,4 +6129,31 @@ func (inf *Inferencer) recordParamOrigin(t *TypeParamType, p ast.TypeParam) {
 	if inf.ParamOrigins != nil {
 		inf.ParamOrigins[t] = p
 	}
+}
+
+// PatternResolution keeps the already selected nominal type and, when available,
+// the explicit argument vector before the legacy instantiation cache.
+type PatternResolution struct {
+	Type         Type
+	SelectedArgs []Type
+}
+
+func (inf *Inferencer) inferObservedPattern(e ast.Expr, index int, annot string) (Type, Type, error) {
+	if inf.PatternTypes == nil {
+		return inf.parsePatternTypeAnnot(annot)
+	}
+	previous := inf.patternSink
+	sink := make(map[string]PatternResolution)
+	inf.patternSink = sink
+	defer func() { inf.patternSink = previous }()
+	narrow, covered, err := inf.parsePatternTypeAnnot(annot)
+	if err == nil {
+		m := inf.PatternTypes[e]
+		if m == nil {
+			m = make(map[int]map[string]PatternResolution)
+			inf.PatternTypes[e] = m
+		}
+		m[index] = sink
+	}
+	return narrow, covered, err
 }

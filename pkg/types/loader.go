@@ -81,8 +81,7 @@ func (fml *FileModuleLoader) Load(modPath string) (*ModuleType, error) {
 
 	// Type inference in dedicated module inferencer
 	modInf := NewInferencer()
-	modInf.declModule = canonicalModulePath(targetFile)
-	modInf.declModuleName = modName
+	modInf.SetDeclarationFile(targetFile, modName)
 	modInf.SetModuleLoader(fml.Load)
 	if fml.observer != nil {
 		modInf.EnableTypeEvidence()
@@ -132,4 +131,10 @@ func canonicalModulePath(file string) string {
 		return real
 	}
 	return abs
+}
+
+// SetDeclarationFile identifies the source of named declarations before inference.
+func (inf *Inferencer) SetDeclarationFile(file, moduleName string) {
+	inf.declModule = canonicalModulePath(file)
+	inf.declModuleName = moduleName
 }

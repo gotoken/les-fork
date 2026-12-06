@@ -162,16 +162,16 @@ func TestSameModuleLoadedByTwoLoadersIsSameStructType(t *testing.T) {
 	}
 }
 
-func TestMainProgramStructAndModuleStructOfSameNameNotDistinguished(t *testing.T) {
-	// Pins the current limitation: a struct declared in the main program has
-	// an unknown declaration identity and matches a same-named module struct.
-	wantIdentityOK(t, identityFiles, `
+func TestMainProgramStructAndModuleStructOfSameNameDistinguished(t *testing.T) {
+	const prefix = `
 import m1
 struct Base:
     X: Int
-a: m1::Base = Base(X: 1)
-b: Base = m1::Base(X: 1)
-`)
+`
+	wantIdentityErr(t, identityFiles, prefix+`a: m1::Base = Base(X: 1)`, "type mismatch")
+	wantIdentityErr(t, identityFiles, prefix+`b: Base = m1::Base(X: 1)`, "type mismatch")
+	wantIdentityOK(t, identityFiles, prefix+`a: m1::Base = m1::Base(X: 1)
+b: Base = Base(X: 2)`)
 }
 
 func TestUnionOfSameNameStructsKeepsBothAndNarrows(t *testing.T) {

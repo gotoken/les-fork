@@ -1401,8 +1401,9 @@ type StructFieldInfo struct {
 type StructType struct {
 	Name string
 	// DeclModule identifies where the struct was declared: the canonical
-	// path of the declaring module file. "" means unknown (the main program, or
-	// a type built from a bare name) and matches any module (see sameStructDecl).
+	// path of the declaring source file, or a session-local anonymous-root ID.
+	// "" means unknown (e.g. a type built from a bare name) and matches any
+	// module (see sameStructDecl).
 	DeclModule string
 	// DeclModuleName is the module's own name, used only to qualify
 	// messages; it takes no part in identity.
@@ -1452,8 +1453,8 @@ func (s *StructType) Equals(other Type) bool {
 
 // sameStructDecl reports whether a and b are declarations of the same struct:
 // same name declared in the same module. An empty DeclModule means the
-// identity is unknown (the main program, or a type built from a bare name) and
-// matches any module. Type arguments are not compared.
+// identity is unknown (e.g. a type built from a bare name) and matches any
+// module. Type arguments are not compared.
 func sameStructDecl(a, b *StructType) bool {
 	return a.Name == b.Name && (a.DeclModule == "" || b.DeclModule == "" || a.DeclModule == b.DeclModule)
 }

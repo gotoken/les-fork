@@ -74,10 +74,10 @@ func (ev *Evaluator) SetInferencer(inf *types.Inferencer) {
 	}
 }
 
-// SetElaboration attaches optional observational evidence for this exact AST.
+// SetElaboration attaches optional resolved type evidence for this exact AST.
 // SetInferencer/SetExprTypes invalidate it; install it after setting inference.
 // Trial contract: use a fresh evaluator for one program (not REPL reload).
-// It does not change which programs the evaluator accepts.
+// Nominal patterns prefer this evidence; unsupported patterns retain legacy behavior.
 func (ev *Evaluator) SetElaboration(info *elab.Info) {
 	if ev.globalEnv != nil {
 		ev.globalEnv.elaboration = info
@@ -1500,11 +1500,24 @@ func (ev *Evaluator) EvalProgram(prog *ast.Program) (val Value, err error) {
 	}
 	if ev.inferencer == nil {
 		inf := types.NewInferencer()
-		if ev.fileModuleLoader != nil {
-			inf.SetModuleLoader(types.NewFileModuleLoader(ev.fileModuleLoader.baseDir).Load)
+		catalog := elab.NewCatalog()
+		if ev.fileModuleLoader != nil && ev.fileModuleLoader.catalog != nil {
+			catalog = ev.fileModuleLoader.catalog
 		}
-		_ = inf.InferProgram(prog)
+		inf.EnableTypeEvidence()
+		if ev.fileModuleLoader != nil {
+			tl := types.NewFileModuleLoader(ev.fileModuleLoader.baseDir)
+			tl.SetInferenceObserver(catalog.RegisterModule)
+			inf.SetModuleLoader(tl.Load)
+		}
+		inferErr := inf.InferProgram(prog)
 		ev.SetInferencer(inf)
+		if inferErr == nil {
+			ev.SetElaboration(catalog.Elaborate("", nil, inf))
+			if ev.fileModuleLoader != nil {
+				ev.fileModuleLoader.SetTypeCatalog(catalog)
+			}
+		}
 	}
 	if ev.ctrl != nil {
 		ev.ctrl.resetForRun()
@@ -2783,12 +2796,12 @@ func (env *Environment) evalExpr(expr ast.Expr) (Value, error) {
 
 	case *ast.IsExpr:
 		val := Force(NewThunk(e.Expr, env))
-		matches := checkValueMatchesType(val, e.TypeAnnot, env)
+		matches := env.checkObservedPattern(val, e, -1, e.TypeAnnot)
 		return BoolValue(matches), nil
 
 	case *ast.MatchExpr:
 		val := Force(NewThunk(e.Target, env))
-		for _, c := range e.Cases {
+		for caseIndex, c := range e.Cases {
 			if c.TuplePattern != nil {
 				tVal, ok := val.(*TupleValue)
 				if !ok {
@@ -2852,7 +2865,7 @@ func (env *Environment) evalExpr(expr ast.Expr) (Value, error) {
 			}
 
 			pattern := strings.TrimSpace(c.Pattern)
-			if pattern == "_" || checkValueMatchesType(val, pattern, env) {
+			if pattern == "_" || env.checkObservedPattern(val, e, caseIndex, pattern) {
 				if c.AsName != "" && c.AsName != "_" {
 					caseEnv := NewEnvironment(env)
 					caseEnv.Set(c.AsName, val)
@@ -6000,9 +6013,22 @@ func hasTopLevelComma(s string) bool {
 }
 
 func checkValueMatchesType(val Value, typeAnnot string, optEnv ...*Environment) bool {
+	return checkValueMatchesTypeObserved(val, typeAnnot, nil, optEnv...)
+}
+
+// observed is a conservative nominal-pattern check on the original annotation.
+// It cannot force any values; the legacy checker retains its demand behavior.
+func checkValueMatchesTypeObserved(val Value, typeAnnot string, observed func(Value, string) (bool, bool), optEnv ...*Environment) bool {
 	typeAnnot = strings.TrimSpace(typeAnnot)
 	if typeAnnot == "" {
 		return true
+	}
+
+	original := typeAnnot
+	if observed != nil {
+		if yes, known := observed(val, original); known {
+			return yes
+		}
 	}
 
 	if strings.Contains(typeAnnot, "Self") && len(optEnv) > 0 && optEnv[0] != nil {
@@ -6023,53 +6049,28 @@ func checkValueMatchesType(val Value, typeAnnot string, optEnv ...*Environment) 
 		typeAnnot = strings.TrimSpace(optEnv[0].substituteTypeParams(typeAnnot))
 	}
 
-	// Unwrap enclosing grouping parens if no top-level comma (e.g. (Int | /foo/))
-	for ast.HasEnclosingDelims(typeAnnot, '(', ')') {
-		inner := strings.TrimSpace(typeAnnot[1 : len(typeAnnot)-1])
-		if inner != "" && inner != "..." && !ast.HasTopLevelComma(inner) {
-			typeAnnot = inner
-		} else {
-			break
-		}
-	}
-
-	// Check top-level union: A | B (respecting parens, brackets, braces, and regex literals)
-	var unionParts []string
-	pDepth := 0
-	bDepth := 0
-	brDepth := 0
-	start := 0
-	runes := []rune(typeAnnot)
-	for i := 0; i < len(runes); i++ {
-		r := runes[i]
-		if r == '/' {
-			nextIdx := ast.SkipRegexInTypeAnnot(runes, i)
-			if nextIdx > i {
-				i = nextIdx - 1
-				continue
+	substituted := unwrapPatternGrouping(typeAnnot)
+	typeAnnot = substituted
+	if observed != nil {
+		raw := unwrapPatternGrouping(original)
+		if raw != original {
+			if yes, known := observed(val, raw); known {
+				return yes
 			}
 		}
-		if r == '(' {
-			pDepth++
-		} else if r == ')' {
-			pDepth--
-		} else if r == '[' {
-			bDepth++
-		} else if r == ']' {
-			bDepth--
-		} else if r == '{' {
-			brDepth++
-		} else if r == '}' {
-			brDepth--
-		} else if r == '|' && pDepth == 0 && bDepth == 0 && brDepth == 0 {
-			unionParts = append(unionParts, string(runes[start:i]))
-			start = i + 1
+		// The lexical pattern tree is traversed before string substitution can
+		// erase the origin of a parameter. Each leaf still uses the legacy
+		// substitution if it has no usable evidence. Retain substituted text
+		// for the legacy thunk-overlap and demand check at composite nodes.
+		if len(splitPatternUnion(raw)) > 0 || ast.HasEnclosingDelims(raw, '(', ')') || ast.HasEnclosingDelims(raw, '{', '}') {
+			typeAnnot = raw
+		} else if raw != substituted {
+			observed = nil
 		}
 	}
-	if len(unionParts) > 0 {
-		unionParts = append(unionParts, string(runes[start:]))
+	if unionParts := splitPatternUnion(typeAnnot); len(unionParts) > 0 {
 		for _, p := range unionParts {
-			if checkValueMatchesType(val, strings.TrimSpace(p), optEnv...) {
+			if checkValueMatchesTypeObserved(val, strings.TrimSpace(p), observed, optEnv...) {
 				return true
 			}
 		}
@@ -6080,10 +6081,10 @@ func checkValueMatchesType(val Value, typeAnnot string, optEnv ...*Environment) 
 		if evaluated, isEval := PeekEvaluated(thunk); isEval {
 			val = evaluated
 		} else {
-			if !checkThunkInferredType(thunk, typeAnnot, optEnv...) {
+			if !checkThunkInferredType(thunk, substituted, optEnv...) {
 				return false
 			}
-			if requiresRuntimeValueCheck(typeAnnot) {
+			if requiresRuntimeValueCheck(substituted) {
 				val = Force(thunk)
 			} else {
 				return true
@@ -6274,11 +6275,11 @@ func checkValueMatchesType(val Value, typeAnnot string, optEnv ...*Environment) 
 				if kVal == nil {
 					kVal = StringValue(dk.Key)
 				}
-				if !checkValueMatchesType(kVal, keyAnnot, optEnv...) {
+				if !checkValueMatchesTypeObserved(kVal, keyAnnot, observed, optEnv...) {
 					return false
 				}
 				// Check value:
-				if !checkValueMatchesType(v, valAnnot, optEnv...) {
+				if !checkValueMatchesTypeObserved(v, valAnnot, observed, optEnv...) {
 					return false
 				}
 			}
@@ -6346,7 +6347,7 @@ func checkValueMatchesType(val Value, typeAnnot string, optEnv ...*Environment) 
 						return false
 					}
 				}
-				if !checkValueMatchesType(el, expectedAnnot, optEnv...) {
+				if !checkValueMatchesTypeObserved(el, expectedAnnot, observed, optEnv...) {
 					return false
 				}
 			}
@@ -6566,6 +6567,58 @@ func checkValueMatchesType(val Value, typeAnnot string, optEnv ...*Environment) 
 
 		return false
 	}
+}
+
+// unwrapPatternGrouping removes grouping but not tuple delimiters.
+func unwrapPatternGrouping(typeAnnot string) string {
+	for ast.HasEnclosingDelims(typeAnnot, '(', ')') {
+		inner := strings.TrimSpace(typeAnnot[1 : len(typeAnnot)-1])
+		if inner != "" && inner != "..." && !ast.HasTopLevelComma(inner) {
+			typeAnnot = inner
+		} else {
+			break
+		}
+	}
+	return typeAnnot
+}
+
+func splitPatternUnion(typeAnnot string) []string {
+	var unionParts []string
+	pDepth := 0
+	bDepth := 0
+	brDepth := 0
+	start := 0
+	runes := []rune(typeAnnot)
+	for i := 0; i < len(runes); i++ {
+		r := runes[i]
+		if r == '/' {
+			nextIdx := ast.SkipRegexInTypeAnnot(runes, i)
+			if nextIdx > i {
+				i = nextIdx - 1
+				continue
+			}
+		}
+		if r == '(' {
+			pDepth++
+		} else if r == ')' {
+			pDepth--
+		} else if r == '[' {
+			bDepth++
+		} else if r == ']' {
+			bDepth--
+		} else if r == '{' {
+			brDepth++
+		} else if r == '}' {
+			brDepth--
+		} else if r == '|' && pDepth == 0 && bDepth == 0 && brDepth == 0 {
+			unionParts = append(unionParts, string(runes[start:i]))
+			start = i + 1
+		}
+	}
+	if len(unionParts) > 0 {
+		unionParts = append(unionParts, string(runes[start:]))
+	}
+	return unionParts
 }
 
 func checkThunkInferredType(thunk *Thunk, targetAnnot string, optEnv ...*Environment) bool {
