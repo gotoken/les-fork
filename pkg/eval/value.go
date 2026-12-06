@@ -849,7 +849,7 @@ func (d *DictValue) stringWithVisited(visited map[any]bool, depth int) string {
 
 // Closure represents user defined function with closure environment.
 type Closure struct {
-	typeParamsRep   []typerep.ID
+	typeParamsRep   *elab.FuncInfo
 	typeArgsRep     []typerep.Rep
 	TypeParams      []ast.TypeParam
 	TypeArgs        []string
@@ -886,7 +886,7 @@ func (m *ModuleValue) String() string { return fmt.Sprintf("<module %s>", m.Name
 // StructDefValue represents struct type definition (usable as constructor).
 type StructDefValue struct {
 	registry        *typerep.Registry
-	declRep         typerep.ID
+	declRep         typerep.Key
 	typeParamsRep   []typerep.ID
 	Name            string
 	TypeParams      []ast.TypeParam
@@ -1001,7 +1001,7 @@ func (si *StructInstance) stringWithVisited(visited map[any]bool, depth int) str
 func (si *StructInstance) bindMethod(m *ast.FuncDef) *Closure {
 	methodEnv := NewEnvironment(si.Def.Env)
 	methodEnv.isFieldScope = true
-	methodEnv.typeBindings = methodEnv.typeBindings.Extend(si.Def.typeParamsRep, si.typeArgsRep)
+	methodEnv.extendTypeBindings(si.Def.typeParamsRep, si.typeArgsRep)
 	methodEnv.Set("self", si)
 	if len(si.Def.TypeParams) > 0 {
 		if len(si.TypeArgs) == 0 {
@@ -1041,7 +1041,7 @@ func (si *StructInstance) bindMethod(m *ast.FuncDef) *Closure {
 	}
 
 	closure := &Closure{
-		typeParamsRep:   methodEnv.elaboration.Params(m.TypeParams),
+		typeParamsRep:   methodEnv.typeInfo().FuncParams(m),
 		TypeParams:      m.TypeParams,
 		Params:          params,
 		BlockParam:      m.BlockParam,
@@ -1472,9 +1472,7 @@ func Force(v Value) Value {
 
 // Environment stores bindings in current scope.
 type Environment struct {
-	elaboration        *elab.Info
-	evidenceObserver   func(typeEvidenceEvent)
-	typeBindings       typerep.Bindings
+	evidence           *evidenceScope
 	store              map[string]Value
 	modules            map[string]*ModuleValue
 	parent             *Environment
@@ -1507,9 +1505,7 @@ func NewEnvironment(parent *Environment) *Environment {
 	if parent != nil {
 		env.Loader = parent.Loader
 		env.Inferencer = parent.Inferencer
-		env.elaboration = parent.elaboration
-		env.evidenceObserver = parent.evidenceObserver
-		env.typeBindings = parent.typeBindings
+		env.evidence = parent.evidence
 		env.EnclosingFuncID = parent.EnclosingFuncID
 		env.ActiveClosureID = parent.ActiveClosureID
 		env.ActiveLoopID = parent.ActiveLoopID

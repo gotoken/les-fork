@@ -17,8 +17,10 @@ import (
 // carry the same declaration IDs as local declarations.
 type Info struct {
 	source       typeid.ID
+	funcParams   map[*ast.FuncDef]*FuncInfo
 	registry     *typerep.Registry
 	decls        map[*ast.StructDef]typerep.ID
+	identities   map[*ast.StructDef]typerep.Key
 	exprs        map[ast.Expr]typerep.Expr
 	calls        map[ast.Expr][]typerep.Expr
 	constructors map[ast.Expr][]typerep.Expr
@@ -36,6 +38,28 @@ func (p *Info) Decl(d *ast.StructDef) typerep.ID {
 		return typerep.ID{}
 	}
 	return p.decls[d]
+}
+func (p *Info) Identity(d *ast.StructDef) typerep.Key {
+	if p == nil {
+		return typerep.Key{}
+	}
+	return p.identities[d]
+}
+
+// FuncParams returns definition-shared immutable parameter IDs.
+type FuncInfo struct{ params []typerep.ID }
+
+func (f *FuncInfo) ParamIDs() []typerep.ID {
+	if f == nil {
+		return nil
+	}
+	return f.params
+}
+func (p *Info) FuncParams(d *ast.FuncDef) *FuncInfo {
+	if p == nil {
+		return nil
+	}
+	return p.funcParams[d]
 }
 func (p *Info) Params(ps []ast.TypeParam) []typerep.ID {
 	if p == nil || len(ps) == 0 {
@@ -97,15 +121,28 @@ func Elaborate(inf *types.Inferencer) *Info {
 
 // Elaborate projects this snapshot using the session registry.
 func (c *Catalog) Elaborate(inf *types.Inferencer) *Info {
-	p := &Info{registry: c.registry, decls: make(map[*ast.StructDef]typerep.ID), exprs: make(map[ast.Expr]typerep.Expr), calls: make(map[ast.Expr][]typerep.Expr), constructors: make(map[ast.Expr][]typerep.Expr), applications: make(map[ast.Expr][]typerep.Expr), patterns: make(map[ast.Expr]map[int]map[string]Pattern)}
+	p := &Info{registry: c.registry, decls: make(map[*ast.StructDef]typerep.ID), identities: make(map[*ast.StructDef]typerep.Key), exprs: make(map[ast.Expr]typerep.Expr), calls: make(map[ast.Expr][]typerep.Expr), constructors: make(map[ast.Expr][]typerep.Expr), applications: make(map[ast.Expr][]typerep.Expr), patterns: make(map[ast.Expr]map[int]map[string]Pattern)}
 	if inf == nil {
 		return p
 	}
 	p.source = inf.DeclarationID(ast.Position{})
+	p.funcParams = make(map[*ast.FuncDef]*FuncInfo)
+	recordFunc := func(f *ast.FuncDef) {
+		if len(f.TypeParams) > 0 {
+			p.funcParams[f] = &FuncInfo{params: p.Params(f.TypeParams)}
+		}
+	}
 	for s, t := range inf.StmtTypes {
+		if f, ok := s.(*ast.FuncDef); ok {
+			recordFunc(f)
+		}
 		if d, ok := s.(*ast.StructDef); ok {
+			for _, m := range d.Methods {
+				recordFunc(m)
+			}
 			if st, ok := t.(*types.StructType); ok {
 				p.decls[d] = st.DeclID
+				p.identities[d] = st.IdentityKey()
 			}
 		}
 	}
@@ -134,7 +171,7 @@ func (c *Catalog) Elaborate(inf *types.Inferencer) *Info {
 			if x.GenericOrigin != nil {
 				origin = x.GenericOrigin
 			}
-			id := origin.DeclID
+			id := origin.IdentityKey()
 			if !id.Valid() || len(origin.TypeParams) != len(x.TypeArgs) {
 				return typerep.Expr{}
 			}
@@ -183,7 +220,7 @@ func (c *Catalog) Elaborate(inf *types.Inferencer) *Info {
 					if st.GenericOrigin != nil {
 						origin = st.GenericOrigin
 					}
-					id := origin.DeclID
+					id := origin.IdentityKey()
 					ts := st.TypeArgs
 					kind := PatternNamed
 					if !id.Valid() && origin.DeclModule == "" {
@@ -217,7 +254,7 @@ const (
 
 type Pattern struct {
 	Kind PatternKind
-	Decl typerep.ID
+	Decl typerep.Key
 	Bare bool
 	Expr typerep.Expr
 }

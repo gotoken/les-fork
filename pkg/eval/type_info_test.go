@@ -50,7 +50,7 @@ pair = mixed(9)
 	ev.SetOutput(&out)
 	ev.SetInferencer(inf)
 	plan := elab.Elaborate(inf)
-	ev.SetElaboration(plan)
+	ev.setElaboration(plan)
 	if _, err := ev.EvalProgram(prog); err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +117,7 @@ print wrap(42).val, " ", wrap("s").val
 		ev.SetOutput(&out)
 		ev.SetInferencer(inf)
 		if enable {
-			ev.SetElaboration(elab.Elaborate(inf))
+			ev.setElaboration(elab.Elaborate(inf))
 		}
 		_, err := ev.EvalProgram(prog)
 		return out.String(), err
@@ -131,6 +131,6 @@ print wrap(42).val, " ", wrap("s").val
 		t.Fatal(err)
 	}
 	if a != b || strings.TrimSpace(a) != "42 s" {
-		t.Fatalf("baseline=%q trial=%q", a, b)
+		t.Fatalf("baseline=%q evidence=%q", a, b)
 	}
 }

@@ -1,6 +1,31 @@
 package eval
 
-import "testing"
+import (
+	"fmt"
+	"les/pkg/lexer"
+	"les/pkg/parser"
+	"les/pkg/types"
+	"strings"
+	"testing"
+)
+
+func runCheckedLesCode(code string) (string, error) {
+	p := parser.NewParser(lexer.NewLexer(code))
+	prog := p.ParseProgram()
+	if len(p.Errors()) != 0 {
+		return "", fmt.Errorf("%s", p.Errors()[0])
+	}
+	inf := types.NewInferencer()
+	inf.EnableTypeEvidence()
+	if err := inf.InferProgram(prog); err != nil {
+		return "", err
+	}
+	ev := NewEvaluator()
+	var out strings.Builder
+	ev.SetOutput(&out)
+	_, err := ev.EvalCheckedProgram(prog, inf)
+	return strings.TrimSpace(out.String()), err
+}
 
 // These workloads include parsing/inference/evaluation, as in CLI execution.
 func BenchmarkTypeEvidenceWorkloads(b *testing.B) {
@@ -27,7 +52,7 @@ print count, "\n"
 		b.Run(tc.name, func(b *testing.B) {
 			b.ReportAllocs()
 			for i := 0; i < b.N; i++ {
-				got, err := runLesCode(tc.code)
+				got, err := runCheckedLesCode(tc.code)
 				if err != nil || got != tc.want {
 					b.Fatalf("got %q (%v), want %q", got, err, tc.want)
 				}

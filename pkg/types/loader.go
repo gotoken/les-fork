@@ -8,13 +8,15 @@ import (
 
 	"les/pkg/lexer"
 	"les/pkg/parser"
+	"les/pkg/typeid"
 )
 
 // FileModuleLoader loads other .les files and infers their exported types.
 type FileModuleLoader struct {
-	baseDir string
-	cache   map[string]*ModuleType
-	loading map[string]bool // circular import detection
+	baseDir          string
+	legacyEvaluation bool
+	cache            map[string]*ModuleType
+	loading          map[string]bool // circular import detection
 }
 
 func NewFileModuleLoader(baseDir string) *FileModuleLoader {
@@ -24,6 +26,9 @@ func NewFileModuleLoader(baseDir string) *FileModuleLoader {
 		loading: make(map[string]bool),
 	}
 }
+
+// UseLegacyEvaluation preserves the original static loader's module/name types.
+func (fml *FileModuleLoader) UseLegacyEvaluation() { fml.legacyEvaluation = true }
 
 // Load resolves, parses, and type-checks a module, returning its ModuleType with exported symbols.
 func (fml *FileModuleLoader) Load(modPath string) (*ModuleType, error) {
@@ -74,7 +79,10 @@ func (fml *FileModuleLoader) Load(modPath string) (*ModuleType, error) {
 
 	// Type inference in dedicated module inferencer
 	modInf := NewInferencer()
-	modInf.SetDeclarationFile(targetFile, modName)
+	if fml.legacyEvaluation {
+		modInf.UseLegacyEvaluation()
+	}
+	modInf.SetDeclarationSource(targetFile, modName, contentBytes)
 	modInf.SetModuleLoader(fml.Load)
 	if err := modInf.InferProgram(prog); err != nil {
 		return nil, fmt.Errorf("type error in module '%s': %w", modName, err)
@@ -119,8 +127,11 @@ func canonicalModulePath(file string) string {
 	return abs
 }
 
-// SetDeclarationFile identifies the source of named declarations before inference.
-func (inf *Inferencer) SetDeclarationFile(file, moduleName string) {
+// SetDeclarationSource sets the exact immutable module input for the next
+// inference. Independent loaders use the same canonical path and content.
+func (inf *Inferencer) SetDeclarationSource(file, moduleName string, content []byte) {
 	inf.declModule = canonicalModulePath(file)
 	inf.declModuleName = moduleName
+	inf.unit = typeid.FileUnit(inf.declModule, content)
+	inf.declFilePending = true
 }

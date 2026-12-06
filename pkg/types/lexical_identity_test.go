@@ -25,8 +25,8 @@ def g():
 	if len(found) != 2 || !found[0].DeclID.Valid() || !found[1].DeclID.Valid() {
 		t.Fatalf("missing declarations: %v", found)
 	}
-	if found[0].Equals(found[1]) || IsAssignableTo(found[0], found[1]) {
-		t.Fatal("same-name distinct lexical declarations must not compare equal")
+	if found[0].DeclID == found[1].DeclID || found[0].Equals(found[1]) == typeid.LexicalIdentity || IsAssignableTo(found[0], found[1]) == typeid.LexicalIdentity {
+		t.Fatal("incorrect declaration provenance or semantic identity")
 	}
 }
 
@@ -35,7 +35,7 @@ func TestInstantiationUsesLexicalDeclarationID(t *testing.T) {
 	b := &StructType{Name: "Local", DeclModule: "example", DeclID: typeid.ID{Source: "example", Line: 2, Col: 1}}
 	box := &StructType{Name: "Box", TypeParams: []TypeParamDef{{Name: "T"}}}
 	x, y := InstantiateStruct(box, []Type{a}), InstantiateStruct(box, []Type{b})
-	if x == y || x.Equals(y) || y.TypeArgs[0] != b {
+	if x == y || x.Equals(y) == typeid.LexicalIdentity || y.TypeArgs[0] != b {
 		t.Fatal("instantiation cache merged distinct lexical declarations")
 	}
 }

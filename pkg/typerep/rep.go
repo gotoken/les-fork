@@ -8,6 +8,7 @@ import (
 )
 
 type ID = typeid.ID
+type Key = typeid.Key
 
 // Rep is comparable, immutable, and has no reference to the inferencer.
 // Equality is pointer identity within a session registry. Foreign handles are
@@ -31,9 +32,11 @@ func (e Expr) Available() bool { return e.n != nil }
 type node struct {
 	kind, prim string
 	id         ID
+	key        Key
 	variadic   bool
 	args       []Expr
 	concrete   Rep
+	registry   *Registry
 }
 
 func Primitive(name string) Expr {
@@ -58,27 +61,27 @@ func Param(id ID) Expr {
 	}
 	return Expr{&node{kind: "param", id: id}}
 }
-func Named(id ID, args ...Expr) Expr {
-	if !id.Valid() {
+func Named(key Key, args ...Expr) Expr {
+	if !key.Valid() {
 		return Expr{}
 	}
-	return composite("named", id, false, args)
+	return composite("named", key, false, args)
 }
-func Tuple(variadic bool, args ...Expr) Expr { return composite("tuple", ID{}, variadic, args) }
-func Dict(key, value Expr) Expr              { return composite("dict", ID{}, false, []Expr{key, value}) }
+func Tuple(variadic bool, args ...Expr) Expr { return composite("tuple", Key{}, variadic, args) }
+func Dict(key, value Expr) Expr              { return composite("dict", Key{}, false, []Expr{key, value}) }
 func Union(args ...Expr) Expr {
 	if len(args) == 0 {
 		return Expr{}
 	}
-	return composite("union", ID{}, false, args)
+	return composite("union", Key{}, false, args)
 }
-func composite(kind string, id ID, variadic bool, args []Expr) Expr {
+func composite(kind string, key Key, variadic bool, args []Expr) Expr {
 	for _, a := range args {
 		if a.n == nil {
 			return Expr{}
 		}
 	}
-	return Expr{&node{kind: kind, id: id, variadic: variadic, args: append([]Expr(nil), args...)}}
+	return Expr{&node{kind: kind, key: key, variadic: variadic, args: append([]Expr(nil), args...)}}
 }
 
 // Bindings are persistent, immutable call frames. Missing arguments mask prior
@@ -125,7 +128,7 @@ type Registry struct {
 
 type repKey struct {
 	kind, primitive string
-	id              ID
+	key             Key
 	variadic        bool
 	arity           int
 	hash            uint64
@@ -142,7 +145,7 @@ func NewRegistry() *Registry { return &Registry{nodes: make(map[repKey][]*repNod
 
 func (r *Registry) owns(rep Rep) bool { return r != nil && rep.n != nil && rep.n.owner == r }
 
-func (r *Registry) intern(kind, primitive string, id ID, variadic bool, args []Rep) Rep {
+func (r *Registry) intern(kind, primitive string, identity Key, variadic bool, args []Rep) Rep {
 	if r == nil {
 		return Rep{}
 	}
@@ -153,7 +156,7 @@ func (r *Registry) intern(kind, primitive string, id ID, variadic bool, args []R
 		}
 		hash = (hash ^ a.n.serial) * 1099511628211
 	}
-	key := repKey{kind, primitive, id, variadic, len(args), hash}
+	key := repKey{kind, primitive, identity, variadic, len(args), hash}
 	for _, n := range r.nodes[key] {
 		same := true
 		for i, a := range args {
@@ -174,11 +177,11 @@ func (r *Registry) intern(kind, primitive string, id ID, variadic bool, args []R
 
 // NamedRep constructs an instance descriptor from already-resolved arguments.
 // No temporary symbolic expressions are needed.
-func (r *Registry) NamedRep(id ID, args []Rep) Rep {
-	if !id.Valid() {
+func (r *Registry) NamedRep(key Key, args []Rep) Rep {
+	if !key.Valid() {
 		return Rep{}
 	}
-	return r.intern("named", "", id, false, args)
+	return r.intern("named", "", key, false, args)
 }
 
 // Resolve substitutes already-resolved implicit arguments; it does not infer or
@@ -226,7 +229,7 @@ func (r *Registry) Resolve(e Expr, b Bindings) Rep {
 			return args[0]
 		}
 	}
-	return r.intern(n.kind, n.prim, n.id, n.variadic, args)
+	return r.intern(n.kind, n.prim, n.key, n.variadic, args)
 }
 
 // ResolveArgs is all-or-nothing: partial information is not treated as a

@@ -51,6 +51,7 @@ def g():
 		}
 		inf := types.NewInferencer()
 		inf.EnableTypeEvidence()
+		inf.SetDeclarationSource(filename, "sample", content)
 		if err := inf.InferProgram(prog); err != nil {
 			t.Fatal(err)
 		}
@@ -88,8 +89,8 @@ def g():
 		if id != b[pos] || id != samePath[pos] {
 			t.Errorf("same source / alias / independent parse mismatch at %v", pos)
 		}
-		if id == distinct[pos] || id != revision[pos] || id != separate[pos] {
-			t.Errorf("source identity mismatch (revision and session do not change declaration ID in this trial) at %v", pos)
+		if id == distinct[pos] || id == revision[pos] || id != separate[pos] {
+			t.Errorf("source identity mismatch (revision changes ID; same immutable source across sessions retains provenance) at %v", pos)
 		}
 	}
 }

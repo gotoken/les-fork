@@ -165,7 +165,6 @@ import_match = bymatch(a::Item(val: 9))
 	if len(p.Errors()) != 0 {
 		t.Fatal(p.Errors())
 	}
-	cat := elab.NewCatalog()
 	tl := types.NewFileModuleLoader(dir)
 
 	inf := types.NewInferencer()
@@ -177,8 +176,8 @@ import_match = bymatch(a::Item(val: 9))
 	ev := NewEvaluator()
 	var evidence []typeEvidenceEvent
 	observe := func(event typeEvidenceEvent) { evidence = append(evidence, event) }
-	ev.globalEnv.evidenceObserver = observe
-	ev.builtinsEnv.evidenceObserver = observe
+	ev.globalEnv.setTypeObserver(observe)
+	ev.builtinsEnv.setTypeObserver(observe)
 	verifyEvidence := func(t *testing.T) {
 		t.Helper()
 		decided := 0
@@ -198,12 +197,9 @@ import_match = bymatch(a::Item(val: 9))
 
 	var out strings.Builder
 	ev.SetOutput(&out)
-	ev.SetInferencer(inf)
-	ev.SetElaboration(cat.Elaborate(inf))
 	vl := NewFileModuleLoader(dir)
-	vl.SetTypeCatalog(cat)
 	ev.SetFileModuleLoader(vl)
-	if _, err := ev.EvalProgram(prog); err != nil {
+	if _, err := ev.EvalCheckedProgram(prog, inf); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {

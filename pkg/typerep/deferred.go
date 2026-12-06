@@ -4,16 +4,14 @@ package typerep
 // Closed subexpressions share descriptors immediately; open expressions keep
 // only their unresolved structure. Called during elaboration, not thunk creation.
 func (r *Registry) Prepare(e Expr) Expr {
-	if e.n == nil || e.n.kind == "param" || e.n.kind == "concrete" {
+	if e.n == nil || e.n.kind == "concrete" || e.n.registry == r {
 		return e
 	}
 	if rep := r.Resolve(e, Bindings{}); rep.Known() {
 		return Concrete(rep)
 	}
-	if len(e.n.args) == 0 {
-		return e
-	}
 	n := *e.n
+	n.registry = r
 	n.args = make([]Expr, len(e.n.args))
 	for i, a := range e.n.args {
 		n.args[i] = r.Prepare(a)
@@ -28,7 +26,6 @@ func (r *Registry) Prepare(e Expr) Expr {
 type Deferred struct {
 	expr     Expr
 	bindings Bindings
-	registry *Registry
 }
 
 func (r *Registry) Defer(e Expr, b Bindings) Deferred {
@@ -36,9 +33,21 @@ func (r *Registry) Defer(e Expr, b Bindings) Deferred {
 		return Deferred{}
 	}
 	if e.n.kind == "concrete" {
+		if !r.owns(e.n.concrete) {
+			return Deferred{}
+		}
 		return Deferred{expr: e}
 	}
-	return Deferred{expr: e, bindings: b, registry: r}
+	if e.n.registry != r {
+		e = r.Prepare(e)
+	}
+	if e.n.kind == "concrete" {
+		if !r.owns(e.n.concrete) {
+			return Deferred{}
+		}
+		return Deferred{expr: e}
+	}
+	return Deferred{expr: e, bindings: b}
 }
 
 func (d *Deferred) Resolve() Rep {
@@ -48,7 +57,7 @@ func (d *Deferred) Resolve() Rep {
 	if d.expr.n.kind == "concrete" {
 		return d.expr.n.concrete
 	}
-	rep := d.registry.Resolve(d.expr, d.bindings)
+	rep := d.expr.n.registry.Resolve(d.expr, d.bindings)
 	*d = Deferred{expr: Concrete(rep)}
 	return rep
 }

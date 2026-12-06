@@ -11,7 +11,6 @@ import (
 	"runtime"
 	"strings"
 
-	"les/pkg/elab"
 	"les/pkg/eval"
 	"les/pkg/lexer"
 	"les/pkg/parser"
@@ -69,11 +68,12 @@ func runPipeline(codeBytes []byte, filename string, baseDir string, scriptArgs [
 	}
 
 	// 2. Type inference & checking
-	catalog := elab.NewCatalog()
 	inferencer := types.NewInferencer()
 	inferencer.EnableTypeEvidence()
+	if filename != "" && filename != "-" && filename != "-e" {
+		inferencer.SetDeclarationSource(filename, "", codeBytes)
+	}
 	typeLoader := types.NewFileModuleLoader(baseDir)
-
 	inferencer.SetModuleLoader(typeLoader.Load)
 
 	if err := inferencer.InferProgram(prog); err != nil {
@@ -91,17 +91,14 @@ func runPipeline(codeBytes []byte, filename string, baseDir string, scriptArgs [
 
 	// 3. Evaluator (call-by-need graph reduction runtime)
 	evaluator := eval.NewEvaluator()
-	evaluator.SetInferencer(inferencer)
-	evaluator.SetElaboration(catalog.Elaborate(inferencer))
 	evaluator.SetProgramName(filename)
 	evaluator.SetScriptName(filename)
 	evaluator.SetArgs(scriptArgs)
 
 	evalLoader := eval.NewFileModuleLoader(baseDir)
-	evalLoader.SetTypeCatalog(catalog)
 	evaluator.SetFileModuleLoader(evalLoader)
 
-	if _, err := evaluator.EvalProgram(prog); err != nil {
+	if _, err := evaluator.EvalCheckedProgram(prog, inferencer); err != nil {
 		var exitErr *eval.ExitError
 		if errors.As(err, &exitErr) {
 			return exitErr

@@ -37,16 +37,16 @@ type typeEvidenceEvent struct {
 // already resolved a nominal pattern. It never uses a thunk's static type as
 // its dynamic type and never forces a payload to obtain metadata.
 func (env *Environment) checkObservedPattern(val Value, e ast.Expr, index int, annot string) bool {
-	if env.elaboration == nil {
-		if observe := env.evidenceObserver; observe != nil {
+	if env.typeInfo() == nil {
+		if observe := env.typeObserver(); observe != nil {
 			observe(typeEvidenceEvent{env.Filename, e, index, annot, elab.PatternAbsent, evidenceNoInfo})
 		}
 		return checkValueMatchesType(val, annot, env)
 	}
 	return checkValueMatchesTypeObserved(val, annot, func(v Value, text string) (bool, bool) {
-		p := env.elaboration.Pattern(e, index, text)
+		p := env.typeInfo().Pattern(e, index, text)
 		yes, reason := env.matchTypeEvidence(v, p)
-		if observe := env.evidenceObserver; observe != nil {
+		if observe := env.typeObserver(); observe != nil {
 			observe(typeEvidenceEvent{env.Filename, e, index, text, p.Kind, reason})
 		}
 		return yes, reason == evidenceDecided
@@ -60,10 +60,10 @@ func (env *Environment) matchTypeEvidence(v Value, p elab.Pattern) (bool, typeEv
 	case elab.PatternLegacy:
 		return false, evidenceLegacyPattern
 	}
-	target := env.elaboration.Registry().Resolve(p.Expr, env.typeBindings)
+	target := env.typeInfo().Registry().Resolve(p.Expr, env.typeBindings())
 	decl := p.Decl
 	if !decl.Valid() {
-		decl = typerep.NamedDeclaration(target)
+		decl = typerep.NamedIdentity(target)
 	}
 	missingTarget := func() typeEvidenceReason {
 		if p.Kind == elab.PatternNamed && !p.Decl.Valid() {
@@ -123,7 +123,7 @@ func (env *Environment) matchTypeEvidence(v Value, p elab.Pattern) (bool, typeEv
 	if decl.Valid() {
 		return false, evidenceDecided
 	}
-	return compare(primitiveTypeRep(env.elaboration.Registry(), actual), false)
+	return compare(primitiveTypeRep(env.typeInfo().Registry(), actual), false)
 }
 
 // Only concrete primitive values are projected here; no field or thunk is forced.

@@ -30,6 +30,7 @@ type Evaluator struct {
 	builtinsEnv            *Environment
 	globalEnv              *Environment
 	inferencer             *types.Inferencer
+	checkedRun             bool
 	fileModuleLoader       *FileModuleLoader
 	errorStructDef         *StructDefValue
 	termBackend            termBackend
@@ -65,7 +66,7 @@ func NewEvaluator() *Evaluator {
 
 func (ev *Evaluator) SetInferencer(inf *types.Inferencer) {
 	ev.inferencer = inf
-	ev.SetElaboration(nil)
+	ev.setElaboration(nil)
 	if ev.builtinsEnv != nil {
 		ev.builtinsEnv.Inferencer = inf
 	}
@@ -74,20 +75,21 @@ func (ev *Evaluator) SetInferencer(inf *types.Inferencer) {
 	}
 }
 
-// SetElaboration attaches optional resolved type evidence for this exact AST.
+// setElaboration attaches optional resolved type evidence for this exact AST.
 // SetInferencer/SetExprTypes invalidate it; install it after setting inference.
 // Trial contract: use a fresh evaluator for one program (not REPL reload).
 // Nominal patterns prefer this evidence; unsupported patterns retain legacy behavior.
-func (ev *Evaluator) SetElaboration(info *elab.Info) {
+func (ev *Evaluator) setElaboration(info *elab.Info) {
 	if ev.globalEnv != nil {
-		ev.globalEnv.elaboration = info
+		ev.globalEnv.setTypeInfo(info)
 	}
 }
 
 func (ev *Evaluator) SetExprTypes(exprTypes map[ast.Expr]types.Type) {
-	ev.SetElaboration(nil)
+	ev.setElaboration(nil)
 	if ev.inferencer == nil {
 		ev.inferencer = types.NewInferencer()
+		ev.inferencer.UseLegacyEvaluation()
 	}
 	ev.inferencer.ExprTypes = exprTypes
 	if ev.builtinsEnv != nil {
@@ -1489,7 +1491,37 @@ func (env *Environment) inferredCallTypeArgs(call ast.Expr, n int) []string {
 	return res
 }
 
-func (ev *Evaluator) EvalProgram(prog *ast.Program) (val Value, err error) {
+// EvalCheckedProgram evaluates a single, successfully checked AST. The caller
+// must enable type evidence before inference and must not mutate the AST or
+// inference snapshot afterward. Use a fresh evaluator and module loader.
+// Registry and module elaboration are managed here, not by the caller.
+func (ev *Evaluator) EvalCheckedProgram(prog *ast.Program, inf *types.Inferencer) (Value, error) {
+	if !inf.CheckedProgram(prog) {
+		return nil, fmt.Errorf("checked evaluation requires a successful inference snapshot of this program with type evidence enabled")
+	}
+	if ev.checkedRun || ev.inferencer != nil || (ev.fileModuleLoader != nil && len(ev.fileModuleLoader.cache) != 0) {
+		return nil, fmt.Errorf("checked evaluation requires a fresh evaluator and module loader")
+	}
+	cat := elab.NewCatalog()
+	ev.SetInferencer(inf)
+	ev.setElaboration(cat.Elaborate(inf))
+	if ev.fileModuleLoader != nil {
+		ev.fileModuleLoader.setTypeCatalog(cat)
+	}
+	ev.checkedRun = true
+	return ev.evalProgram(prog)
+}
+
+// EvalProgram retains the unchecked evaluation contract, including best-effort
+// internal inference. A checked evaluator is a separate single-program session.
+func (ev *Evaluator) EvalProgram(prog *ast.Program) (Value, error) {
+	if ev.checkedRun {
+		return nil, fmt.Errorf("checked evaluator cannot be reused")
+	}
+	return ev.evalProgram(prog)
+}
+
+func (ev *Evaluator) evalProgram(prog *ast.Program) (val Value, err error) {
 	if prog != nil && prog.Filename != "" {
 		if ev.globalEnv != nil {
 			ev.globalEnv.Filename = prog.Filename
@@ -1500,24 +1532,14 @@ func (ev *Evaluator) EvalProgram(prog *ast.Program) (val Value, err error) {
 	}
 	if ev.inferencer == nil {
 		inf := types.NewInferencer()
-		catalog := elab.NewCatalog()
-		if ev.fileModuleLoader != nil && ev.fileModuleLoader.catalog != nil {
-			catalog = ev.fileModuleLoader.catalog
-		}
-		inf.EnableTypeEvidence()
+		inf.UseLegacyEvaluation()
 		if ev.fileModuleLoader != nil {
 			tl := types.NewFileModuleLoader(ev.fileModuleLoader.baseDir)
-
+			tl.UseLegacyEvaluation()
 			inf.SetModuleLoader(tl.Load)
 		}
-		inferErr := inf.InferProgram(prog)
+		_ = inf.InferProgram(prog)
 		ev.SetInferencer(inf)
-		if inferErr == nil {
-			ev.SetElaboration(catalog.Elaborate(inf))
-			if ev.fileModuleLoader != nil {
-				ev.fileModuleLoader.SetTypeCatalog(catalog)
-			}
-		}
 	}
 	if ev.ctrl != nil {
 		ev.ctrl.resetForRun()
@@ -2035,7 +2057,7 @@ func (env *Environment) evalStmt(stmt ast.Stmt) (Value, error) {
 
 	case *ast.FuncDef:
 		closure := &Closure{
-			typeParamsRep: env.elaboration.Params(s.TypeParams),
+			typeParamsRep: env.typeInfo().FuncParams(s),
 			TypeParams:    s.TypeParams,
 			Params:        s.Params,
 			BlockParam:    s.BlockParam,
@@ -2066,9 +2088,9 @@ func (env *Environment) evalStmt(stmt ast.Stmt) (Value, error) {
 
 	case *ast.StructDef:
 		sDef := &StructDefValue{
-			declRep:         env.elaboration.Decl(s),
-			registry:        env.elaboration.Registry(),
-			typeParamsRep:   env.elaboration.Params(s.TypeParams),
+			declRep:         env.typeInfo().Identity(s),
+			registry:        env.typeInfo().Registry(),
+			typeParamsRep:   env.typeInfo().Params(s.TypeParams),
 			Name:            s.Name,
 			TypeParams:      s.TypeParams,
 			FieldOrder:      make([]string, 0),
@@ -2389,7 +2411,7 @@ func (env *Environment) evalBlock(body []ast.Stmt) (Value, error) {
 
 func (env *Environment) invokeClosure(fn *Closure, argValues []Value, optBlock ...Value) (val Value, err error) {
 	callEnv := NewEnvironment(fn.Env)
-	callEnv.typeBindings = callEnv.typeBindings.Extend(fn.typeParamsRep, fn.typeArgsRep)
+	callEnv.extendTypeBindings(fn.typeParamsRep.ParamIDs(), fn.typeArgsRep)
 	var myCallID uint64
 
 	if fn.IsFuncDef {
@@ -3091,7 +3113,7 @@ func (env *Environment) evalCallWithCalleeValue(callNode ast.Expr, args []ast.Ex
 				fn = &specialized
 			}
 		}
-		if reps := env.elaboration.Call(callNode, env.typeBindings); len(reps) > 0 && len(reps) == len(fn.typeParamsRep) {
+		if reps := env.typeInfo().Call(callNode, env.typeBindings()); len(reps) > 0 && len(reps) == len(fn.typeParamsRep.ParamIDs()) {
 			observed := *fn
 			observed.typeArgsRep = reps
 			fn = &observed
@@ -3137,7 +3159,7 @@ func (env *Environment) evalCallWithCalleeValue(callNode ast.Expr, args []ast.Ex
 				}
 			}
 		}
-		if reps := env.elaboration.Constructor(callNode, env.typeBindings); len(reps) > 0 && len(reps) == len(targetDef.typeParamsRep) {
+		if reps := env.typeInfo().Constructor(callNode, env.typeBindings()); len(reps) > 0 && len(reps) == len(targetDef.typeParamsRep) {
 			// Preserve existing struct-definition identity: pass evidence separately.
 			return env.instantiateStructWithEvidence(targetDef, args, reps)
 		}
@@ -7167,10 +7189,10 @@ func (env *Environment) attachApplicationEvidence(e ast.Expr, v Value, err error
 		return v, err
 	}
 	if fn, ok := v.(*Closure); ok {
-		if reps := env.elaboration.Application(e, env.typeBindings); len(reps) > 0 && len(reps) == len(fn.typeParamsRep) {
-			copy := *fn
-			copy.typeArgsRep = reps
-			return &copy, nil
+		if reps := env.typeInfo().Application(e, env.typeBindings()); len(reps) > 0 && len(reps) == len(fn.typeParamsRep.ParamIDs()) {
+			specialized := *fn
+			specialized.typeArgsRep = reps
+			return &specialized, nil
 		}
 	}
 	return v, err

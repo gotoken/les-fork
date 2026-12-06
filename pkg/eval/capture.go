@@ -12,12 +12,12 @@ func newCapturedThunk(expr ast.Expr, env *Environment) *Thunk {
 	if id, ok := expr.(*ast.Identifier); ok && env != nil {
 		// A bare reference keeps the original value, including an unforced thunk.
 		if v, found := env.Get(id.Name); found {
-			return &Thunk{Evaluated: true, Value: v, Expr: expr, staticType: env.elaboration.Static(expr, env.typeBindings)}
+			return &Thunk{Evaluated: true, Value: v, Expr: expr, staticType: env.typeInfo().Static(expr, env.typeBindings())}
 		}
 	}
 	th := NewThunk(expr, env.captureEnv(expr))
 	if env != nil {
-		th.staticType = env.elaboration.Static(expr, env.typeBindings)
+		th.staticType = env.typeInfo().Static(expr, env.typeBindings())
 	}
 	return th
 }

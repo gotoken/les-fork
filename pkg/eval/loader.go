@@ -9,7 +9,6 @@ import (
 	"les/pkg/elab"
 	"les/pkg/lexer"
 	"les/pkg/parser"
-	"les/pkg/typerep"
 	"les/pkg/types"
 )
 
@@ -34,9 +33,9 @@ func (fml *FileModuleLoader) SetParentEnv(env *Environment) {
 	fml.parentEnv = env
 }
 
-// SetTypeCatalog opts into module elaboration. Use the same catalog with the
+// setTypeCatalog opts into module elaboration. Use the same catalog with the
 // caller's static loader and install it before loading any modules.
-func (fml *FileModuleLoader) SetTypeCatalog(c *elab.Catalog) { fml.catalog = c }
+func (fml *FileModuleLoader) setTypeCatalog(c *elab.Catalog) { fml.catalog = c }
 
 // Load loads the module from path (e.g. "math" -> baseDir/math.les or baseDir/math/module.les).
 func (fml *FileModuleLoader) Load(modPath string) (*ModuleValue, error) {
@@ -92,21 +91,23 @@ func (fml *FileModuleLoader) Load(modPath string) (*ModuleValue, error) {
 	modEnv.Set("scriptName", StringValue(targetFile))
 
 	modInf := types.NewInferencer()
-	modInf.SetDeclarationFile(targetFile, modName)
 	staticLoader := types.NewFileModuleLoader(fml.baseDir)
 	modInf.SetModuleLoader(staticLoader.Load)
 	// A module has its own AST and no caller type-parameter bindings.
-	modEnv.elaboration = nil
-	modEnv.typeBindings = typerep.Bindings{}
+	modEnv.setTypeInfo(nil)
 	if fml.catalog != nil {
+		modInf.SetDeclarationSource(targetFile, modName, contentBytes)
 		modInf.EnableTypeEvidence()
-
-	}
-	inferErr := modInf.InferProgram(prog)
-	// Preserve the existing unchecked execution contract. Failed module inference
-	// must not publish partial evidence as if it were a successful snapshot.
-	if fml.catalog != nil && inferErr == nil {
-		modEnv.elaboration = fml.catalog.Elaborate(modInf)
+		if err := modInf.InferProgram(prog); err != nil {
+			return nil, fmt.Errorf("type error in checked module '%s': %w", modName, err)
+		}
+		modEnv.setTypeInfo(fml.catalog.Elaborate(modInf))
+	} else {
+		// Keep the unchecked evaluator's original inference behavior, even
+		// when inference fails. No nominal evidence is constructed.
+		modInf.UseLegacyEvaluation()
+		staticLoader.UseLegacyEvaluation()
+		_ = modInf.InferProgram(prog)
 	}
 	modEnv.Inferencer = modInf
 

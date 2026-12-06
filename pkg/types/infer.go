@@ -3,7 +3,6 @@ package types
 import (
 	"fmt"
 	"strings"
-	"sync/atomic"
 
 	"les/pkg/ast"
 	"les/pkg/typeid"
@@ -539,11 +538,12 @@ type Inferencer struct {
 	breakCtx      *breakTargetCtx
 	selfType      Type
 
-	// declModule and declModuleName identify the module being inferred; they
-	// are copied to every struct it declares. Both are empty for the main
-	// program, whose structs therefore have unknown identity.
-	declModule     string
-	declModuleName string
+	// Module identity is separate from the unit of analysis.
+	declModule, declModuleName, unit string
+	declFilePending                  bool
+	legacyEvaluation                 bool
+	checkedProgram                   *ast.Program
+	inferenceRuns                    int
 }
 
 var BuiltinBytesFuncType = &FuncType{
@@ -1510,16 +1510,30 @@ func (inf *Inferencer) posErr(pos ast.Position, format string, args ...any) erro
 	return fmt.Errorf("%s", msg)
 }
 
-// Anonymous roots have session-local declaration identities.
-var anonymousRoots atomic.Uint64
+// UseLegacyEvaluation preserves the original unchecked evaluator's inference
+// identity and cache rules. Set before inference, not between inputs.
+func (inf *Inferencer) UseLegacyEvaluation() { inf.legacyEvaluation = true }
+
+// CheckedProgram reports whether evidence was recorded for exactly one
+// successful program. The checked evaluator requires a fresh snapshot.
+func (inf *Inferencer) CheckedProgram(prog *ast.Program) bool {
+	return inf != nil && prog != nil && inf.checkedProgram == prog && inf.PatternTypes != nil && !inf.legacyEvaluation && inf.inferenceRuns == 1
+}
 
 func (inf *Inferencer) InferProgram(prog *ast.Program) error {
-	if inf.declModule == "" {
-		inf.declModule = fmt.Sprintf("<main:%d>", anonymousRoots.Add(1))
-		if prog.Filename != "" && prog.Filename != "-" && prog.Filename != "-e" {
-			inf.declModule = canonicalModulePath(prog.Filename)
+	inf.checkedProgram = nil
+	inf.inferenceRuns++
+	if !inf.declFilePending {
+		inf.unit = typeid.NewUnit()
+		inf.declModule, inf.declModuleName = "", ""
+		if !inf.legacyEvaluation {
+			inf.declModule = inf.unit
+			if prog.Filename != "" && prog.Filename != "-" && prog.Filename != "-e" {
+				inf.declModule = canonicalModulePath(prog.Filename)
+			}
 		}
 	}
+	inf.declFilePending = false
 	if prog.Filename != "" {
 		inf.filename = prog.Filename
 	}
@@ -1527,6 +1541,9 @@ func (inf *Inferencer) InferProgram(prog *ast.Program) error {
 		if err := inf.inferStmt(stmt); err != nil {
 			return inf.nodeErr(stmt, "%s", err.Error())
 		}
+	}
+	if inf.PatternTypes != nil && !inf.legacyEvaluation {
+		inf.checkedProgram = prog
 	}
 	return nil
 }
@@ -5049,7 +5066,7 @@ func (inf *Inferencer) inferMemberOnType(e ast.Expr, targetT Type, member string
 			}
 		}
 	}
-	return nil, inf.nodeErr(e, "cannot access member '%s' on non-struct/interface type %s", member, targetT)
+	return nil, inf.nodeErr(e, "cannot access member '%s' on non-struct/interface type %s", member, qual(targetT, targetT))
 }
 
 func (inf *Inferencer) inferIndexOnType(e ast.Expr, targetT Type, indexExpr ast.Expr, typeArg string) (Type, error) {
@@ -6079,8 +6096,8 @@ func getFirstParamType(fnT *FuncType) (Type, bool) {
 	return nil, false
 }
 
-// EnableTypeEvidence requests provenance recording before InferProgram.
-// It changes no inference rule; existing callers incur no map allocation.
+// EnableTypeEvidence requests pattern resolution evidence before InferProgram.
+// Declaration provenance and the checked identity rule are independent of this map.
 func (inf *Inferencer) EnableTypeEvidence() {
 	if inf.PatternTypes == nil {
 		inf.PatternTypes = make(map[ast.Expr]map[int]map[string]Type)
@@ -6089,7 +6106,10 @@ func (inf *Inferencer) EnableTypeEvidence() {
 
 // DeclarationID identifies a lexical declaration in this inference unit.
 func (inf *Inferencer) DeclarationID(pos ast.Position) typeid.ID {
-	return typeid.ID{Source: inf.declModule, Line: pos.Line, Col: pos.Col}
+	if inf.legacyEvaluation {
+		return typeid.ID{}
+	}
+	return typeid.ID{Source: inf.unit, Line: pos.Line, Col: pos.Col}
 }
 
 // recordParamOrigin records provenance, without changing parameter equality.

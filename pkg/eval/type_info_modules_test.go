@@ -91,7 +91,6 @@ l = later3()
 	if len(p.Errors()) != 0 {
 		t.Fatal(p.Errors())
 	}
-	cat := elab.NewCatalog()
 	tl := types.NewFileModuleLoader(dir)
 
 	inf := types.NewInferencer()
@@ -100,16 +99,12 @@ l = later3()
 	if err := inf.InferProgram(prog); err != nil {
 		t.Fatal(err)
 	}
-	info := cat.Elaborate(inf)
 	ev := NewEvaluator()
 	var out strings.Builder
 	ev.SetOutput(&out)
-	ev.SetInferencer(inf)
-	ev.SetElaboration(info)
 	vl := NewFileModuleLoader(dir)
-	vl.SetTypeCatalog(cat)
 	ev.SetFileModuleLoader(vl)
-	if _, err := ev.EvalProgram(prog); err != nil {
+	if _, err := ev.EvalCheckedProgram(prog, inf); err != nil {
 		t.Fatal(err)
 	}
 	value := func(name string) *StructInstance {
@@ -161,7 +156,7 @@ l = later3()
 }
 
 // Failed inference is still ignored by the legacy module evaluator, but the
-// trial must not label a partial snapshot as a successfully checked module.
+// checked evaluator must not label a partial snapshot as a successfully checked module.
 func TestTypeInfoUncheckedModule(t *testing.T) {
 	dir := t.TempDir()
 	code := `module unchecked
@@ -177,11 +172,17 @@ Bad: Int = "not an Int"
 		loader := NewFileModuleLoader(dir)
 		ev.SetFileModuleLoader(loader)
 		if enabled {
-			loader.SetTypeCatalog(elab.NewCatalog())
+			loader.setTypeCatalog(elab.NewCatalog())
 		}
 		mod, err := loader.Load("unchecked")
+		if enabled {
+			if err == nil {
+				t.Fatal("checked module accepted failed inference")
+			}
+			continue
+		}
 		if err != nil {
-			t.Fatalf("enabled=%v legacy module load: %v", enabled, err)
+			t.Fatalf("legacy module load: %v", err)
 		}
 		d, ok := mod.Exports["Item"].(*StructDefValue)
 		if !ok || d.declRep.Valid() {

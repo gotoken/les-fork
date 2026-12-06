@@ -13,7 +13,7 @@ import (
 func TestTypeEvidenceFallbackReasons(t *testing.T) {
 	env := NewEnvironment(nil)
 	var events []typeEvidenceEvent
-	env.evidenceObserver = func(e typeEvidenceEvent) { events = append(events, e) }
+	env.setTypeObserver(func(e typeEvidenceEvent) { events = append(events, e) })
 	e := &ast.IsExpr{}
 	if !env.checkObservedPattern(NewIntValue(1), e, -1, "Int") || len(events) != 1 || events[0].reason != evidenceNoInfo {
 		t.Fatalf("unchecked legacy: %+v", events)
@@ -25,9 +25,10 @@ func TestTypeEvidenceFallbackReasons(t *testing.T) {
 	if err := inf.InferProgram(prog); err != nil {
 		t.Fatal(err)
 	}
-	env.elaboration = elab.Elaborate(inf)
+	env.setTypeInfo(elab.Elaborate(inf))
 	id := inf.DeclarationID(prog.Body[0].Pos())
-	expr := typerep.Named(id)
+	key := env.typeInfo().Identity(prog.Body[0].(*ast.StructDef))
+	expr := typerep.Named(key)
 	cases := []struct {
 		name    string
 		val     Value
@@ -39,9 +40,9 @@ func TestTypeEvidenceFallbackReasons(t *testing.T) {
 		{"missing-declaration", NewIntValue(1), elab.Pattern{Kind: elab.PatternNamed}, evidenceMissingDeclaration},
 		{"unsupported-target", NewIntValue(1), elab.Pattern{Kind: elab.PatternParameter}, evidenceUnrepresentableTarget},
 		{"unbound", NewIntValue(1), elab.Pattern{Kind: elab.PatternParameter, Expr: typerep.Param(id)}, evidenceUnboundTarget},
-		{"missing-actual", &StructInstance{Def: &StructDefValue{Name: "P"}}, elab.Pattern{Kind: elab.PatternNamed, Decl: id, Expr: expr}, evidenceMissingActual},
-		{"missing-static", NewActionThunk(func() (Value, error) { t.Fatal("evidence forced action"); return NilValue{}, nil }), elab.Pattern{Kind: elab.PatternNamed, Decl: id, Expr: expr}, evidenceMissingStatic},
-		{"known-negative", NewIntValue(1), elab.Pattern{Kind: elab.PatternNamed, Decl: id, Expr: expr}, evidenceDecided},
+		{"missing-actual", &StructInstance{Def: &StructDefValue{Name: "P"}}, elab.Pattern{Kind: elab.PatternNamed, Decl: key, Expr: expr}, evidenceMissingActual},
+		{"missing-static", NewActionThunk(func() (Value, error) { t.Fatal("evidence forced action"); return NilValue{}, nil }), elab.Pattern{Kind: elab.PatternNamed, Decl: key, Expr: expr}, evidenceMissingStatic},
+		{"known-negative", NewIntValue(1), elab.Pattern{Kind: elab.PatternNamed, Decl: key, Expr: expr}, evidenceDecided},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -54,7 +55,7 @@ func TestTypeEvidenceFallbackReasons(t *testing.T) {
 }
 
 func TestLexicalDeclarationsThroughGenericConstructor(t *testing.T) {
-	got, err := runLesCode(`struct Box[T]:
+	got, err := runCheckedLesCode(`struct Box[T]:
     val: T
 def f():
     struct Local:

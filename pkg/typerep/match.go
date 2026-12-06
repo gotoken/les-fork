@@ -38,7 +38,7 @@ func NominalAssignable(src, target Rep) (match, known bool) {
 		return false, !uncertain
 	}
 	if b.kind == "named" {
-		if a.kind != "named" || a.id != b.id {
+		if a.kind != "named" || a.key != b.key {
 			return false, true
 		}
 		if len(b.args) == 0 {
@@ -113,12 +113,12 @@ func NominalAssignable(src, target Rep) (match, known bool) {
 	return false, false
 }
 
-// NamedDeclaration returns a declaration ID for a known nominal representation.
-func NamedDeclaration(r Rep) ID {
+// NamedIdentity returns the language-level key of a known nominal representation.
+func NamedIdentity(r Rep) Key {
 	if r.Known() && r.n.kind == "named" {
-		return r.n.id
+		return r.n.key
 	}
-	return ID{}
+	return Key{}
 }
 
 func assignablePairs(a, b []Rep) (bool, bool) {
