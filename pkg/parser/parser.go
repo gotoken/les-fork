@@ -496,6 +496,9 @@ func (p *Parser) parseInterfaceDef() *ast.InterfaceDef {
 		} else if isOperatorMethodToken(p.curToken.Type) {
 			opPos := p.curPos()
 			opName := p.parseOperatorMethodName()
+			if opName == "" {
+				p.addError(p.peekToken.Line, p.peekToken.Col, "expected %s in interface operator method name, got %s", lexer.TokenRBracket.String(), lexer.FormatToken(p.peekToken))
+			}
 			if opName != "" && p.expectPeek(lexer.TokenLParen) {
 				params, blockParam := p.parseFuncParams()
 				prevErrors := len(p.errors)
@@ -516,6 +519,10 @@ func (p *Parser) parseInterfaceDef() *ast.InterfaceDef {
 					ReturnType: strings.TrimSpace(retType),
 				})
 				p.consumeStmtEnd(len(p.errors) > prevErrors)
+			} else {
+				// Recover at the same boundary as other interface members.
+				// The name or the signature check has already reported an error.
+				p.consumeStmtEnd(true)
 			}
 		} else {
 			p.nextToken()
