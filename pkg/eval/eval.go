@@ -1936,8 +1936,10 @@ func (env *Environment) evalStmt(stmt ast.Stmt) (Value, error) {
 	switch s := stmt.(type) {
 	case *ast.VarDecl:
 		if _, ok := env.store[s.Name]; ok {
-			// Re-binding existing variable in current environment:
-			// Force RHS immediately to avoid circular reference in lazy thunk
+			// Reassignment evaluates the RHS before replacing the current binding.
+			// Capturing the bindings referenced by the RHS does not snapshot
+			// a def function's defining environment. Deferring the RHS could
+			// expose later rebindings or re-enter the new thunk.
 			newVal := env.forceExpr(s.Value)
 			env.store[s.Name] = newVal
 			return nil, nil
