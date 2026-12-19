@@ -1,0 +1,52 @@
+# YAML 1.2.2 parser demo / CLI in Les
+#
+# Usage:
+#   les examples/yaml/demo.les                  (runs built-in sample)
+#   les examples/yaml/demo.les path/to/file.yml (parses YAML file and prints JSON)
+
+import yaml
+import json
+
+sample = "%YAML 1.2
+---
+service:
+  name: les-yaml-demo
+  port: 8080
+  debug: false
+  ratio: 3.14
+  octal: 0o755
+  hex: 0xDEAD
+  empty: ~
+  tags:
+    - parser
+    - yaml-1.2.2
+  defaults: &base
+    timeout: 30
+    retries: 3
+  override: *base
+  notes: |
+    Line one
+    Line two
+  summary: >
+    Folded
+    paragraph.
+  inline: {ok: true, items: [1, 2, 3,]}
+...
+"
+
+def run() -> () | Error:
+    if Args.Len() > 0:
+        filePath = Args[0]
+        doc = yaml::ParseFile(filePath) else |err|: return err
+        out = json::Stringify(doc, 2) else |err|: return err
+        print out, "\n"
+        return ()
+    doc = yaml::Parse(sample) else |err|: return err
+    out = json::Stringify(doc, 2) else |err|: return err
+    print out, "\n"
+    ()
+
+res = run()
+if res is Error:
+    print "error: ", res.Message(), "\n"
+    exit(1)

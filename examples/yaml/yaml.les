@@ -1,0 +1,2154 @@
+# YAML 1.2.2 Core Schema parser written in Les.
+#
+# Public API:
+#   yaml::Parse(src: String)
+#   yaml::ParseAll(src: String)
+#   yaml::ParseBytes(data: Bytes)
+#   yaml::ParseAllBytes(data: Bytes)
+#   yaml::ParseFile(filePath: String)
+
+module yaml
+
+import fs
+import math
+import strings
+import unicode
+
+# ---------------------------------------------------------------------------
+# Constants
+# ---------------------------------------------------------------------------
+
+maxDepth = 64
+
+bTab = 9
+bLF = 10
+bCR = 13
+bSpace = 32
+bBang = 33
+bDQuote = 34
+bHash = 35
+bPercent = 37
+bAmp = 38
+bSQuote = 39
+bStar = 42
+bPlus = 43
+bComma = 44
+bMinus = 45
+bDot = 46
+bSlash = 47
+bZero = 48
+bOne = 49
+bNine = 57
+bColon = 58
+bLT = 60
+bGT = 62
+bQuestion = 63
+bAt = 64
+bLBracket = 91
+bBackslash = 92
+bRBracket = 93
+bBacktick = 96
+bLBrace = 123
+bPipe = 124
+bRBrace = 125
+
+tagStr = "tag:yaml.org,2002:str"
+tagNull = "tag:yaml.org,2002:null"
+tagBool = "tag:yaml.org,2002:bool"
+tagInt = "tag:yaml.org,2002:int"
+tagFloat = "tag:yaml.org,2002:float"
+tagSeq = "tag:yaml.org,2002:seq"
+tagMap = "tag:yaml.org,2002:map"
+tagNonSpecific = "!"
+
+# ---------------------------------------------------------------------------
+# Internal parser state and result records
+# ---------------------------------------------------------------------------
+
+struct state:
+    src: String
+    length: Int
+    pos: Int
+    anchors: {String: Nil | Bool | Int | Float | String | (...) | {...}}
+    tagHandles: {String: String}
+    depth: Int
+
+struct parseRes:
+    val: Nil | Bool | Int | Float | String | (...) | {...}
+    st: state
+
+struct propsRes:
+    anchor: String
+    tag: String
+    hasProps: Bool
+    st: state
+
+struct lineInfo:
+    indent: Int
+    contentPos: Int
+    hasTabIndent: Bool
+    isEmpty: Bool
+    isEOF: Bool
+    nextLinePos: Int
+
+struct strRes:
+    text: String
+    st: state
+
+struct docRes:
+    val: Nil | Bool | Int | Float | String | (...) | {...}
+    st: state
+    found: Bool
+    hadEndMarker: Bool
+
+# ---------------------------------------------------------------------------
+# Low-level cursor and error helpers
+# ---------------------------------------------------------------------------
+
+def defaultTagHandles() -> {String: String}:
+    {"!": "!", "!!": "tag:yaml.org,2002:"}
+
+def newState(src: String) -> state:
+    length = src.ByteLen()
+    start = 0
+    # Strip optional leading UTF-8 BOM (U+FEFF: EF BB BF)
+    if length >= 3 && src.ByteAt(0) == 0xEF && src.ByteAt(1) == 0xBB && src.ByteAt(2) == 0xBF:
+        start = 3
+    anchors: {String: Nil | Bool | Int | Float | String | (...) | {...}} = Dict()
+    state(
+        src: src,
+        length: length,
+        pos: start,
+        anchors: anchors,
+        tagHandles: defaultTagHandles(),
+        depth: 0
+    )
+
+def resetDocState(st: state) -> state:
+    anchors: {String: Nil | Bool | Int | Float | String | (...) | {...}} = Dict()
+    state(st, anchors: anchors, tagHandles: defaultTagHandles(), depth: 0)
+
+def makeError(src: String, pos: Int, msg: String) -> Error:
+    length = src.ByteLen()
+    limit = pos
+    if limit < 0:
+        limit = 0
+    if limit > length:
+        limit = length
+    line = 1
+    col = 1
+    i = 0
+    for i < limit:
+        b = src.ByteAt(i)
+        if b == bCR:
+            line = line + 1
+            col = 1
+            if i + 1 < limit && src.ByteAt(i + 1) == bLF:
+                i = i + 2
+            else:
+                i = i + 1
+        else:
+            if b == bLF:
+                line = line + 1
+                col = 1
+                i = i + 1
+            else:
+                # Count UTF-8 leading bytes for 1-based rune column
+                if (b & 0xC0) != 0x80:
+                    col = col + 1
+                i = i + 1
+    Error("yaml: line " + line.String() + ", col " + col.String() + ": " + msg)
+
+def peekByte(src: String, length: Int, pos: Int) -> Int:
+    if pos >= 0 && pos < length:
+        src.ByteAt(pos)
+    else:
+        -1
+
+def isBreakByte(b: Int) -> Bool:
+    b == bLF || b == bCR
+
+def isBlankByte(b: Int) -> Bool:
+    b == bSpace || b == bTab
+
+def isBlankOrBreakOrEOF(b: Int) -> Bool:
+    b == -1 || b == bSpace || b == bTab || b == bLF || b == bCR
+
+def isFlowIndicator(b: Int) -> Bool:
+    b == bComma || b == bLBracket || b == bRBracket || b == bLBrace || b == bRBrace
+
+def isAnchorChar(b: Int) -> Bool:
+    b != -1 && !isBlankOrBreakOrEOF(b) && !isFlowIndicator(b)
+
+def isTagChar(b: Int) -> Bool:
+    b != -1 && !isBlankOrBreakOrEOF(b) && !isFlowIndicator(b)
+
+def advanceBreak(src: String, length: Int, pos: Int) -> Int:
+    if pos >= length:
+        return pos
+    b = src.ByteAt(pos)
+    if b == bCR:
+        if pos + 1 < length && src.ByteAt(pos + 1) == bLF:
+            return pos + 2
+        return pos + 1
+    if b == bLF:
+        return pos + 1
+    pos
+
+def skipSpaces(src: String, length: Int, pos: Int) -> Int:
+    p = pos
+    for p < length && src.ByteAt(p) == bSpace:
+        p = p + 1
+    p
+
+def skipBlanks(src: String, length: Int, pos: Int) -> Int:
+    p = pos
+    for p < length && isBlankByte(src.ByteAt(p)):
+        p = p + 1
+    p
+
+def skipToBreak(src: String, length: Int, pos: Int) -> Int:
+    p = pos
+    for p < length && !isBreakByte(src.ByteAt(p)):
+        p = p + 1
+    p
+
+def skipLineRest(src: String, length: Int, pos: Int) -> Int:
+    p = skipBlanks(src, length, pos)
+    if p < length && src.ByteAt(p) == bHash:
+        p = skipToBreak(src, length, p)
+    p
+
+def isLineStart(src: String, pos: Int) -> Bool:
+    if pos <= 0:
+        return true
+    prev = src.ByteAt(pos - 1)
+    prev == bLF || prev == bCR
+
+def lineColumn(src: String, pos: Int) -> Int:
+    p = pos
+    for p > 0:
+        prev = src.ByteAt(p - 1)
+        if prev == bLF || prev == bCR:
+            break
+        p = p - 1
+    pos - p
+
+def isDocMarkerAt(src: String, length: Int, pos: Int, markerByte: Int) -> Bool:
+    if !isLineStart(src, pos):
+        return false
+    if pos + 3 > length:
+        return false
+    if src.ByteAt(pos) != markerByte || src.ByteAt(pos + 1) != markerByte || src.ByteAt(pos + 2) != markerByte:
+        return false
+    isBlankOrBreakOrEOF(peekByte(src, length, pos + 3))
+
+def isAnyDocMarkerAt(src: String, length: Int, pos: Int) -> Bool:
+    isDocMarkerAt(src, length, pos, bMinus) || isDocMarkerAt(src, length, pos, bDot)
+
+def inspectLine(src: String, length: Int, lineStart: Int) -> lineInfo:
+    if lineStart >= length:
+        return lineInfo(
+            indent: 0,
+            contentPos: lineStart,
+            hasTabIndent: false,
+            isEmpty: true,
+            isEOF: true,
+            nextLinePos: lineStart
+        )
+    p = skipSpaces(src, length, lineStart)
+    indent = p - lineStart
+    hasTab = false
+    if p < length && src.ByteAt(p) == bTab:
+        hasTab = true
+        p = skipBlanks(src, length, p)
+    b = peekByte(src, length, p)
+    if b == -1 || isBreakByte(b) || b == bHash:
+        eol = skipToBreak(src, length, p)
+        nextPos = advanceBreak(src, length, eol)
+        return lineInfo(
+            indent: indent,
+            contentPos: p,
+            hasTabIndent: false,
+            isEmpty: true,
+            isEOF: false,
+            nextLinePos: nextPos
+        )
+    lineInfo(
+        indent: indent,
+        contentPos: p,
+        hasTabIndent: hasTab,
+        isEmpty: false,
+        isEOF: false,
+        nextLinePos: lineStart
+    )
+
+# Advances from a line start past blank and comment-only lines, returning the
+# lineInfo of the next content line (or EOF).
+def nextContentLine(src: String, length: Int, startPos: Int) -> lineInfo:
+    p = startPos
+    for:
+        info = inspectLine(src, length, p)
+        if info.isEOF || !info.isEmpty:
+            return info
+        p = info.nextLinePos
+    inspectLine(src, length, length)
+
+# Advances from an arbitrary mid-line position to the next content line if the
+# remainder of the current line contains only blanks and an optional comment.
+def consumeLineEnd(src: String, length: Int, pos: Int) -> Int | Error:
+    p = skipBlanks(src, length, pos)
+    b = peekByte(src, length, p)
+    if b == bHash:
+        if p == pos && pos > 0 && !isBlankByte(src.ByteAt(pos - 1)) && !isBreakByte(src.ByteAt(pos - 1)):
+            return makeError(src, p, "comment '#' must be preceded by whitespace")
+        p = skipToBreak(src, length, p)
+        b = peekByte(src, length, p)
+    if b == -1:
+        return p
+    if isBreakByte(b):
+        return advanceBreak(src, length, p)
+    makeError(src, p, "unexpected trailing content on line")
+
+def enterDepth(st: state) -> state | Error:
+    if st.depth >= maxDepth:
+        return makeError(st.src, st.pos, "maximum nesting depth exceeded")
+    state(st, depth: st.depth + 1)
+
+# ---------------------------------------------------------------------------
+# YAML 1.2.2 Core Schema scalar resolution & tag coercion
+# ---------------------------------------------------------------------------
+
+def isAllDigits(s: String, start: Int, end: Int) -> Bool:
+    if start >= end:
+        return false
+    i = start
+    for i < end:
+        b = s.ByteAt(i)
+        if b < bZero || b > bNine:
+            return false
+        i = i + 1
+    true
+
+def isAllOctalDigits(s: String, start: Int, end: Int) -> Bool:
+    if start >= end:
+        return false
+    i = start
+    for i < end:
+        b = s.ByteAt(i)
+        if b < bZero || b > 55:
+            return false
+        i = i + 1
+    true
+
+def isAllHexDigits(s: String, start: Int, end: Int) -> Bool:
+    if start >= end:
+        return false
+    i = start
+    for i < end:
+        if !unicode::IsHexDigit(s.ByteAt(i)):
+            return false
+        i = i + 1
+    true
+
+def matchesCoreInt(s: String) -> Bool:
+    n = s.ByteLen()
+    if n == 0:
+        return false
+    if n >= 3 && s.ByteAt(0) == bZero && s.ByteAt(1) == 111:
+        # 0o[0-7]+
+        return isAllOctalDigits(s, 2, n)
+    if n >= 3 && s.ByteAt(0) == bZero && s.ByteAt(1) == 120:
+        # 0x[0-9a-fA-F]+
+        return isAllHexDigits(s, 2, n)
+    start = 0
+    b0 = s.ByteAt(0)
+    if b0 == bPlus || b0 == bMinus:
+        start = 1
+    isAllDigits(s, start, n)
+
+def parseCoreInt(s: String) -> Int | Error:
+    n = s.ByteLen()
+    if n >= 3 && s.ByteAt(0) == bZero && s.ByteAt(1) == 111:
+        if !isAllOctalDigits(s, 2, n):
+            return Error("invalid octal integer '" + s + "'")
+        sub = s.ByteSlice(2, n) else |err|: return err
+        return sub.ParseInt(8)
+    if n >= 3 && s.ByteAt(0) == bZero && s.ByteAt(1) == 120:
+        if !isAllHexDigits(s, 2, n):
+            return Error("invalid hexadecimal integer '" + s + "'")
+        sub = s.ByteSlice(2, n) else |err|: return err
+        return sub.ParseInt(16)
+    if !matchesCoreInt(s):
+        return Error("invalid integer '" + s + "'")
+    s.ParseInt(10)
+
+def matchesCoreFloatNumber(s: String) -> Bool:
+    # [-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)?
+    # Caller already checked integer or calls directly for !!float.
+    n = s.ByteLen()
+    if n == 0:
+        return false
+    i = 0
+    b0 = s.ByteAt(0)
+    if b0 == bPlus || b0 == bMinus:
+        i = 1
+        if i >= n:
+            return false
+    hasDot = false
+    hasExp = false
+    intDigits = 0
+    fracDigits = 0
+    for i < n && s.ByteAt(i) >= bZero && s.ByteAt(i) <= bNine:
+        intDigits = intDigits + 1
+        i = i + 1
+    if i < n && s.ByteAt(i) == bDot:
+        hasDot = true
+        i = i + 1
+        for i < n && s.ByteAt(i) >= bZero && s.ByteAt(i) <= bNine:
+            fracDigits = fracDigits + 1
+            i = i + 1
+    if intDigits == 0 && fracDigits == 0:
+        return false
+    if i < n && (s.ByteAt(i) == 101 || s.ByteAt(i) == 69):
+        hasExp = true
+        i = i + 1
+        if i < n && (s.ByteAt(i) == bPlus || s.ByteAt(i) == bMinus):
+            i = i + 1
+        expDigits = 0
+        for i < n && s.ByteAt(i) >= bZero && s.ByteAt(i) <= bNine:
+            expDigits = expDigits + 1
+            i = i + 1
+        if expDigits == 0:
+            return false
+    i == n && (hasDot || hasExp)
+
+def parseCoreFloat(s: String, allowPlainInt: Bool) -> Float | Error:
+    if s == ".inf" || s == ".Inf" || s == ".INF" || s == "+.inf" || s == "+.Inf" || s == "+.INF":
+        return math::Inf(1)
+    if s == "-.inf" || s == "-.Inf" || s == "-.INF":
+        return math::Inf(-1)
+    if s == ".nan" || s == ".NaN" || s == ".NAN":
+        return math::NaN()
+    if matchesCoreFloatNumber(s):
+        return s.ParseFloat()
+    if allowPlainInt && matchesCoreInt(s):
+        iv = parseCoreInt(s) else |err|: return err
+        return iv.Float()
+    Error("invalid float '" + s + "'")
+
+def resolvePlainCore(s: String) -> Nil | Bool | Int | Float | String:
+    if s == "" || s == "~" || s == "null" || s == "Null" || s == "NULL":
+        return nil
+    if s == "true" || s == "True" || s == "TRUE":
+        return true
+    if s == "false" || s == "False" || s == "FALSE":
+        return false
+    if matchesCoreInt(s):
+        iv = parseCoreInt(s) else |err|: return s
+        return iv
+    if s == ".inf" || s == ".Inf" || s == ".INF" || s == "+.inf" || s == "+.Inf" || s == "+.INF":
+        return math::Inf(1)
+    if s == "-.inf" || s == "-.Inf" || s == "-.INF":
+        return math::Inf(-1)
+    if s == ".nan" || s == ".NaN" || s == ".NAN":
+        return math::NaN()
+    if matchesCoreFloatNumber(s):
+        fv = s.ParseFloat() else |err|: return s
+        return fv
+    s
+
+def resolveScalarWithTag(src: String, errPos: Int, raw: String, isPlain: Bool, tag: String) -> Nil | Bool | Int | Float | String | Error:
+    if tag == "":
+        if isPlain:
+            return resolvePlainCore(raw)
+        return raw
+    if tag == tagNonSpecific || tag == tagStr:
+        return raw
+    if tag == tagNull:
+        if raw == "" || raw == "~" || raw == "null" || raw == "Null" || raw == "NULL":
+            return nil
+        return makeError(src, errPos, "cannot resolve scalar '" + raw + "' as !!null")
+    if tag == tagBool:
+        if raw == "true" || raw == "True" || raw == "TRUE":
+            return true
+        if raw == "false" || raw == "False" || raw == "FALSE":
+            return false
+        return makeError(src, errPos, "cannot resolve scalar '" + raw + "' as !!bool")
+    if tag == tagInt:
+        iv = parseCoreInt(raw) else |err|: return makeError(src, errPos, err.Message())
+        return iv
+    if tag == tagFloat:
+        fv = parseCoreFloat(raw, true) else |err|: return makeError(src, errPos, err.Message())
+        return fv
+    if tag == tagSeq || tag == tagMap:
+        return makeError(src, errPos, "collection tag '" + tag + "' cannot be applied to scalar")
+    # Unknown/custom local or global tag preserves raw scalar string
+    raw
+
+def validateCollectionTag(src: String, errPos: Int, isSeq: Bool, tag: String) -> () | Error:
+    if tag == "" || tag == tagNonSpecific:
+        return ()
+    if isSeq && tag == tagSeq:
+        return ()
+    if !isSeq && tag == tagMap:
+        return ()
+    if tag == tagStr || tag == tagNull || tag == tagBool || tag == tagInt || tag == tagFloat:
+        return makeError(src, errPos, "scalar tag '" + tag + "' cannot be applied to collection")
+    if isSeq && tag == tagMap:
+        return makeError(src, errPos, "!!map tag cannot be applied to sequence")
+    if !isSeq && tag == tagSeq:
+        return makeError(src, errPos, "!!seq tag cannot be applied to mapping")
+    ()
+
+def bindAnchor(st: state, anchor: String, val: Nil | Bool | Int | Float | String | (...) | {...}) -> state:
+    if anchor == "":
+        return st
+    state(st, anchors: st.anchors.Set(anchor, val))
+
+# ---------------------------------------------------------------------------
+# Node properties: &anchor and !tag
+# ---------------------------------------------------------------------------
+
+def parseTagToken(st: state) -> strRes | Error:
+    src = st.src
+    length = st.length
+    start = st.pos
+    if peekByte(src, length, start) != bBang:
+        return makeError(src, start, "expected '!' starting tag")
+    # Verbatim tag !<...>
+    if peekByte(src, length, start + 1) == bLT:
+        p = start + 2
+        for p < length:
+            b = src.ByteAt(p)
+            if b == bGT:
+                uri = src.ByteSlice(start + 2, p) else |err|: return makeError(src, start, err.Message())
+                if uri == "":
+                    return makeError(src, start, "empty verbatim tag '!<>'")
+                return strRes(text: uri, st: state(st, pos: p + 1))
+            if isBlankOrBreakOrEOF(b):
+                return makeError(src, start, "unterminated verbatim tag")
+            p = p + 1
+        return makeError(src, start, "unterminated verbatim tag")
+    # Shorthand or non-specific tag
+    p = start + 1
+    for p < length && isTagChar(src.ByteAt(p)):
+        p = p + 1
+    raw = src.ByteSlice(start, p) else |err|: return makeError(src, start, err.Message())
+    if raw == "!":
+        return strRes(text: tagNonSpecific, st: state(st, pos: p))
+    # Find second '!' to identify handle (e.g. "!!" or "!e!")
+    secondBang = raw.ByteIndex("!", 1)
+    if secondBang > 0:
+        handle = raw.ByteSlice(0, secondBang + 1) else |err|: return makeError(src, start, err.Message())
+        suffix = raw.ByteSlice(secondBang + 1, raw.ByteLen()) else |err|: return makeError(src, start, err.Message())
+        if suffix == "":
+            return makeError(src, start, "tag shorthand '" + raw + "' missing suffix")
+        if !st.tagHandles.Has(handle):
+            return makeError(src, start, "undefined tag handle '" + handle + "'")
+        prefixVal = st.tagHandles.Get(handle, "")
+        return strRes(text: prefixVal + suffix, st: state(st, pos: p))
+    # Primary tag handle "!"
+    suffix = raw.ByteSlice(1, raw.ByteLen()) else |err|: return makeError(src, start, err.Message())
+    prefixVal = st.tagHandles.Get("!", "!")
+    strRes(text: prefixVal + suffix, st: state(st, pos: p))
+
+def parseAnchorToken(st: state) -> strRes | Error:
+    src = st.src
+    length = st.length
+    start = st.pos
+    if peekByte(src, length, start) != bAmp:
+        return makeError(src, start, "expected '&' starting anchor")
+    p = start + 1
+    for p < length && isAnchorChar(src.ByteAt(p)):
+        p = p + 1
+    if p == start + 1:
+        return makeError(src, start, "empty anchor name")
+    name = src.ByteSlice(start + 1, p) else |err|: return makeError(src, start, err.Message())
+    strRes(text: name, st: state(st, pos: p))
+
+# Parses zero, one, or two node properties (&anchor and/or !tag) on the current
+# position (possibly separated by spaces or line breaks when allowNewline is true).
+def parseProperties(st: state, minIndent: Int, allowNewline: Bool) -> propsRes | Error:
+    cur = st
+    anchor = ""
+    tag = ""
+    hasProps = false
+    for:
+        p = skipBlanks(cur.src, cur.length, cur.pos)
+        b = peekByte(cur.src, cur.length, p)
+        if b == bAmp:
+            if anchor != "":
+                return makeError(cur.src, p, "duplicate anchor property on node")
+            ar = parseAnchorToken(state(cur, pos: p)) else |err|: return err
+            anchor = ar.text
+            cur = ar.st
+            hasProps = true
+        else:
+            if b == bBang:
+                if tag != "":
+                    return makeError(cur.src, p, "duplicate tag property on node")
+                tr = parseTagToken(state(cur, pos: p)) else |err|: return err
+                tag = tr.text
+                cur = tr.st
+                hasProps = true
+            else:
+                break
+        # Check if another property follows on same line or next indented line
+        p2 = skipBlanks(cur.src, cur.length, cur.pos)
+        b2 = peekByte(cur.src, cur.length, p2)
+        if b2 == bAmp || b2 == bBang:
+            cur = state(cur, pos: p2)
+            continue
+        if allowNewline && (b2 == bHash || isBreakByte(b2)):
+            eol = skipLineRest(cur.src, cur.length, cur.pos)
+            nextStart = advanceBreak(cur.src, cur.length, eol)
+            nextInfo = nextContentLine(cur.src, cur.length, nextStart)
+            if !nextInfo.isEOF && nextInfo.indent >= minIndent && !isAnyDocMarkerAt(cur.src, cur.length, nextInfo.contentPos):
+                nb = peekByte(cur.src, cur.length, nextInfo.contentPos)
+                if nb == bAmp || nb == bBang:
+                    if nextInfo.hasTabIndent:
+                        return makeError(cur.src, nextInfo.contentPos, "tab character not allowed in block indentation")
+                    cur = state(cur, pos: nextInfo.contentPos)
+                    continue
+        break
+    propsRes(anchor: anchor, tag: tag, hasProps: hasProps, st: cur)
+
+# ---------------------------------------------------------------------------
+# Quoted scalars: double-quoted ("...") and single-quoted ('...')
+# ---------------------------------------------------------------------------
+
+def parseHexCodePoint(src: String, length: Int, pos: Int, digits: Int) -> Int | Error:
+    if pos + digits > length:
+        return makeError(src, pos, "truncated unicode/hex escape sequence")
+    i = 0
+    for i < digits:
+        if !unicode::IsHexDigit(src.ByteAt(pos + i)):
+            return makeError(src, pos + i, "invalid hex digit in escape sequence")
+        i = i + 1
+    hexStr = src.ByteSlice(pos, pos + digits) else |err|: return makeError(src, pos, err.Message())
+    cp = hexStr.ParseInt(16) else |err|: return makeError(src, pos, err.Message())
+    cp
+
+def parseDoubleQuoted(st: state, minIndent: Int, inFlow: Bool) -> strRes | Error:
+    src = st.src
+    length = st.length
+    start = st.pos
+    if peekByte(src, length, start) != bDQuote:
+        return makeError(src, start, "expected '\"'")
+    sb = strings::Builder()
+    pendingSpaces = strings::Builder()
+    p = start + 1
+    for p < length:
+        b = src.ByteAt(p)
+        if b == bDQuote:
+            if pendingSpaces.Len() > 0:
+                ps = pendingSpaces.String() else |err|: return makeError(src, p, err.Message())
+                sb.WriteString(ps)
+            out = sb.String() else |err|: return makeError(src, p, err.Message())
+            return strRes(text: out, st: state(st, pos: p + 1))
+        if isBlankByte(b):
+            pendingSpaces.WriteByte(b) else |err|: return makeError(src, p, err.Message())
+            p = p + 1
+            continue
+        if isBreakByte(b):
+            # Unescaped line break: discard trailing unescaped spaces and fold
+            pendingSpaces.Reset()
+            breaks = 0
+            for p < length:
+                if isBreakByte(src.ByteAt(p)):
+                    p = advanceBreak(src, length, p)
+                    breaks = breaks + 1
+                    if isAnyDocMarkerAt(src, length, p):
+                        return makeError(src, p, "document marker not allowed inside double-quoted scalar")
+                    p = skipBlanks(src, length, p)
+                else:
+                    break
+            if p >= length:
+                break
+            if !inFlow && lineColumn(src, p) < minIndent:
+                return makeError(src, p, "insufficient indentation in multiline double-quoted scalar")
+            if breaks == 1:
+                sb.WriteString(" ")
+            else:
+                k = 1
+                for k < breaks:
+                    sb.WriteString("\n")
+                    k = k + 1
+            continue
+        # Flush pending unescaped spaces before any non-space content
+        if pendingSpaces.Len() > 0:
+            ps = pendingSpaces.String() else |err|: return makeError(src, p, err.Message())
+            sb.WriteString(ps)
+            pendingSpaces.Reset()
+        if b == bBackslash:
+            if p + 1 >= length:
+                return makeError(src, p, "unterminated escape in double-quoted string")
+            esc = src.ByteAt(p + 1)
+            # Escaped line break swallows the break and leading blanks on next line
+            if isBreakByte(esc):
+                p = advanceBreak(src, length, p + 1)
+                if isAnyDocMarkerAt(src, length, p):
+                    return makeError(src, p, "document marker not allowed inside double-quoted scalar")
+                p = skipBlanks(src, length, p)
+                continue
+            if esc == 48:
+                # \0
+                sb.WriteByte(0) else |err|: return makeError(src, p, err.Message())
+                p = p + 2
+                continue
+            if esc == 97:
+                # \a
+                sb.WriteByte(7) else |err|: return makeError(src, p, err.Message())
+                p = p + 2
+                continue
+            if esc == 98:
+                # \b
+                sb.WriteByte(8) else |err|: return makeError(src, p, err.Message())
+                p = p + 2
+                continue
+            if esc == 116 || esc == bTab:
+                # \t or \<TAB>
+                sb.WriteByte(9) else |err|: return makeError(src, p, err.Message())
+                p = p + 2
+                continue
+            if esc == 110:
+                # \n
+                sb.WriteByte(10) else |err|: return makeError(src, p, err.Message())
+                p = p + 2
+                continue
+            if esc == 118:
+                # \v
+                sb.WriteByte(11) else |err|: return makeError(src, p, err.Message())
+                p = p + 2
+                continue
+            if esc == 102:
+                # \f
+                sb.WriteByte(12) else |err|: return makeError(src, p, err.Message())
+                p = p + 2
+                continue
+            if esc == 114:
+                # \r
+                sb.WriteByte(13) else |err|: return makeError(src, p, err.Message())
+                p = p + 2
+                continue
+            if esc == 101:
+                # \e
+                sb.WriteByte(27) else |err|: return makeError(src, p, err.Message())
+                p = p + 2
+                continue
+            if esc == bSpace:
+                sb.WriteByte(32) else |err|: return makeError(src, p, err.Message())
+                p = p + 2
+                continue
+            if esc == bDQuote:
+                sb.WriteByte(bDQuote) else |err|: return makeError(src, p, err.Message())
+                p = p + 2
+                continue
+            if esc == bSlash:
+                sb.WriteByte(bSlash) else |err|: return makeError(src, p, err.Message())
+                p = p + 2
+                continue
+            if esc == bBackslash:
+                sb.WriteByte(bBackslash) else |err|: return makeError(src, p, err.Message())
+                p = p + 2
+                continue
+            if esc == 78:
+                # \N (U+0085 NEL)
+                sb.WriteRune(0x85) else |err|: return makeError(src, p, err.Message())
+                p = p + 2
+                continue
+            if esc == 95:
+                # \_ (U+00A0 NBSP)
+                sb.WriteRune(0xA0) else |err|: return makeError(src, p, err.Message())
+                p = p + 2
+                continue
+            if esc == 76:
+                # \L (U+2028 Line Separator)
+                sb.WriteRune(0x2028) else |err|: return makeError(src, p, err.Message())
+                p = p + 2
+                continue
+            if esc == 80:
+                # \P (U+2029 Paragraph Separator)
+                sb.WriteRune(0x2029) else |err|: return makeError(src, p, err.Message())
+                p = p + 2
+                continue
+            if esc == 120:
+                # \xXX
+                cp = parseHexCodePoint(src, length, p + 2, 2) else |err|: return err
+                sb.WriteRune(cp) else |err|: return makeError(src, p, err.Message())
+                p = p + 4
+                continue
+            if esc == 117:
+                # \uXXXX
+                cp = parseHexCodePoint(src, length, p + 2, 4) else |err|: return err
+                sb.WriteRune(cp) else |err|: return makeError(src, p, err.Message())
+                p = p + 6
+                continue
+            if esc == 85:
+                # \UXXXXXXXX
+                cp = parseHexCodePoint(src, length, p + 2, 8) else |err|: return err
+                sb.WriteRune(cp) else |err|: return makeError(src, p, err.Message())
+                p = p + 10
+                continue
+            return makeError(src, p, "invalid escape sequence in double-quoted string")
+        # Copy regular UTF-8 run in one slice
+        runStart = p
+        for p < length:
+            cb = src.ByteAt(p)
+            if cb == bDQuote || cb == bBackslash || isBlankByte(cb) || isBreakByte(cb):
+                break
+            p = p + 1
+        chunk = src.ByteSlice(runStart, p) else |err|: return makeError(src, runStart, err.Message())
+        sb.WriteString(chunk)
+    makeError(src, start, "unterminated double-quoted string")
+
+def parseSingleQuoted(st: state, minIndent: Int, inFlow: Bool) -> strRes | Error:
+    src = st.src
+    length = st.length
+    start = st.pos
+    if peekByte(src, length, start) != bSQuote:
+        return makeError(src, start, "expected \"'\"")
+    sb = strings::Builder()
+    pendingSpaces = strings::Builder()
+    p = start + 1
+    for p < length:
+        b = src.ByteAt(p)
+        if b == bSQuote:
+            if peekByte(src, length, p + 1) == bSQuote:
+                if pendingSpaces.Len() > 0:
+                    ps = pendingSpaces.String() else |err|: return makeError(src, p, err.Message())
+                    sb.WriteString(ps)
+                    pendingSpaces.Reset()
+                sb.WriteString("'")
+                p = p + 2
+                continue
+            if pendingSpaces.Len() > 0:
+                ps = pendingSpaces.String() else |err|: return makeError(src, p, err.Message())
+                sb.WriteString(ps)
+            out = sb.String() else |err|: return makeError(src, p, err.Message())
+            return strRes(text: out, st: state(st, pos: p + 1))
+        if isBlankByte(b):
+            pendingSpaces.WriteByte(b) else |err|: return makeError(src, p, err.Message())
+            p = p + 1
+            continue
+        if isBreakByte(b):
+            pendingSpaces.Reset()
+            breaks = 0
+            for p < length:
+                if isBreakByte(src.ByteAt(p)):
+                    p = advanceBreak(src, length, p)
+                    breaks = breaks + 1
+                    if isAnyDocMarkerAt(src, length, p):
+                        return makeError(src, p, "document marker not allowed inside single-quoted scalar")
+                    p = skipBlanks(src, length, p)
+                else:
+                    break
+            if p >= length:
+                break
+            if !inFlow && lineColumn(src, p) < minIndent:
+                return makeError(src, p, "insufficient indentation in multiline single-quoted scalar")
+            if breaks == 1:
+                sb.WriteString(" ")
+            else:
+                k = 1
+                for k < breaks:
+                    sb.WriteString("\n")
+                    k = k + 1
+            continue
+        if pendingSpaces.Len() > 0:
+            ps = pendingSpaces.String() else |err|: return makeError(src, p, err.Message())
+            sb.WriteString(ps)
+            pendingSpaces.Reset()
+        runStart = p
+        for p < length:
+            cb = src.ByteAt(p)
+            if cb == bSQuote || isBlankByte(cb) || isBreakByte(cb):
+                break
+            p = p + 1
+        chunk = src.ByteSlice(runStart, p) else |err|: return makeError(src, runStart, err.Message())
+        sb.WriteString(chunk)
+    makeError(src, start, "unterminated single-quoted string")
+
+# ---------------------------------------------------------------------------
+# Block scalars: literal (|) and folded (>)
+# ---------------------------------------------------------------------------
+
+def parseBlockScalar(st: state, parentIndent: Int) -> strRes | Error:
+    src = st.src
+    length = st.length
+    start = st.pos
+    style = peekByte(src, length, start)
+    if style != bPipe && style != bGT:
+        return makeError(src, start, "expected '|' or '>' for block scalar")
+    folded = style == bGT
+    # Parse header indicators: optional chomp (- / +) and explicit indent (1..9)
+    chomp = 0 # 0=clip, -1=strip, 1=keep
+    explicitIndent = 0
+    p = start + 1
+    for p < length:
+        b = src.ByteAt(p)
+        if b == bMinus:
+            if chomp != 0:
+                return makeError(src, p, "duplicate chomping indicator in block scalar header")
+            chomp = -1
+            p = p + 1
+            continue
+        if b == bPlus:
+            if chomp != 0:
+                return makeError(src, p, "duplicate chomping indicator in block scalar header")
+            chomp = 1
+            p = p + 1
+            continue
+        if b >= bOne && b <= bNine:
+            if explicitIndent != 0:
+                return makeError(src, p, "duplicate indentation indicator in block scalar header")
+            explicitIndent = b - bZero
+            p = p + 1
+            continue
+        break
+    # Remainder of header line: optional spaces + optional comment + line break/EOF
+    pAfterInd = p
+    p = skipBlanks(src, length, p)
+    hb = peekByte(src, length, p)
+    if hb == bHash:
+        if p == pAfterInd:
+            return makeError(src, p, "comment in block scalar header must be preceded by whitespace")
+        p = skipToBreak(src, length, p)
+        hb = peekByte(src, length, p)
+    if hb != -1 && !isBreakByte(hb):
+        return makeError(src, p, "invalid character in block scalar header")
+    if hb == -1:
+        return strRes(text: "", st: state(st, pos: p))
+    p = advanceBreak(src, length, p)
+
+    baseIndent = parentIndent
+    if baseIndent < 0:
+        baseIndent = 0
+
+    contentIndent = 0
+    if explicitIndent > 0:
+        contentIndent = baseIndent + explicitIndent
+    else:
+        # Auto-detect indentation from the first non-empty line
+        scan = p
+        maxBlankSpaces = 0
+        detected = -1
+        for scan < length:
+            if isAnyDocMarkerAt(src, length, scan):
+                break
+            sp = skipSpaces(src, length, scan)
+            spaces = sp - scan
+            nb = peekByte(src, length, sp)
+            if nb == -1 || isBreakByte(nb):
+                if spaces > maxBlankSpaces:
+                    maxBlankSpaces = spaces
+                if nb == -1:
+                    break
+                scan = advanceBreak(src, length, sp)
+                continue
+            # Found first non-blank line
+            if spaces > parentIndent:
+                if maxBlankSpaces > spaces:
+                    return makeError(src, scan, "leading empty line has more spaces than block scalar indentation")
+                detected = spaces
+            break
+        if detected < 0:
+            # All empty lines until dedent or EOF
+            emptyLines = 0
+            for p < length:
+                if isAnyDocMarkerAt(src, length, p):
+                    break
+                sp = skipSpaces(src, length, p)
+                nb = peekByte(src, length, sp)
+                if nb == -1 || isBreakByte(nb):
+                    emptyLines = emptyLines + 1
+                    p = advanceBreak(src, length, sp)
+                    if nb == -1:
+                        break
+                    continue
+                break
+            if chomp == 1 && emptyLines > 0:
+                return strRes(text: "\n".Repeat(emptyLines), st: state(st, pos: p))
+            return strRes(text: "", st: state(st, pos: p))
+        contentIndent = detected
+
+    # Collect raw lines and trailing empty lines
+    # Each entry in lines: (text: String, isEmpty: Bool, isMoreIndented: Bool)
+    lines: ((String, Bool, Bool), ...) = ()
+    trailingEmpty = 0
+    hasContent = false
+    for p < length:
+        if isAnyDocMarkerAt(src, length, p):
+            break
+        sp = skipSpaces(src, length, p)
+        spaces = sp - p
+        nb = peekByte(src, length, sp)
+        if nb == -1 || isBreakByte(nb):
+            # Empty/space-only line
+            if spaces > contentIndent:
+                # Space-only line indented beyond contentIndent carries trailing spaces
+                extra = src.ByteSlice(p + contentIndent, sp) else |err|: return makeError(src, p, err.Message())
+                if hasContent && trailingEmpty > 0:
+                    ti = 0
+                    for ti < trailingEmpty:
+                        lines = lines << ("", true, false)
+                        ti = ti + 1
+                    trailingEmpty = 0
+                lines = lines << (extra, false, true)
+                hasContent = true
+            else:
+                if hasContent:
+                    trailingEmpty = trailingEmpty + 1
+                else:
+                    lines = lines << ("", true, false)
+            if nb == -1:
+                p = sp
+                break
+            p = advanceBreak(src, length, sp)
+            continue
+        if spaces < contentIndent:
+            break
+        # Non-empty content line
+        if trailingEmpty > 0:
+            ti = 0
+            for ti < trailingEmpty:
+                lines = lines << ("", true, false)
+                ti = ti + 1
+            trailingEmpty = 0
+        eol = skipToBreak(src, length, sp)
+        lineStart = p + contentIndent
+        text = src.ByteSlice(lineStart, eol) else |err|: return makeError(src, lineStart, err.Message())
+        firstContentByte = peekByte(src, length, lineStart)
+        moreIndented = firstContentByte == bSpace || firstContentByte == bTab
+        lines = lines << (text, false, moreIndented)
+        hasContent = true
+        p = advanceBreak(src, length, eol)
+
+    if !hasContent:
+        if chomp == 1:
+            total = lines.Len() + trailingEmpty
+            return strRes(text: "\n".Repeat(total), st: state(st, pos: p))
+        return strRes(text: "", st: state(st, pos: p))
+
+    sb = strings::Builder()
+    count = lines.Len()
+    if !folded:
+        idx = 0
+        for idx < count:
+            (lt, _, _) = lines[idx]
+            sb.WriteString(lt)
+            if idx + 1 < count:
+                sb.WriteString("\n")
+            idx = idx + 1
+    else:
+        # Folded (>) joining rules per YAML 1.2.2 §8.1.3
+        idx = 0
+        for idx < count:
+            (lt, isEmp, isMore) = lines[idx]
+            if isEmp:
+                sb.WriteString("\n")
+                idx = idx + 1
+                continue
+            sb.WriteString(lt)
+            if idx + 1 < count:
+                (_, nextEmp, nextMore) = lines[idx + 1]
+                if isMore || nextMore:
+                    sb.WriteString("\n")
+                else:
+                    if nextEmp:
+                        # Look ahead past empty lines: if the next non-empty line is
+                        # more-indented, keep the break after this normal line;
+                        # otherwise fold it away so the empty lines emit the exact newlines.
+                        look = idx + 1
+                        nextNonEmpMore = false
+                        for look < count:
+                            (_, lEmp, lMore) = lines[look]
+                            if !lEmp:
+                                nextNonEmpMore = lMore
+                                break
+                            look = look + 1
+                        if nextNonEmpMore:
+                            sb.WriteString("\n")
+                    else:
+                        sb.WriteString(" ")
+            idx = idx + 1
+
+    # Apply chomping to trailing line breaks
+    if chomp == 0:
+        sb.WriteString("\n")
+    else:
+        if chomp == 1:
+            sb.WriteString("\n")
+            if trailingEmpty > 0:
+                sb.WriteString("\n".Repeat(trailingEmpty))
+
+    out = sb.String() else |err|: return makeError(src, start, err.Message())
+    strRes(text: out, st: state(st, pos: p))
+
+# ---------------------------------------------------------------------------
+# Plain scalars (single-line and multiline)
+# ---------------------------------------------------------------------------
+
+def isMappingColonAt(src: String, length: Int, pos: Int, inFlow: Bool) -> Bool:
+    if peekByte(src, length, pos) != bColon:
+        return false
+    nb = peekByte(src, length, pos + 1)
+    if isBlankOrBreakOrEOF(nb):
+        return true
+    inFlow && isFlowIndicator(nb)
+
+# Scans one line of a plain scalar starting at pos, returning the trimmed end
+# and the raw cursor position right after the segment (before comment/break/delim).
+struct plainSeg:
+    trimmedEnd: Int
+    nextPos: Int
+
+def scanPlainLine(src: String, length: Int, pos: Int, inFlow: Bool, stopOnColon: Bool) -> plainSeg:
+    p = pos
+    lastNonBlank = pos
+    for p < length:
+        b = src.ByteAt(p)
+        if isBreakByte(b):
+            break
+        if inFlow && isFlowIndicator(b):
+            break
+        if stopOnColon && isMappingColonAt(src, length, p, inFlow):
+            break
+        if b == bHash && p > pos && isBlankByte(src.ByteAt(p - 1)):
+            break
+        if !isBlankByte(b):
+            lastNonBlank = p + 1
+        p = p + 1
+    plainSeg(trimmedEnd: lastNonBlank, nextPos: p)
+
+def parsePlainScalar(st: state, minIndent: Int, inFlow: Bool, allowMultiline: Bool, stopOnColon: Bool) -> strRes | Error:
+    src = st.src
+    length = st.length
+    start = st.pos
+    b0 = peekByte(src, length, start)
+    if b0 == bAt || b0 == bBacktick:
+        return makeError(src, start, "reserved indicator character cannot start a plain scalar")
+    seg0 = scanPlainLine(src, length, start, inFlow, stopOnColon)
+    firstChunk = src.ByteSlice(start, seg0.trimmedEnd) else |err|: return makeError(src, start, err.Message())
+    p = seg0.nextPos
+    if !allowMultiline:
+        return strRes(text: firstChunk, st: state(st, pos: p))
+
+    # Check whether continuation lines exist
+    sb = strings::Builder()
+    sb.WriteString(firstChunk)
+    for:
+        afterRest = skipLineRest(src, length, p)
+        nb = peekByte(src, length, afterRest)
+        if !isBreakByte(nb):
+            break
+        # Look ahead across blank lines for a valid continuation line
+        scan = advanceBreak(src, length, afterRest)
+        breaks = 1
+        foundCont = false
+        contStart = scan
+        for scan < length:
+            if isAnyDocMarkerAt(src, length, scan):
+                break
+            info = inspectLine(src, length, scan)
+            if info.isEOF:
+                break
+            if info.isEmpty:
+                # A comment-only line terminates a plain scalar in YAML 1.2.2!
+                if peekByte(src, length, info.contentPos) == bHash:
+                    break
+                breaks = breaks + 1
+                scan = info.nextLinePos
+                continue
+            if !inFlow && info.indent < minIndent:
+                break
+            cb = peekByte(src, length, info.contentPos)
+            if inFlow && isFlowIndicator(cb):
+                break
+            if !inFlow && (cb == bMinus || cb == bQuestion || cb == bColon) && isBlankOrBreakOrEOF(peekByte(src, length, info.contentPos + 1)):
+                break
+            if stopOnColon && isMappingColonAt(src, length, info.contentPos, inFlow):
+                break
+            if !inFlow && info.hasTabIndent:
+                # Leading tab after minIndent spaces is allowed inside multiline plain content
+                # as long as spaces >= minIndent.
+                if info.indent < minIndent:
+                    break
+            foundCont = true
+            contStart = info.contentPos
+            break
+        if !foundCont:
+            break
+        if breaks == 1:
+            sb.WriteString(" ")
+        else:
+            k = 1
+            for k < breaks:
+                sb.WriteString("\n")
+                k = k + 1
+        seg = scanPlainLine(src, length, contStart, inFlow, stopOnColon)
+        chunk = src.ByteSlice(contStart, seg.trimmedEnd) else |err|: return makeError(src, contStart, err.Message())
+        sb.WriteString(chunk)
+        p = seg.nextPos
+    out = sb.String() else |err|: return makeError(src, start, err.Message())
+    strRes(text: out, st: state(st, pos: p))
+
+# ---------------------------------------------------------------------------
+# Lookahead helper: detect implicit block mapping start on the current line
+# ---------------------------------------------------------------------------
+
+def skipQuotedOnSingleLine(src: String, length: Int, pos: Int) -> Int:
+    quote = peekByte(src, length, pos)
+    p = pos + 1
+    if quote == bDQuote:
+        for p < length:
+            b = src.ByteAt(p)
+            if isBreakByte(b):
+                return -1
+            if b == bBackslash:
+                p = p + 2
+                continue
+            if b == bDQuote:
+                return p + 1
+            p = p + 1
+        return -1
+    if quote == bSQuote:
+        for p < length:
+            b = src.ByteAt(p)
+            if isBreakByte(b):
+                return -1
+            if b == bSQuote:
+                if peekByte(src, length, p + 1) == bSQuote:
+                    p = p + 2
+                    continue
+                return p + 1
+            p = p + 1
+        return -1
+    -1
+
+def skipFlowOnSingleLine(src: String, length: Int, pos: Int) -> Int:
+    p = pos
+    depth = 0
+    for p < length:
+        b = src.ByteAt(p)
+        if isBreakByte(b):
+            return -1
+        if b == bDQuote || b == bSQuote:
+            after = skipQuotedOnSingleLine(src, length, p)
+            if after < 0:
+                return -1
+            p = after
+            continue
+        if b == bLBracket || b == bLBrace:
+            depth = depth + 1
+            p = p + 1
+            continue
+        if b == bRBracket || b == bRBrace:
+            depth = depth - 1
+            p = p + 1
+            if depth == 0:
+                return p
+            continue
+        p = p + 1
+    -1
+
+def isBlockMappingStart(src: String, length: Int, pos: Int) -> Bool:
+    b0 = peekByte(src, length, pos)
+    if b0 == -1 || isBreakByte(b0):
+        return false
+    if b0 == bQuestion && isBlankOrBreakOrEOF(peekByte(src, length, pos + 1)):
+        return true
+    if b0 == bColon && isBlankOrBreakOrEOF(peekByte(src, length, pos + 1)):
+        return true
+    # Skip optional properties (&anchor / !tag) on the same line
+    p = pos
+    for:
+        b = peekByte(src, length, p)
+        if b == bAmp:
+            p = p + 1
+            for p < length && isAnchorChar(src.ByteAt(p)):
+                p = p + 1
+            p = skipBlanks(src, length, p)
+            continue
+        if b == bBang:
+            if peekByte(src, length, p + 1) == bLT:
+                p = p + 2
+                for p < length && src.ByteAt(p) != bGT && !isBreakByte(src.ByteAt(p)):
+                    p = p + 1
+                if peekByte(src, length, p) != bGT:
+                    return false
+                p = p + 1
+            else:
+                p = p + 1
+                for p < length && isTagChar(src.ByteAt(p)):
+                    p = p + 1
+            p = skipBlanks(src, length, p)
+            continue
+        break
+    b = peekByte(src, length, p)
+    if b == -1 || isBreakByte(b) || b == bHash:
+        return false
+    if b == bPipe || b == bGT:
+        return false
+    if b == bMinus && isBlankOrBreakOrEOF(peekByte(src, length, p + 1)):
+        return false
+    if b == bColon && isBlankOrBreakOrEOF(peekByte(src, length, p + 1)):
+        return true
+    if b == bDQuote || b == bSQuote:
+        after = skipQuotedOnSingleLine(src, length, p)
+        if after < 0:
+            return false
+        after = skipBlanks(src, length, after)
+        return peekByte(src, length, after) == bColon
+    if b == bLBracket || b == bLBrace:
+        after = skipFlowOnSingleLine(src, length, p)
+        if after < 0:
+            return false
+        after = skipBlanks(src, length, after)
+        return peekByte(src, length, after) == bColon
+    if b == bStar:
+        p = p + 1
+        for p < length && isAnchorChar(src.ByteAt(p)):
+            p = p + 1
+        p = skipBlanks(src, length, p)
+        return isMappingColonAt(src, length, p, false)
+    # Plain implicit key: scan on same line for ': ' / ':\t' / ':\n' / ':EOF'
+    q = p
+    for q < length:
+        cb = src.ByteAt(q)
+        if isBreakByte(cb):
+            return false
+        if cb == bHash && q > p && isBlankByte(src.ByteAt(q - 1)):
+            return false
+        if isMappingColonAt(src, length, q, false):
+            return true
+        q = q + 1
+    false
+
+# ---------------------------------------------------------------------------
+# Flow collections: [...] and {...}
+# ---------------------------------------------------------------------------
+
+def skipFlowWhitespace(st: state) -> state | Error:
+    src = st.src
+    length = st.length
+    p = st.pos
+    for p < length:
+        b = src.ByteAt(p)
+        if isBlankByte(b):
+            p = p + 1
+            continue
+        if b == bHash:
+            p = skipToBreak(src, length, p)
+            continue
+        if isBreakByte(b):
+            p = advanceBreak(src, length, p)
+            if isAnyDocMarkerAt(src, length, p):
+                return makeError(src, p, "document marker not allowed inside flow collection")
+            continue
+        break
+    state(st, pos: p)
+
+def parseFlowNode(st: state, allowImplicitMapKey: Bool) -> parseRes | Error:
+    cur = skipFlowWhitespace(st) else |err|: return err
+    src = cur.src
+    length = cur.length
+    p = cur.pos
+    if p >= length:
+        return makeError(src, p, "unexpected end of input in flow collection")
+    # Alias
+    if src.ByteAt(p) == bStar:
+        q = p + 1
+        for q < length && isAnchorChar(src.ByteAt(q)):
+            q = q + 1
+        if q == p + 1:
+            return makeError(src, p, "empty alias name")
+        name = src.ByteSlice(p + 1, q) else |err|: return makeError(src, p, err.Message())
+        if !cur.anchors.Has(name):
+            return makeError(src, p, "undefined alias '*" + name + "'")
+        return parseRes(val: cur.anchors.Get(name), st: state(cur, pos: q))
+
+    propsStart = p
+    pr = parseProperties(cur, 0, true) else |err|: return err
+    cur = skipFlowWhitespace(pr.st) else |err|: return err
+    anchor = pr.anchor
+    tag = pr.tag
+    p = cur.pos
+    b = peekByte(src, length, p)
+
+    # Empty node (e.g. only properties before , ] } :)
+    if b == -1 || b == bComma || b == bRBracket || b == bRBrace || isMappingColonAt(src, length, p, true):
+        val = resolveScalarWithTag(src, propsStart, "", true, tag) else |err|: return err
+        cur = bindAnchor(cur, anchor, val)
+        return parseRes(val: val, st: cur)
+
+    if b == bStar:
+        return makeError(src, p, "alias cannot have anchor or tag properties")
+
+    if b == bLBracket:
+        validateCollectionTag(src, propsStart, true, tag) else |err|: return err
+        res: parseRes = parseFlowSeq(cur) else |err|: return err
+        cur = bindAnchor(res.st, anchor, res.val)
+        return parseRes(val: res.val, st: cur)
+
+    if b == bLBrace:
+        validateCollectionTag(src, propsStart, false, tag) else |err|: return err
+        res: parseRes = parseFlowMap(cur) else |err|: return err
+        cur = bindAnchor(res.st, anchor, res.val)
+        return parseRes(val: res.val, st: cur)
+
+    if b == bDQuote:
+        sr = parseDoubleQuoted(cur, 0, true) else |err|: return err
+        val = resolveScalarWithTag(src, propsStart, sr.text, false, tag) else |err|: return err
+        cur = bindAnchor(sr.st, anchor, val)
+        return parseRes(val: val, st: cur)
+
+    if b == bSQuote:
+        sr = parseSingleQuoted(cur, 0, true) else |err|: return err
+        val = resolveScalarWithTag(src, propsStart, sr.text, false, tag) else |err|: return err
+        cur = bindAnchor(sr.st, anchor, val)
+        return parseRes(val: val, st: cur)
+
+    sr = parsePlainScalar(cur, 0, true, !allowImplicitMapKey, true) else |err|: return err
+    val = resolveScalarWithTag(src, propsStart, sr.text, true, tag) else |err|: return err
+    cur = bindAnchor(sr.st, anchor, val)
+    parseRes(val: val, st: cur)
+
+def isJsonLikeNodeStart(src: String, length: Int, pos: Int) -> Bool:
+    b = peekByte(src, length, pos)
+    b == bDQuote || b == bSQuote || b == bLBracket || b == bLBrace
+
+def parseFlowSeq(st: state) -> parseRes | Error:
+    cur = enterDepth(st) else |err|: return err
+    src = cur.src
+    length = cur.length
+    start = cur.pos
+    if peekByte(src, length, start) != bLBracket:
+        return makeError(src, start, "expected '['")
+    cur = state(cur, pos: start + 1)
+    items: (...) = ()
+    for:
+        cur = skipFlowWhitespace(cur) else |err|: return err
+        b = peekByte(src, length, cur.pos)
+        if b == -1:
+            return makeError(src, start, "unterminated flow sequence '['")
+        if b == bRBracket:
+            return parseRes(val: items, st: state(cur, pos: cur.pos + 1, depth: st.depth))
+        if b == bComma:
+            return makeError(src, cur.pos, "unexpected ',' in flow sequence")
+        # Support explicit '?' single-pair mapping inside flow sequence
+        if b == bQuestion && isBlankOrBreakOrEOF(peekByte(src, length, cur.pos + 1)):
+            cur = state(cur, pos: cur.pos + 1)
+            cur = skipFlowWhitespace(cur) else |err|: return err
+            kr = parseFlowNode(cur, false) else |err|: return err
+            cur = skipFlowWhitespace(kr.st) else |err|: return err
+            pairVal: Nil | Bool | Int | Float | String | (...) | {...} = nil
+            if isMappingColonAt(src, length, cur.pos, true):
+                cur = state(cur, pos: cur.pos + 1)
+                cur = skipFlowWhitespace(cur) else |err|: return err
+                vb = peekByte(src, length, cur.pos)
+                if vb != bComma && vb != bRBracket:
+                    vr = parseFlowNode(cur, false) else |err|: return err
+                    pairVal = vr.val
+                    cur = vr.st
+            pairMap: {...} = Dict()
+            pairMap = pairMap.Set(kr.val, pairVal)
+            items = items << pairMap
+        else:
+            itemStart = cur.pos
+            jsonLike = isJsonLikeNodeStart(src, length, itemStart)
+            er = parseFlowNode(cur, false) else |err|: return err
+            cur = skipFlowWhitespace(er.st) else |err|: return err
+            # Single-pair implicit mapping inside flow sequence: [a: 1, b: 2]
+            isPairColon = isMappingColonAt(src, length, cur.pos, true) || (jsonLike && peekByte(src, length, cur.pos) == bColon)
+            if isPairColon:
+                cur = state(cur, pos: cur.pos + 1)
+                cur = skipFlowWhitespace(cur) else |err|: return err
+                pairVal: Nil | Bool | Int | Float | String | (...) | {...} = nil
+                vb = peekByte(src, length, cur.pos)
+                if vb != bComma && vb != bRBracket:
+                    vr = parseFlowNode(cur, false) else |err|: return err
+                    pairVal = vr.val
+                    cur = vr.st
+                pairMap: {...} = Dict()
+                pairMap = pairMap.Set(er.val, pairVal)
+                items = items << pairMap
+            else:
+                items = items << er.val
+        cur = skipFlowWhitespace(cur) else |err|: return err
+        sep = peekByte(src, length, cur.pos)
+        if sep == bComma:
+            cur = state(cur, pos: cur.pos + 1)
+            continue
+        if sep == bRBracket:
+            return parseRes(val: items, st: state(cur, pos: cur.pos + 1, depth: st.depth))
+        return makeError(src, cur.pos, "expected ',' or ']' in flow sequence")
+    makeError(src, start, "unterminated flow sequence")
+
+def parseFlowMap(st: state) -> parseRes | Error:
+    cur = enterDepth(st) else |err|: return err
+    src = cur.src
+    length = cur.length
+    start = cur.pos
+    if peekByte(src, length, start) != bLBrace:
+        return makeError(src, start, "expected '{'")
+    cur = state(cur, pos: start + 1)
+    m: {...} = Dict()
+    for:
+        cur = skipFlowWhitespace(cur) else |err|: return err
+        b = peekByte(src, length, cur.pos)
+        if b == -1:
+            return makeError(src, start, "unterminated flow mapping '{'")
+        if b == bRBrace:
+            return parseRes(val: m, st: state(cur, pos: cur.pos + 1, depth: st.depth))
+        if b == bComma:
+            return makeError(src, cur.pos, "unexpected ',' in flow mapping")
+        keyPos = cur.pos
+        keyVal: Nil | Bool | Int | Float | String | (...) | {...} = nil
+        jsonLike = false
+        if b == bQuestion && isBlankOrBreakOrEOF(peekByte(src, length, cur.pos + 1)):
+            cur = state(cur, pos: cur.pos + 1)
+            cur = skipFlowWhitespace(cur) else |err|: return err
+            kb = peekByte(src, length, cur.pos)
+            if kb != bColon && kb != bComma && kb != bRBrace:
+                kr = parseFlowNode(cur, false) else |err|: return err
+                keyVal = kr.val
+                cur = kr.st
+        else:
+            if isMappingColonAt(src, length, cur.pos, true):
+                keyVal = nil
+            else:
+                jsonLike = isJsonLikeNodeStart(src, length, cur.pos)
+                kr = parseFlowNode(cur, false) else |err|: return err
+                keyVal = kr.val
+                cur = kr.st
+        cur = skipFlowWhitespace(cur) else |err|: return err
+        entryVal: Nil | Bool | Int | Float | String | (...) | {...} = nil
+        hasColon = isMappingColonAt(src, length, cur.pos, true) || (jsonLike && peekByte(src, length, cur.pos) == bColon)
+        if hasColon:
+            cur = state(cur, pos: cur.pos + 1)
+            cur = skipFlowWhitespace(cur) else |err|: return err
+            vb = peekByte(src, length, cur.pos)
+            if vb != bComma && vb != bRBrace:
+                vr = parseFlowNode(cur, false) else |err|: return err
+                entryVal = vr.val
+                cur = vr.st
+        if m.Has(keyVal):
+            return makeError(src, keyPos, "duplicate mapping key")
+        m = m.Set(keyVal, entryVal)
+        cur = skipFlowWhitespace(cur) else |err|: return err
+        sep = peekByte(src, length, cur.pos)
+        if sep == bComma:
+            cur = state(cur, pos: cur.pos + 1)
+            continue
+        if sep == bRBrace:
+            return parseRes(val: m, st: state(cur, pos: cur.pos + 1, depth: st.depth))
+        return makeError(src, cur.pos, "expected ',' or '}' in flow mapping")
+    makeError(src, start, "unterminated flow mapping")
+
+# ---------------------------------------------------------------------------
+# Block sequences and block mappings
+# ---------------------------------------------------------------------------
+
+def parseBlockSeq(st: state, seqIndent: Int) -> parseRes | Error:
+    cur = enterDepth(st) else |err|: return err
+    src = cur.src
+    length = cur.length
+    items: (...) = ()
+    firstItem = true
+    for:
+        if !firstItem:
+            info = nextContentLine(src, length, cur.pos)
+            if info.isEOF || isAnyDocMarkerAt(src, length, info.contentPos):
+                cur = state(cur, pos: info.contentPos)
+                break
+            if info.indent < seqIndent:
+                cur = state(cur, pos: info.contentPos - info.indent)
+                break
+            if info.indent > seqIndent:
+                return makeError(src, info.contentPos, "unexpected indentation in block sequence")
+            if info.hasTabIndent:
+                return makeError(src, info.contentPos, "tab character not allowed in block indentation")
+            if peekByte(src, length, info.contentPos) != bMinus || !isBlankOrBreakOrEOF(peekByte(src, length, info.contentPos + 1)):
+                cur = state(cur, pos: info.contentPos - info.indent)
+                break
+            cur = state(cur, pos: info.contentPos)
+        firstItem = false
+        dashPos = cur.pos
+        afterDash = dashPos + 1
+        p = skipBlanks(src, length, afterDash)
+        b = peekByte(src, length, p)
+        if b == -1 || isBreakByte(b) || b == bHash:
+            # Value is on subsequent indented line(s), or empty (nil)
+            eol = skipLineRest(src, length, afterDash)
+            nextStart = advanceBreak(src, length, eol)
+            nextInfo = nextContentLine(src, length, nextStart)
+            if nextInfo.isEOF || isAnyDocMarkerAt(src, length, nextInfo.contentPos) || nextInfo.indent <= seqIndent:
+                items = items << nil
+                cur = state(cur, pos: nextStart)
+                continue
+            if nextInfo.hasTabIndent:
+                return makeError(src, nextInfo.contentPos, "tab character not allowed in block indentation")
+            vr: parseRes = parseBlockNode(state(cur, pos: nextInfo.contentPos), nextInfo.indent, seqIndent) else |err|: return err
+            items = items << vr.val
+            cur = vr.st
+            continue
+        # Inline content on the same line as '-'
+        itemCol = lineColumn(src, p)
+        vr: parseRes = parseBlockNode(state(cur, pos: p), itemCol, seqIndent) else |err|: return err
+        items = items << vr.val
+        cur = vr.st
+    parseRes(val: items, st: state(cur, depth: st.depth))
+
+# Parses an implicit key (single-line) in a block mapping and returns the key
+# value plus the state positioned at the ':' separator.
+struct keyRes:
+    key: Nil | Bool | Int | Float | String | (...) | {...}
+    st: state
+    jsonLike: Bool
+
+def parseImplicitBlockKey(st: state, mapIndent: Int) -> keyRes | Error:
+    src = st.src
+    length = st.length
+    p = st.pos
+    if peekByte(src, length, p) == bColon && isBlankOrBreakOrEOF(peekByte(src, length, p + 1)):
+        return keyRes(key: nil, st: st, jsonLike: false)
+    if peekByte(src, length, p) == bStar:
+        q = p + 1
+        for q < length && isAnchorChar(src.ByteAt(q)):
+            q = q + 1
+        if q == p + 1:
+            return makeError(src, p, "empty alias name")
+        name = src.ByteSlice(p + 1, q) else |err|: return makeError(src, p, err.Message())
+        if !st.anchors.Has(name):
+            return makeError(src, p, "undefined alias '*" + name + "'")
+        return keyRes(key: st.anchors.Get(name), st: state(st, pos: q), jsonLike: false)
+
+    propsStart = p
+    pr = parseProperties(st, mapIndent, false) else |err|: return err
+    cur = state(pr.st, pos: skipBlanks(src, length, pr.st.pos))
+    anchor = pr.anchor
+    tag = pr.tag
+    p = cur.pos
+    b = peekByte(src, length, p)
+
+    if b == bColon && isBlankOrBreakOrEOF(peekByte(src, length, p + 1)):
+        val = resolveScalarWithTag(src, propsStart, "", true, tag) else |err|: return err
+        cur = bindAnchor(cur, anchor, val)
+        return keyRes(key: val, st: cur, jsonLike: false)
+    if b == bStar:
+        return makeError(src, p, "alias cannot have anchor or tag properties")
+    if b == bDQuote:
+        sr = parseDoubleQuoted(cur, mapIndent, false) else |err|: return err
+        val = resolveScalarWithTag(src, propsStart, sr.text, false, tag) else |err|: return err
+        cur = bindAnchor(sr.st, anchor, val)
+        return keyRes(key: val, st: cur, jsonLike: true)
+    if b == bSQuote:
+        sr = parseSingleQuoted(cur, mapIndent, false) else |err|: return err
+        val = resolveScalarWithTag(src, propsStart, sr.text, false, tag) else |err|: return err
+        cur = bindAnchor(sr.st, anchor, val)
+        return keyRes(key: val, st: cur, jsonLike: true)
+    if b == bLBracket:
+        validateCollectionTag(src, propsStart, true, tag) else |err|: return err
+        fr = parseFlowSeq(cur) else |err|: return err
+        cur = bindAnchor(fr.st, anchor, fr.val)
+        return keyRes(key: fr.val, st: cur, jsonLike: true)
+    if b == bLBrace:
+        validateCollectionTag(src, propsStart, false, tag) else |err|: return err
+        fr = parseFlowMap(cur) else |err|: return err
+        cur = bindAnchor(fr.st, anchor, fr.val)
+        return keyRes(key: fr.val, st: cur, jsonLike: true)
+    sr = parsePlainScalar(cur, mapIndent, false, false, true) else |err|: return err
+    val = resolveScalarWithTag(src, propsStart, sr.text, true, tag) else |err|: return err
+    cur = bindAnchor(sr.st, anchor, val)
+    keyRes(key: val, st: cur, jsonLike: false)
+
+# Parses the value following ':' in a block mapping at mapIndent.
+def parseBlockMappingValue(st: state, mapIndent: Int) -> parseRes | Error:
+    src = st.src
+    length = st.length
+    p = skipBlanks(src, length, st.pos)
+    b = peekByte(src, length, p)
+    if b == -1 || isBreakByte(b) || b == bHash:
+        eol = skipLineRest(src, length, st.pos)
+        nextStart = advanceBreak(src, length, eol)
+        nextInfo = nextContentLine(src, length, nextStart)
+        if nextInfo.isEOF || isAnyDocMarkerAt(src, length, nextInfo.contentPos) || nextInfo.indent < mapIndent:
+            return parseRes(val: nil, st: state(st, pos: nextStart))
+        if nextInfo.indent == mapIndent:
+            # Indentless block sequence as mapping value
+            if peekByte(src, length, nextInfo.contentPos) == bMinus && isBlankOrBreakOrEOF(peekByte(src, length, nextInfo.contentPos + 1)):
+                if nextInfo.hasTabIndent:
+                    return makeError(src, nextInfo.contentPos, "tab character not allowed in block indentation")
+                return parseBlockSeq(state(st, pos: nextInfo.contentPos), mapIndent)
+            return parseRes(val: nil, st: state(st, pos: nextStart))
+        if nextInfo.hasTabIndent:
+            return makeError(src, nextInfo.contentPos, "tab character not allowed in block indentation")
+        return parseBlockNode(state(st, pos: nextInfo.contentPos), nextInfo.indent, mapIndent)
+    # Inline value on same line as ':'
+    valCol = lineColumn(src, p)
+    # Compact block collection cannot appear inline immediately after ':'
+    if isBlockMappingStart(src, length, p):
+        return makeError(src, p, "nested block mapping cannot start on same line after ':'")
+    if b == bMinus && isBlankOrBreakOrEOF(peekByte(src, length, p + 1)):
+        return makeError(src, p, "nested block sequence cannot start on same line after ':'")
+    parseBlockNode(state(st, pos: p), valCol, mapIndent)
+
+def parseBlockMapping(st: state, mapIndent: Int) -> parseRes | Error:
+    cur = enterDepth(st) else |err|: return err
+    src = cur.src
+    length = cur.length
+    m: {...} = Dict()
+    firstEntry = true
+    for:
+        if !firstEntry:
+            info = nextContentLine(src, length, cur.pos)
+            if info.isEOF || isAnyDocMarkerAt(src, length, info.contentPos):
+                cur = state(cur, pos: info.contentPos)
+                break
+            if info.indent < mapIndent:
+                cur = state(cur, pos: info.contentPos - info.indent)
+                break
+            if info.indent > mapIndent:
+                return makeError(src, info.contentPos, "unexpected indentation in block mapping")
+            if info.hasTabIndent:
+                return makeError(src, info.contentPos, "tab character not allowed in block indentation")
+            if !isBlockMappingStart(src, length, info.contentPos):
+                return makeError(src, info.contentPos, "expected mapping key")
+            cur = state(cur, pos: info.contentPos)
+        firstEntry = false
+        keyPos = cur.pos
+        b = peekByte(src, length, cur.pos)
+        keyVal: Nil | Bool | Int | Float | String | (...) | {...} = nil
+        entryVal: Nil | Bool | Int | Float | String | (...) | {...} = nil
+
+        if b == bQuestion && isBlankOrBreakOrEOF(peekByte(src, length, cur.pos + 1)):
+            # Explicit complex key '?'
+            afterQ = cur.pos + 1
+            pq = skipBlanks(src, length, afterQ)
+            qb = peekByte(src, length, pq)
+            if qb == -1 || isBreakByte(qb) || qb == bHash:
+                eol = skipLineRest(src, length, afterQ)
+                nextStart = advanceBreak(src, length, eol)
+                nextInfo = nextContentLine(src, length, nextStart)
+                if !nextInfo.isEOF && !isAnyDocMarkerAt(src, length, nextInfo.contentPos) && nextInfo.indent > mapIndent:
+                    if nextInfo.hasTabIndent:
+                        return makeError(src, nextInfo.contentPos, "tab character not allowed in block indentation")
+                    kr: parseRes = parseBlockNode(state(cur, pos: nextInfo.contentPos), nextInfo.indent, mapIndent) else |err|: return err
+                    keyVal = kr.val
+                    cur = kr.st
+                else:
+                    if !nextInfo.isEOF && nextInfo.indent == mapIndent && peekByte(src, length, nextInfo.contentPos) == bMinus && isBlankOrBreakOrEOF(peekByte(src, length, nextInfo.contentPos + 1)):
+                        kr = parseBlockSeq(state(cur, pos: nextInfo.contentPos), mapIndent) else |err|: return err
+                        keyVal = kr.val
+                        cur = kr.st
+                    else:
+                        keyVal = nil
+                        cur = state(cur, pos: nextStart)
+            else:
+                qCol = lineColumn(src, pq)
+                kr: parseRes = parseBlockNode(state(cur, pos: pq), qCol, mapIndent) else |err|: return err
+                keyVal = kr.val
+                cur = kr.st
+
+            # Optional matching ':' value at mapIndent
+            valLine = nextContentLine(src, length, cur.pos)
+            if !valLine.isEOF && !isAnyDocMarkerAt(src, length, valLine.contentPos) && valLine.indent == mapIndent && peekByte(src, length, valLine.contentPos) == bColon && isBlankOrBreakOrEOF(peekByte(src, length, valLine.contentPos + 1)):
+                if valLine.hasTabIndent:
+                    return makeError(src, valLine.contentPos, "tab character not allowed in block indentation")
+                vr = parseBlockMappingValue(state(cur, pos: valLine.contentPos + 1), mapIndent) else |err|: return err
+                entryVal = vr.val
+                cur = vr.st
+            else:
+                entryVal = nil
+        else:
+            # Implicit key
+            kr = parseImplicitBlockKey(cur, mapIndent) else |err|: return err
+            keyVal = kr.key
+            cur = state(kr.st, pos: skipBlanks(src, length, kr.st.pos))
+            colonOk = isMappingColonAt(src, length, cur.pos, false) || (kr.jsonLike && peekByte(src, length, cur.pos) == bColon)
+            if !colonOk:
+                return makeError(src, cur.pos, "expected ':' after mapping key")
+            vr = parseBlockMappingValue(state(cur, pos: cur.pos + 1), mapIndent) else |err|: return err
+            entryVal = vr.val
+            cur = vr.st
+
+        if m.Has(keyVal):
+            return makeError(src, keyPos, "duplicate mapping key")
+        m = m.Set(keyVal, entryVal)
+    parseRes(val: m, st: state(cur, depth: st.depth))
+
+# ---------------------------------------------------------------------------
+# Block node dispatcher
+# ---------------------------------------------------------------------------
+
+def parseBlockNode(st: state, nodeIndent: Int, parentIndent: Int) -> parseRes | Error:
+    src = st.src
+    length = st.length
+    p = st.pos
+    if p >= length:
+        return parseRes(val: nil, st: st)
+
+    b0 = src.ByteAt(p)
+    # Block sequence (before parsing properties, since '- &a foo' attaches &a to element)
+    if b0 == bMinus && isBlankOrBreakOrEOF(peekByte(src, length, p + 1)) && !isDocMarkerAt(src, length, p, bMinus):
+        return parseBlockSeq(st, nodeIndent)
+    # Block mapping (properties before an implicit key belong to the key, not the mapping)
+    if isBlockMappingStart(src, length, p):
+        return parseBlockMapping(st, nodeIndent)
+
+    # Alias
+    if b0 == bStar:
+        q = p + 1
+        for q < length && isAnchorChar(src.ByteAt(q)):
+            q = q + 1
+        if q == p + 1:
+            return makeError(src, p, "empty alias name")
+        name = src.ByteSlice(p + 1, q) else |err|: return makeError(src, p, err.Message())
+        if !st.anchors.Has(name):
+            return makeError(src, p, "undefined alias '*" + name + "'")
+        nextPos = consumeLineEnd(src, length, q) else |err|: return err
+        return parseRes(val: st.anchors.Get(name), st: state(st, pos: nextPos))
+
+    # Parse optional node properties (&anchor / !tag)
+    propsStart = p
+    pr = parseProperties(st, parentIndent + 1, true) else |err|: return err
+    cur = pr.st
+    anchor = pr.anchor
+    tag = pr.tag
+
+    if pr.hasProps:
+        p2 = skipBlanks(src, length, cur.pos)
+        b2 = peekByte(src, length, p2)
+        if b2 == -1 || isBreakByte(b2) || b2 == bHash:
+            # Properties alone on this line: content may follow on next indented line,
+            # or node is empty (nil).
+            eol = skipLineRest(src, length, cur.pos)
+            nextStart = advanceBreak(src, length, eol)
+            nextInfo = nextContentLine(src, length, nextStart)
+            if nextInfo.isEOF || isAnyDocMarkerAt(src, length, nextInfo.contentPos):
+                val = resolveScalarWithTag(src, propsStart, "", true, tag) else |err|: return err
+                cur = bindAnchor(state(cur, pos: nextStart), anchor, val)
+                return parseRes(val: val, st: cur)
+            # Indentless block sequence after properties on mapping value line
+            if nextInfo.indent == parentIndent && parentIndent >= 0 && peekByte(src, length, nextInfo.contentPos) == bMinus && isBlankOrBreakOrEOF(peekByte(src, length, nextInfo.contentPos + 1)):
+                validateCollectionTag(src, propsStart, true, tag) else |err|: return err
+                sr = parseBlockSeq(state(cur, pos: nextInfo.contentPos), parentIndent) else |err|: return err
+                cur = bindAnchor(sr.st, anchor, sr.val)
+                return parseRes(val: sr.val, st: cur)
+            if nextInfo.indent <= parentIndent:
+                val = resolveScalarWithTag(src, propsStart, "", true, tag) else |err|: return err
+                cur = bindAnchor(state(cur, pos: nextStart), anchor, val)
+                return parseRes(val: val, st: cur)
+            if nextInfo.hasTabIndent:
+                return makeError(src, nextInfo.contentPos, "tab character not allowed in block indentation")
+            cur = state(cur, pos: nextInfo.contentPos)
+            nodeIndent = nextInfo.indent
+            p = cur.pos
+        else:
+            cur = state(cur, pos: p2)
+            p = p2
+            # After properties on next line or same line, check block collections
+            if peekByte(src, length, p) == bStar:
+                return makeError(src, p, "alias cannot have anchor or tag properties")
+    else:
+        p = cur.pos
+
+    b = peekByte(src, length, p)
+    if b == -1:
+        val = resolveScalarWithTag(src, propsStart, "", true, tag) else |err|: return err
+        cur = bindAnchor(cur, anchor, val)
+        return parseRes(val: val, st: cur)
+
+    # Block collections preceded by properties on a prior line
+    if b == bMinus && isBlankOrBreakOrEOF(peekByte(src, length, p + 1)) && !isDocMarkerAt(src, length, p, bMinus):
+        validateCollectionTag(src, propsStart, true, tag) else |err|: return err
+        sr = parseBlockSeq(cur, nodeIndent) else |err|: return err
+        cur = bindAnchor(sr.st, anchor, sr.val)
+        return parseRes(val: sr.val, st: cur)
+    if isBlockMappingStart(src, length, p):
+        validateCollectionTag(src, propsStart, false, tag) else |err|: return err
+        mr = parseBlockMapping(cur, nodeIndent) else |err|: return err
+        cur = bindAnchor(mr.st, anchor, mr.val)
+        return parseRes(val: mr.val, st: cur)
+
+    # Flow collections
+    if b == bLBracket:
+        validateCollectionTag(src, propsStart, true, tag) else |err|: return err
+        fr = parseFlowSeq(cur) else |err|: return err
+        nextPos = consumeLineEnd(src, length, fr.st.pos) else |err|: return err
+        cur = bindAnchor(state(fr.st, pos: nextPos), anchor, fr.val)
+        return parseRes(val: fr.val, st: cur)
+    if b == bLBrace:
+        validateCollectionTag(src, propsStart, false, tag) else |err|: return err
+        fr = parseFlowMap(cur) else |err|: return err
+        nextPos = consumeLineEnd(src, length, fr.st.pos) else |err|: return err
+        cur = bindAnchor(state(fr.st, pos: nextPos), anchor, fr.val)
+        return parseRes(val: fr.val, st: cur)
+
+    # Block scalars (| and >)
+    if b == bPipe || b == bGT:
+        sr = parseBlockScalar(cur, parentIndent) else |err|: return err
+        val = resolveScalarWithTag(src, propsStart, sr.text, false, tag) else |err|: return err
+        cur = bindAnchor(sr.st, anchor, val)
+        return parseRes(val: val, st: cur)
+
+    # Quoted scalars
+    if b == bDQuote:
+        sr = parseDoubleQuoted(cur, parentIndent + 1, false) else |err|: return err
+        nextPos = consumeLineEnd(src, length, sr.st.pos) else |err|: return err
+        val = resolveScalarWithTag(src, propsStart, sr.text, false, tag) else |err|: return err
+        cur = bindAnchor(state(sr.st, pos: nextPos), anchor, val)
+        return parseRes(val: val, st: cur)
+    if b == bSQuote:
+        sr = parseSingleQuoted(cur, parentIndent + 1, false) else |err|: return err
+        nextPos = consumeLineEnd(src, length, sr.st.pos) else |err|: return err
+        val = resolveScalarWithTag(src, propsStart, sr.text, false, tag) else |err|: return err
+        cur = bindAnchor(state(sr.st, pos: nextPos), anchor, val)
+        return parseRes(val: val, st: cur)
+
+    # Plain scalar
+    sr = parsePlainScalar(cur, parentIndent + 1, false, true, true) else |err|: return err
+    nextPos = consumeLineEnd(src, length, sr.st.pos) else |err|: return err
+    val = resolveScalarWithTag(src, propsStart, sr.text, true, tag) else |err|: return err
+    cur = bindAnchor(state(sr.st, pos: nextPos), anchor, val)
+    parseRes(val: val, st: cur)
+
+# ---------------------------------------------------------------------------
+# Directives and document stream parsing
+# ---------------------------------------------------------------------------
+
+def parseDirectiveLine(st: state, hasYamlDir: Bool) -> (state, Bool) | Error:
+    src = st.src
+    length = st.length
+    start = st.pos
+    eol = skipToBreak(src, length, start)
+    # Strip trailing comment if preceded by blank
+    end = eol
+    q = start + 1
+    for q < eol:
+        if src.ByteAt(q) == bHash && isBlankByte(src.ByteAt(q - 1)):
+            end = q
+            break
+        q = q + 1
+    rawLine = src.ByteSlice(start + 1, end) else |err|: return makeError(src, start, err.Message())
+    trimmed = rawLine.TrimSpace()
+    if trimmed == "":
+        return makeError(src, start, "empty directive")
+    nextPos = advanceBreak(src, length, eol)
+    # Split directive name and arguments
+    spIdx = trimmed.ByteIndex(" ")
+    tabIdx = trimmed.ByteIndex("\t")
+    sepIdx = spIdx
+    if tabIdx >= 0 && (sepIdx < 0 || tabIdx < sepIdx):
+        sepIdx = tabIdx
+    name = trimmed
+    rest = ""
+    if sepIdx >= 0:
+        name = trimmed.ByteSlice(0, sepIdx) else |err|: return makeError(src, start, err.Message())
+        restPart = trimmed.ByteSlice(sepIdx + 1, trimmed.ByteLen()) else |err|: return makeError(src, start, err.Message())
+        rest = restPart.TrimSpace()
+    if name == "YAML":
+        if hasYamlDir:
+            return makeError(src, start, "duplicate %YAML directive in document")
+        if rest == "":
+            return makeError(src, start, "%YAML directive missing version number")
+        parts = rest.Split(".")
+        if parts.Len() != 2:
+            return makeError(src, start, "invalid %YAML version '" + rest + "'")
+        major = parts[0].ParseInt(10) else |err|: return makeError(src, start, "invalid %YAML major version")
+        minor = parts[1].ParseInt(10) else |err|: return makeError(src, start, "invalid %YAML minor version")
+        if major != 1 || minor < 0:
+            return makeError(src, start, "unsupported %YAML version " + rest)
+        return (state(st, pos: nextPos), true)
+    if name == "TAG":
+        if rest == "":
+            return makeError(src, start, "%TAG directive missing handle and prefix")
+        hEnd = rest.ByteIndex(" ")
+        tEnd = rest.ByteIndex("\t")
+        if tEnd >= 0 && (hEnd < 0 || tEnd < hEnd):
+            hEnd = tEnd
+        if hEnd < 0:
+            return makeError(src, start, "%TAG directive missing URI prefix")
+        handle = rest.ByteSlice(0, hEnd) else |err|: return makeError(src, start, err.Message())
+        prefixPart = rest.ByteSlice(hEnd + 1, rest.ByteLen()) else |err|: return makeError(src, start, err.Message())
+        prefix = prefixPart.TrimSpace()
+        if prefix == "" || !handle.HasPrefix("!") || !handle.HasSuffix("!"):
+            return makeError(src, start, "invalid %TAG directive '" + rest + "'")
+        newHandles = st.tagHandles.Set(handle, prefix)
+        return (state(st, pos: nextPos, tagHandles: newHandles), hasYamlDir)
+    # Unknown reserved directives are ignored per YAML 1.2.2 §6.8
+    (state(st, pos: nextPos), hasYamlDir)
+
+def parseDocument(st: state, requireStartMarker: Bool) -> docRes | Error:
+    cur = resetDocState(st)
+    src = cur.src
+    length = cur.length
+
+    # Skip leading empty/comment lines and stray '...' document-end markers
+    for:
+        info = nextContentLine(src, length, cur.pos)
+        if info.isEOF:
+            return docRes(val: nil, st: state(cur, pos: length), found: false, hadEndMarker: false)
+        if isDocMarkerAt(src, length, info.contentPos, bDot):
+            afterDots = consumeLineEnd(src, length, info.contentPos + 3) else |err|: return err
+            cur = state(cur, pos: afterDots)
+            requireStartMarker = false
+            continue
+        cur = state(cur, pos: info.contentPos - info.indent)
+        break
+
+    # Parse any directives at column 0
+    hasDirectives = false
+    hasYamlDir = false
+    for:
+        info = nextContentLine(src, length, cur.pos)
+        if info.isEOF:
+            if hasDirectives:
+                return makeError(src, info.contentPos, "directives must be followed by '---'")
+            return docRes(val: nil, st: state(cur, pos: length), found: false, hadEndMarker: false)
+        if info.indent == 0 && peekByte(src, length, info.contentPos) == bPercent:
+            (nextSt, nextYamlDir) = parseDirectiveLine(state(cur, pos: info.contentPos), hasYamlDir) else |err|: return err
+            cur = nextSt
+            hasYamlDir = nextYamlDir
+            hasDirectives = true
+            continue
+        cur = state(cur, pos: info.contentPos - info.indent)
+        break
+
+    info = nextContentLine(src, length, cur.pos)
+    if info.isEOF:
+        if hasDirectives:
+            return makeError(src, info.contentPos, "directives must be followed by '---'")
+        return docRes(val: nil, st: state(cur, pos: length), found: false, hadEndMarker: false)
+
+    explicitStart = false
+    if isDocMarkerAt(src, length, info.contentPos, bMinus):
+        explicitStart = true
+        afterMarker = skipBlanks(src, length, info.contentPos + 3)
+        mb = peekByte(src, length, afterMarker)
+        if mb != -1 && !isBreakByte(mb) && mb != bHash:
+            # Inline document root on the '---' line (e.g. "--- hello" or "--- [1, 2]")
+            vr = parseBlockNode(state(cur, pos: afterMarker), lineColumn(src, afterMarker), -1) else |err|: return err
+            cur = vr.st
+            # Optional trailing '...'
+            hadEnd = false
+            tailInfo = nextContentLine(src, length, cur.pos)
+            if !tailInfo.isEOF && isDocMarkerAt(src, length, tailInfo.contentPos, bDot):
+                afterDots = consumeLineEnd(src, length, tailInfo.contentPos + 3) else |err|: return err
+                cur = state(cur, pos: afterDots)
+                hadEnd = true
+            return docRes(val: vr.val, st: cur, found: true, hadEndMarker: hadEnd)
+        eol = skipLineRest(src, length, info.contentPos + 3)
+        cur = state(cur, pos: advanceBreak(src, length, eol))
+    else:
+        if hasDirectives:
+            return makeError(src, info.contentPos, "directives must be followed by '---'")
+        if requireStartMarker:
+            return makeError(src, info.contentPos, "expected '---' before next document")
+
+    # Parse document body
+    bodyInfo = nextContentLine(src, length, cur.pos)
+    if bodyInfo.isEOF || isAnyDocMarkerAt(src, length, bodyInfo.contentPos):
+        # Empty document after '---'
+        hadEnd = false
+        if !bodyInfo.isEOF && isDocMarkerAt(src, length, bodyInfo.contentPos, bDot):
+            afterDots = consumeLineEnd(src, length, bodyInfo.contentPos + 3) else |err|: return err
+            cur = state(cur, pos: afterDots)
+            hadEnd = true
+        else:
+            cur = state(cur, pos: bodyInfo.contentPos)
+        return docRes(val: nil, st: cur, found: explicitStart, hadEndMarker: hadEnd)
+
+    if bodyInfo.hasTabIndent:
+        return makeError(src, bodyInfo.contentPos, "tab character not allowed in block indentation")
+    vr = parseBlockNode(state(cur, pos: bodyInfo.contentPos), bodyInfo.indent, -1) else |err|: return err
+    cur = vr.st
+    # Consume optional '...' document end marker
+    hadEnd = false
+    endInfo = nextContentLine(src, length, cur.pos)
+    if !endInfo.isEOF && isDocMarkerAt(src, length, endInfo.contentPos, bDot):
+        afterDots = consumeLineEnd(src, length, endInfo.contentPos + 3) else |err|: return err
+        cur = state(cur, pos: afterDots)
+        hadEnd = true
+    docRes(val: vr.val, st: cur, found: true, hadEndMarker: hadEnd)
+
+# ---------------------------------------------------------------------------
+# Encoding detection (YAML 1.2.2 §5.2)
+# ---------------------------------------------------------------------------
+
+def decodeYamlBytes(data: Bytes) -> String | Error:
+    n = data.Len()
+    if n >= 4 && data[0] == 0x00 && data[1] == 0x00 && data[2] == 0xFE && data[3] == 0xFF:
+        return data.Slice(4).DecodeUTF32(true)
+    if n >= 4 && data[0] == 0xFF && data[1] == 0xFE && data[2] == 0x00 && data[3] == 0x00:
+        return data.Slice(4).DecodeUTF32(false)
+    if n >= 2 && data[0] == 0xFE && data[1] == 0xFF:
+        return data.Slice(2).DecodeUTF16(true)
+    if n >= 2 && data[0] == 0xFF && data[1] == 0xFE:
+        return data.Slice(2).DecodeUTF16(false)
+    if n >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF:
+        return data.Slice(3).DecodeUTF8()
+    # BOM-less UTF-32 / UTF-16 ASCII leading character patterns per YAML 1.2.2 §5.2
+    if n >= 4 && data[0] == 0x00 && data[1] == 0x00 && data[2] == 0x00 && data[3] != 0x00:
+        return data.DecodeUTF32(true)
+    if n >= 4 && data[0] != 0x00 && data[1] == 0x00 && data[2] == 0x00 && data[3] == 0x00:
+        return data.DecodeUTF32(false)
+    if n >= 2 && data[0] == 0x00 && data[1] != 0x00:
+        return data.DecodeUTF16(true)
+    if n >= 2 && data[0] != 0x00 && data[1] == 0x00:
+        return data.DecodeUTF16(false)
+    data.DecodeUTF8()
+
+# ---------------------------------------------------------------------------
+# Public API
+# ---------------------------------------------------------------------------
+
+def Parse(src: String) -> Nil | Bool | Int | Float | String | (...) | {...} | Error:
+    st = newState(src)
+    dr = parseDocument(st, false) else |err|: return err
+    if !dr.found:
+        return nil
+    # Ensure no trailing non-comment content remains after the single document
+    tailInfo = nextContentLine(dr.st.src, dr.st.length, dr.st.pos)
+    if !tailInfo.isEOF:
+        if isDocMarkerAt(dr.st.src, dr.st.length, tailInfo.contentPos, bMinus):
+            return makeError(dr.st.src, tailInfo.contentPos, "multiple documents found; use ParseAll")
+        return makeError(dr.st.src, tailInfo.contentPos, "unexpected trailing content after document")
+    dr.val
+
+def ParseAll(src: String) -> (...) | Error:
+    st = newState(src)
+    docs: (...) = ()
+    needMarker = false
+    for:
+        info = nextContentLine(st.src, st.length, st.pos)
+        if info.isEOF:
+            break
+        if isDocMarkerAt(st.src, st.length, info.contentPos, bDot):
+            afterDots = consumeLineEnd(st.src, st.length, info.contentPos + 3) else |err|: return err
+            st = state(st, pos: afterDots)
+            needMarker = false
+            continue
+        dr = parseDocument(st, needMarker) else |err|: return err
+        if !dr.found:
+            break
+        docs = docs << dr.val
+        st = dr.st
+        # If the previous document was not explicitly ended with '...',
+        # the next document in the stream must begin with '---' (or directives + '---').
+        needMarker = !dr.hadEndMarker
+    docs
+
+def ParseBytes(data: Bytes) -> Nil | Bool | Int | Float | String | (...) | {...} | Error:
+    text = decodeYamlBytes(data) else |err|: return err
+    Parse(text)
+
+def ParseAllBytes(data: Bytes) -> (...) | Error:
+    text = decodeYamlBytes(data) else |err|: return err
+    ParseAll(text)
+
+def ParseFile(filePath: String) -> Nil | Bool | Int | Float | String | (...) | {...} | Error:
+    data = fs::ReadFile(filePath) else |err|: return err
+    ParseBytes(data)
