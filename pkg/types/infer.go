@@ -806,61 +806,12 @@ func NewInferencer() *Inferencer {
 		IsVariadic: true,
 	})
 
-	// Global standard streams: Stdin (bufio.Reader), Stdout (bufio.Writer), Stderr (bufio.Writer)
-	bufioReaderGlobal := &StructType{
-		Name: "bufio.Reader",
-		Methods: map[string]*FuncType{
-			"Read": {
-				Arg: &TupleType{Elems: []Type{TypeInt}},
-				Ret: NewUnionType(TypeBytes, TypeNil),
-			},
-			"ReadLine": {
-				Arg: &TupleType{Elems: []Type{}},
-				Ret: NewUnionType(TypeString, TypeNil),
-			},
-			"ReadString": {
-				Arg: &TupleType{Elems: []Type{TypeString}},
-				Ret: NewUnionType(TypeString, TypeNil),
-			},
-			"Peek": {
-				Arg: &TupleType{Elems: []Type{TypeInt}},
-				Ret: NewUnionType(TypeBytes, TypeNil),
-			},
-		},
-	}
-	bufioWriterGlobal := &StructType{
-		Name: "bufio.Writer",
-		Methods: map[string]*FuncType{
-			"Write": {
-				Arg: &TupleType{Elems: []Type{TypeBytes}},
-				Ret: TypeInt,
-			},
-			"Flush": {
-				Arg: &TupleType{Elems: []Type{}},
-				Ret: &TupleType{Elems: []Type{}},
-			},
-		},
-	}
-	stderrGlobal := &StructType{
-		Name: "io.Stderr",
-		Methods: map[string]*FuncType{
-			"Write": {
-				Arg: &TupleType{Elems: []Type{TypeBytes}},
-				Ret: TypeInt,
-			},
-			"Close": {
-				Arg: &TupleType{Elems: []Type{}},
-				Ret: &TupleType{Elems: []Type{}},
-			},
-			"Flush": {
-				Arg: &TupleType{Elems: []Type{}},
-				Ret: &TupleType{Elems: []Type{}},
-			},
-		},
-	}
-	_ = rootScope.Declare("Stdin", bufioReaderGlobal)
-	_ = rootScope.Declare("Stdout", bufioWriterGlobal)
-	_ = rootScope.Declare("Stderr", stderrGlobal)
+	// Global standard streams: Stdin (bufio.Reader), Stdout (bufio.Writer), Stderr (io.Stderr)
+	bufioModGlobal := makeBufioModuleType("bufio")
+	ioModGlobal := makeIOModuleType("io")
+	_ = rootScope.Declare("Stdin", bufioModGlobal.Types["Reader"])
+	_ = rootScope.Declare("Stdout", bufioModGlobal.Types["Writer"])
+	_ = rootScope.Declare("Stderr", ioModGlobal.Exports["Stderr"])
 
 	// User code and module bodies evaluate in a child scope so that predeclared globals
 	// are not included in local module exports.
@@ -887,12 +838,13 @@ func NewInferencer() *Inferencer {
 }
 
 func makeIOModuleType(alias string) *ModuleType {
+	errUnit := NewUnionType(&TupleType{Elems: []Type{}}, BuiltinErrorIface)
 	readerIface := &InterfaceType{
 		Name: "io.Reader",
 		Methods: map[string]*FuncType{
 			"Read": {
 				Arg: &TupleType{Elems: []Type{TypeInt}},
-				Ret: NewUnionType(TypeBytes, TypeNil),
+				Ret: NewUnionType(TypeBytes, TypeNil, BuiltinErrorIface),
 			},
 		},
 		Embedded: []*InterfaceType{},
@@ -902,11 +854,11 @@ func makeIOModuleType(alias string) *ModuleType {
 		Methods: map[string]*FuncType{
 			"Write": {
 				Arg: &TupleType{Elems: []Type{TypeBytes}},
-				Ret: TypeInt,
+				Ret: NewUnionType(TypeInt, BuiltinErrorIface),
 			},
 			"Flush": {
 				Arg: &TupleType{Elems: []Type{}},
-				Ret: &TupleType{Elems: []Type{}},
+				Ret: errUnit,
 			},
 		},
 		Embedded: []*InterfaceType{},
@@ -916,7 +868,7 @@ func makeIOModuleType(alias string) *ModuleType {
 		Methods: map[string]*FuncType{
 			"Close": {
 				Arg: &TupleType{Elems: []Type{}},
-				Ret: &TupleType{Elems: []Type{}},
+				Ret: errUnit,
 			},
 		},
 		Embedded: []*InterfaceType{},
@@ -934,6 +886,7 @@ func makeIOModuleType(alias string) *ModuleType {
 		Embedded: []*InterfaceType{writerIface, closerIface},
 		Methods: map[string]*FuncType{
 			"Write": writerIface.Methods["Write"],
+			"Flush": writerIface.Methods["Flush"],
 			"Close": closerIface.Methods["Close"],
 		},
 	}
@@ -942,10 +895,7 @@ func makeIOModuleType(alias string) *ModuleType {
 		Methods: map[string]*FuncType{
 			"Write": writerIface.Methods["Write"],
 			"Close": closerIface.Methods["Close"],
-			"Flush": {
-				Arg: &TupleType{Elems: []Type{}},
-				Ret: &TupleType{Elems: []Type{}},
-			},
+			"Flush": writerIface.Methods["Flush"],
 		},
 	}
 	stdoutStruct := &StructType{
@@ -953,10 +903,7 @@ func makeIOModuleType(alias string) *ModuleType {
 		Methods: map[string]*FuncType{
 			"Write": writerIface.Methods["Write"],
 			"Close": closerIface.Methods["Close"],
-			"Flush": {
-				Arg: &TupleType{Elems: []Type{}},
-				Ret: &TupleType{Elems: []Type{}},
-			},
+			"Flush": writerIface.Methods["Flush"],
 		},
 	}
 
@@ -974,6 +921,22 @@ func makeIOModuleType(alias string) *ModuleType {
 			"Stdin":       readCloserIface,
 			"Stdout":      stdoutStruct,
 			"Stderr":      stderrStruct,
+			"ReadAll": &FuncType{
+				Arg: &TupleType{Elems: []Type{readerIface}},
+				Ret: NewUnionType(TypeBytes, BuiltinErrorIface),
+			},
+			"Copy": &FuncType{
+				Arg: &TupleType{Elems: []Type{writerIface, readerIface}},
+				Ret: NewUnionType(TypeInt, BuiltinErrorIface),
+			},
+			"NewStringReader": &FuncType{
+				Arg: &TupleType{Elems: []Type{TypeString}},
+				Ret: readerIface,
+			},
+			"NewBytesReader": &FuncType{
+				Arg: &TupleType{Elems: []Type{TypeBytes}},
+				Ret: readerIface,
+			},
 		},
 		Types: map[string]Type{
 			"Reader":      readerIface,
@@ -986,12 +949,13 @@ func makeIOModuleType(alias string) *ModuleType {
 }
 
 func makeBufioModuleType(alias string) *ModuleType {
+	errUnit := NewUnionType(&TupleType{Elems: []Type{}}, BuiltinErrorIface)
 	readerIface := &InterfaceType{
 		Name: "io.Reader",
 		Methods: map[string]*FuncType{
 			"Read": {
 				Arg: &TupleType{Elems: []Type{TypeInt}},
-				Ret: NewUnionType(TypeBytes, TypeNil),
+				Ret: NewUnionType(TypeBytes, TypeNil, BuiltinErrorIface),
 			},
 		},
 	}
@@ -1000,11 +964,11 @@ func makeBufioModuleType(alias string) *ModuleType {
 		Methods: map[string]*FuncType{
 			"Write": {
 				Arg: &TupleType{Elems: []Type{TypeBytes}},
-				Ret: TypeInt,
+				Ret: NewUnionType(TypeInt, BuiltinErrorIface),
 			},
 			"Flush": {
 				Arg: &TupleType{Elems: []Type{}},
-				Ret: &TupleType{Elems: []Type{}},
+				Ret: errUnit,
 			},
 		},
 	}
@@ -1013,19 +977,27 @@ func makeBufioModuleType(alias string) *ModuleType {
 		Methods: map[string]*FuncType{
 			"Read": {
 				Arg: &TupleType{Elems: []Type{TypeInt}},
-				Ret: NewUnionType(TypeBytes, TypeNil),
+				Ret: NewUnionType(TypeBytes, TypeNil, BuiltinErrorIface),
 			},
 			"ReadLine": {
 				Arg: &TupleType{Elems: []Type{}},
-				Ret: NewUnionType(TypeString, TypeNil),
+				Ret: NewUnionType(TypeString, TypeNil, BuiltinErrorIface),
 			},
 			"ReadString": {
 				Arg: &TupleType{Elems: []Type{TypeString}},
-				Ret: NewUnionType(TypeString, TypeNil),
+				Ret: NewUnionType(TypeString, TypeNil, BuiltinErrorIface),
+			},
+			"ReadByte": {
+				Arg: &TupleType{Elems: []Type{}},
+				Ret: NewUnionType(TypeInt, TypeNil, BuiltinErrorIface),
+			},
+			"ReadRune": {
+				Arg: &TupleType{Elems: []Type{}},
+				Ret: NewUnionType(&TupleType{Elems: []Type{TypeString, TypeInt}}, TypeNil, BuiltinErrorIface),
 			},
 			"Peek": {
 				Arg: &TupleType{Elems: []Type{TypeInt}},
-				Ret: NewUnionType(TypeBytes, TypeNil),
+				Ret: NewUnionType(TypeBytes, TypeNil, BuiltinErrorIface),
 			},
 		},
 	}
@@ -1034,11 +1006,15 @@ func makeBufioModuleType(alias string) *ModuleType {
 		Methods: map[string]*FuncType{
 			"Write": {
 				Arg: &TupleType{Elems: []Type{TypeBytes}},
-				Ret: TypeInt,
+				Ret: NewUnionType(TypeInt, BuiltinErrorIface),
+			},
+			"WriteString": {
+				Arg: &TupleType{Elems: []Type{TypeString}},
+				Ret: NewUnionType(TypeInt, BuiltinErrorIface),
 			},
 			"Flush": {
 				Arg: &TupleType{Elems: []Type{}},
-				Ret: &TupleType{Elems: []Type{}},
+				Ret: errUnit,
 			},
 		},
 	}
