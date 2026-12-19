@@ -966,6 +966,7 @@ func LookupBuiltinTypeMethod(t Type, mName string) (*FuncType, bool) {
 	}
 	if u, ok := t.(*UnionType); ok && len(u.Members) > 0 {
 		var commonSig *FuncType
+		var mergedTPs []TypeParamDef
 		var retTypes []Type
 		argsMatch := true
 		for _, m := range u.Members {
@@ -976,8 +977,29 @@ func LookupBuiltinTypeMethod(t Type, mName string) (*FuncType, bool) {
 			retTypes = append(retTypes, sig.Ret)
 			if commonSig == nil {
 				commonSig = sig
-			} else if !commonSig.Arg.Equals(sig.Arg) || commonSig.MinArity != sig.MinArity || commonSig.MaxArity != sig.MaxArity {
+				if len(sig.TypeParams) > 0 {
+					mergedTPs = append([]TypeParamDef(nil), sig.TypeParams...)
+				}
+			} else if !commonSig.Arg.Equals(sig.Arg) || commonSig.MinArity != sig.MinArity || commonSig.MaxArity != sig.MaxArity || len(commonSig.TypeParams) != len(sig.TypeParams) {
 				argsMatch = false
+			} else {
+				for i := range commonSig.TypeParams {
+					cTP := commonSig.TypeParams[i]
+					sTP := sig.TypeParams[i]
+					if cTP.Name != sTP.Name {
+						argsMatch = false
+						break
+					}
+					if (cTP.Constraint == nil) != (sTP.Constraint == nil) || (cTP.Constraint != nil && !cTP.Constraint.Equals(sTP.Constraint)) {
+						argsMatch = false
+						break
+					}
+					if mergedTPs[i].Default == nil || sTP.Default == nil {
+						mergedTPs[i].Default = nil
+					} else if !mergedTPs[i].Default.Equals(sTP.Default) {
+						mergedTPs[i].Default = NewUnionType(mergedTPs[i].Default, sTP.Default)
+					}
+				}
 			}
 		}
 		if !argsMatch {
@@ -991,9 +1013,15 @@ func LookupBuiltinTypeMethod(t Type, mName string) (*FuncType, bool) {
 			}
 		}
 		if allEqual {
+			if len(mergedTPs) > 0 {
+				cp := *commonSig
+				cp.TypeParams = mergedTPs
+				return &cp, true
+			}
 			return commonSig, true
 		}
 		return &FuncType{
+			TypeParams:    mergedTPs,
 			Arg:           commonSig.Arg,
 			MinArity:      commonSig.MinArity,
 			MaxArity:      commonSig.MaxArity,
@@ -1002,11 +1030,105 @@ func LookupBuiltinTypeMethod(t Type, mName string) (*FuncType, bool) {
 			OverloadUnion: commonSig.OverloadUnion,
 		}, true
 	}
-	if mName == "Ord" && t == TypeString {
-		return &FuncType{
-			Arg: &TupleType{Elems: []Type{}},
-			Ret: TypeInt,
-		}, true
+	if t == TypeString {
+		switch mName {
+		case "Ord":
+			return &FuncType{Arg: &TupleType{Elems: []Type{}}, Ret: TypeInt}, true
+		case "Bytes":
+			return &FuncType{Arg: &TupleType{Elems: []Type{}}, Ret: TypeBytes}, true
+		case "Int":
+			return &FuncType{
+				Arg:      &TupleType{Elems: []Type{TypeInt}},
+				MinArity: 0,
+				MaxArity: 1,
+				Ret:      TypeInt,
+			}, true
+		case "ParseInt":
+			return &FuncType{
+				Arg:      &TupleType{Elems: []Type{TypeInt}},
+				MinArity: 0,
+				MaxArity: 1,
+				Ret:      NewUnionType(TypeInt, BuiltinErrorIface),
+			}, true
+		case "ParseFloat":
+			return &FuncType{
+				Arg: &TupleType{Elems: []Type{}},
+				Ret: NewUnionType(TypeFloat, BuiltinErrorIface),
+			}, true
+		case "ByteLen":
+			return &FuncType{Arg: &TupleType{Elems: []Type{}}, Ret: TypeInt}, true
+		case "ByteAt":
+			return &FuncType{Arg: &TupleType{Elems: []Type{TypeInt}}, Ret: TypeInt}, true
+		case "ByteSlice":
+			return &FuncType{
+				Arg:      &TupleType{Elems: []Type{TypeInt, TypeInt}},
+				MinArity: 1,
+				MaxArity: 2,
+				Ret:      NewUnionType(TypeString, BuiltinErrorIface),
+			}, true
+		case "ByteIndex":
+			return &FuncType{
+				Arg:      &TupleType{Elems: []Type{TypeString, TypeInt}},
+				MinArity: 1,
+				MaxArity: 2,
+				Ret:      TypeInt,
+			}, true
+		case "RuneAt":
+			return &FuncType{
+				Arg: &TupleType{Elems: []Type{TypeInt}},
+				Ret: NewUnionType(&TupleType{Elems: []Type{TypeString, TypeInt}}, BuiltinErrorIface),
+			}, true
+		case "Slice":
+			return &FuncType{
+				Arg:      &TupleType{Elems: []Type{TypeInt, TypeInt}},
+				MinArity: 1,
+				MaxArity: 2,
+				Ret:      TypeString,
+			}, true
+		case "HasPrefix", "HasSuffix", "Contains":
+			return &FuncType{Arg: &TupleType{Elems: []Type{TypeString}}, Ret: TypeBool}, true
+		case "Index":
+			return &FuncType{
+				Arg:      &TupleType{Elems: []Type{TypeString, TypeInt}},
+				MinArity: 1,
+				MaxArity: 2,
+				Ret:      TypeInt,
+			}, true
+		case "LastIndex":
+			return &FuncType{Arg: &TupleType{Elems: []Type{TypeString}}, Ret: TypeInt}, true
+		case "Trim", "TrimLeft", "TrimRight":
+			return &FuncType{
+				Arg:      &TupleType{Elems: []Type{TypeString}},
+				MinArity: 0,
+				MaxArity: 1,
+				Ret:      TypeString,
+			}, true
+		case "TrimSpace", "ToLower", "ToUpper":
+			return &FuncType{Arg: &TupleType{Elems: []Type{}}, Ret: TypeString}, true
+		case "TrimPrefix", "TrimSuffix":
+			return &FuncType{Arg: &TupleType{Elems: []Type{TypeString}}, Ret: TypeString}, true
+		case "Split":
+			return &FuncType{
+				Arg:      &TupleType{Elems: []Type{TypeString, TypeInt}},
+				MinArity: 1,
+				MaxArity: 2,
+				Ret:      &TupleType{Elems: []Type{TypeString}, IsVariadic: true},
+			}, true
+		case "Replace":
+			return &FuncType{
+				Arg:      &TupleType{Elems: []Type{TypeString, TypeString, TypeInt}},
+				MinArity: 2,
+				MaxArity: 3,
+				Ret:      TypeString,
+			}, true
+		case "ReplaceAll":
+			return &FuncType{
+				Arg: &TupleType{Elems: []Type{TypeString, TypeString}},
+				Ret: TypeString,
+			}, true
+		case "Repeat":
+			return &FuncType{Arg: &TupleType{Elems: []Type{TypeInt}}, Ret: TypeString}, true
+		}
 	}
 	if mName == "Chr" && t == TypeInt {
 		return &FuncType{
@@ -1014,31 +1136,47 @@ func LookupBuiltinTypeMethod(t Type, mName string) (*FuncType, bool) {
 			Ret: TypeString,
 		}, true
 	}
-	if mName == "Bytes" && (t == TypeString || t == TypeBytes) {
+	if mName == "TryChr" && t == TypeInt {
 		return &FuncType{
 			Arg: &TupleType{Elems: []Type{}},
-			Ret: TypeBytes,
+			Ret: NewUnionType(TypeString, BuiltinErrorIface),
 		}, true
 	}
-	if mName == "String" && t == TypeBytes {
-		return &FuncType{
-			Arg: &TupleType{Elems: []Type{}},
-			Ret: TypeString,
-		}, true
-	}
-	if mName == "IsValidString" && t == TypeBytes {
-		return &FuncType{
-			Arg: &TupleType{Elems: []Type{}},
-			Ret: TypeBool,
-		}, true
-	}
-	if mName == "Int" && t == TypeString {
-		return &FuncType{
-			Arg:      &TupleType{Elems: []Type{TypeInt}},
-			MinArity: 0,
-			MaxArity: 1,
-			Ret:      TypeInt,
-		}, true
+	if t == TypeBytes {
+		switch mName {
+		case "Bytes":
+			return &FuncType{Arg: &TupleType{Elems: []Type{}}, Ret: TypeBytes}, true
+		case "String":
+			return &FuncType{Arg: &TupleType{Elems: []Type{}}, Ret: TypeString}, true
+		case "IsValidString":
+			return &FuncType{Arg: &TupleType{Elems: []Type{}}, Ret: TypeBool}, true
+		case "Slice":
+			return &FuncType{
+				Arg:      &TupleType{Elems: []Type{TypeInt, TypeInt}},
+				MinArity: 1,
+				MaxArity: 2,
+				Ret:      TypeBytes,
+			}, true
+		case "HasPrefix", "HasSuffix":
+			return &FuncType{Arg: &TupleType{Elems: []Type{TypeBytes}}, Ret: TypeBool}, true
+		case "Index":
+			return &FuncType{
+				Arg:      &TupleType{Elems: []Type{TypeBytes, TypeInt}},
+				MinArity: 1,
+				MaxArity: 2,
+				Ret:      TypeInt,
+			}, true
+		case "DecodeUTF8":
+			return &FuncType{
+				Arg: &TupleType{Elems: []Type{}},
+				Ret: NewUnionType(TypeString, BuiltinErrorIface),
+			}, true
+		case "DecodeUTF16", "DecodeUTF32":
+			return &FuncType{
+				Arg: &TupleType{Elems: []Type{TypeBool}},
+				Ret: NewUnionType(TypeString, BuiltinErrorIface),
+			}, true
+		}
 	}
 	if mName == "String" && t == TypeInt {
 		return &FuncType{
@@ -1052,6 +1190,14 @@ func LookupBuiltinTypeMethod(t Type, mName string) (*FuncType, bool) {
 		return &FuncType{
 			Arg: &TupleType{Elems: []Type{}},
 			Ret: TypeFloat,
+		}, true
+	}
+	if mName == "Format" && t == TypeFloat {
+		return &FuncType{
+			Arg:      &TupleType{Elems: []Type{TypeString, TypeInt}},
+			MinArity: 0,
+			MaxArity: 2,
+			Ret:      TypeString,
 		}, true
 	}
 	if mName == "Int" && (t == TypeInt || t == TypeFloat) {
@@ -1097,6 +1243,8 @@ func LookupBuiltinTypeMethod(t Type, mName string) (*FuncType, bool) {
 			return &FuncType{Arg: &TupleType{Elems: []Type{TypeString}}, Ret: TypeBool}, true
 		case "Match":
 			return &FuncType{Arg: &TupleType{Elems: []Type{TypeString}}, Ret: NewUnionType(TypeMatch, TypeNil)}, true
+		case "MatchAt":
+			return &FuncType{Arg: &TupleType{Elems: []Type{TypeString, TypeInt}}, Ret: NewUnionType(TypeMatch, TypeNil)}, true
 		case "FindAll":
 			return &FuncType{
 				Arg:      &TupleType{Elems: []Type{TypeString, TypeInt}},
@@ -1149,6 +1297,27 @@ func LookupBuiltinTypeMethod(t Type, mName string) (*FuncType, bool) {
 				Ret:      TypeInt,
 			}, true
 		case "Span":
+			return &FuncType{
+				Arg:      &TupleType{Elems: []Type{NewUnionType(TypeInt, TypeString)}},
+				MinArity: 0,
+				MaxArity: 1,
+				Ret:      &TupleType{Elems: []Type{TypeInt, TypeInt}},
+			}, true
+		case "ByteStart":
+			return &FuncType{
+				Arg:      &TupleType{Elems: []Type{NewUnionType(TypeInt, TypeString)}},
+				MinArity: 0,
+				MaxArity: 1,
+				Ret:      TypeInt,
+			}, true
+		case "ByteEnd":
+			return &FuncType{
+				Arg:      &TupleType{Elems: []Type{NewUnionType(TypeInt, TypeString)}},
+				MinArity: 0,
+				MaxArity: 1,
+				Ret:      TypeInt,
+			}, true
+		case "ByteSpan":
 			return &FuncType{
 				Arg:      &TupleType{Elems: []Type{NewUnionType(TypeInt, TypeString)}},
 				MinArity: 0,
@@ -1353,6 +1522,172 @@ func LookupBuiltinTypeMethod(t Type, mName string) (*FuncType, bool) {
 				Ret:      &TupleType{Elems: append([]Type(nil), tt.Elems...), IsVariadic: true},
 			}, true
 		}
+	}
+
+	if tt, ok := t.(*TupleType); ok {
+		elemT := Type(TypeUnknown)
+		if len(tt.Elems) > 0 {
+			elemT = NewUnionType(tt.Elems...)
+		}
+		switch mName {
+		case "Join":
+			for _, el := range tt.Elems {
+				if el != TypeUnknown && !IsAssignableTo(el, BuiltinShowIface) {
+					return nil, false
+				}
+			}
+			return &FuncType{
+				Arg:      &TupleType{Elems: []Type{TypeString}},
+				MinArity: 0,
+				MaxArity: 1,
+				Ret:      TypeString,
+			}, true
+		case "Contains":
+			return &FuncType{
+				Arg: &TupleType{Elems: []Type{elemT}},
+				Ret: TypeBool,
+			}, true
+		case "IndexOf":
+			return &FuncType{
+				Arg:      &TupleType{Elems: []Type{elemT, TypeInt}},
+				MinArity: 1,
+				MaxArity: 2,
+				Ret:      TypeInt,
+			}, true
+		case "Reverse":
+			var retT Type
+			if len(tt.Elems) == 0 {
+				retT = &TupleType{Elems: []Type{}, IsVariadic: tt.IsVariadic}
+			} else if tt.IsVariadic {
+				retT = &TupleType{Elems: []Type{elemT}, IsVariadic: true}
+			} else {
+				rev := make([]Type, len(tt.Elems))
+				for i, el := range tt.Elems {
+					rev[len(tt.Elems)-1-i] = el
+				}
+				retT = &TupleType{Elems: rev}
+			}
+			return &FuncType{
+				Arg: &TupleType{Elems: []Type{}},
+				Ret: retT,
+			}, true
+		case "Map":
+			uParam := &TypeParamType{Name: "U"}
+			cbT := &FuncType{
+				Arg: &TupleType{Elems: []Type{elemT}},
+				Ret: uParam,
+			}
+			return &FuncType{
+				TypeParams: []TypeParamDef{{Name: "U"}},
+				Arg:        &TupleType{Elems: []Type{cbT}},
+				Ret:        &TupleType{Elems: []Type{uParam}, IsVariadic: true},
+			}, true
+		case "Filter":
+			cbT := &FuncType{
+				Arg: &TupleType{Elems: []Type{elemT}},
+				Ret: TypeBool,
+			}
+			return &FuncType{
+				Arg: &TupleType{Elems: []Type{cbT}},
+				Ret: &TupleType{Elems: []Type{elemT}, IsVariadic: true},
+			}, true
+		case "Fold":
+			aParam := &TypeParamType{Name: "A"}
+			cbT := &FuncType{
+				Arg: &TupleType{Elems: []Type{aParam, elemT}},
+				Ret: aParam,
+			}
+			return &FuncType{
+				TypeParams: []TypeParamDef{{Name: "A"}},
+				Arg:        &TupleType{Elems: []Type{aParam, cbT}},
+				Ret:        aParam,
+			}, true
+		case "Any", "All":
+			cbT := &FuncType{
+				Arg: &TupleType{Elems: []Type{elemT}},
+				Ret: TypeBool,
+			}
+			return &FuncType{
+				Arg: &TupleType{Elems: []Type{cbT}},
+				Ret: TypeBool,
+			}, true
+		}
+	}
+
+	if dt, ok := t.(*DictType); ok {
+		widen := func(existing, added Type) Type {
+			if existing == nil || existing == TypeUnknown {
+				return added
+			}
+			return NewUnionType(existing, added)
+		}
+		switch mName {
+		case "Has":
+			return &FuncType{
+				Arg: &TupleType{Elems: []Type{dt.Key}},
+				Ret: TypeBool,
+			}, true
+		case "Get":
+			dParam := &TypeParamType{Name: "D"}
+			return &FuncType{
+				TypeParams: []TypeParamDef{{Name: "D", Default: TypeNil}},
+				Arg:        &TupleType{Elems: []Type{dt.Key, dParam}},
+				MinArity:   1,
+				MaxArity:   2,
+				Ret:        NewUnionType(dt.Value, dParam),
+			}, true
+		case "Set":
+			k2 := &TypeParamType{Name: "K2"}
+			v2 := &TypeParamType{Name: "V2"}
+			return &FuncType{
+				TypeParams: []TypeParamDef{{Name: "K2"}, {Name: "V2"}},
+				Arg:        &TupleType{Elems: []Type{k2, v2}},
+				Ret:        &DictType{Key: widen(dt.Key, k2), Value: widen(dt.Value, v2)},
+			}, true
+		case "Delete":
+			return &FuncType{
+				Arg: &TupleType{Elems: []Type{dt.Key}},
+				Ret: &DictType{Key: dt.Key, Value: dt.Value},
+			}, true
+		case "Merge":
+			k2 := &TypeParamType{Name: "K2"}
+			v2 := &TypeParamType{Name: "V2"}
+			defK := dt.Key
+			if defK == nil {
+				defK = TypeUnknown
+			}
+			defV := dt.Value
+			if defV == nil {
+				defV = TypeUnknown
+			}
+			return &FuncType{
+				TypeParams: []TypeParamDef{
+					{Name: "K2", Default: defK},
+					{Name: "V2", Default: defV},
+				},
+				Arg: &TupleType{Elems: []Type{&DictType{Key: k2, Value: v2}}},
+				Ret: &DictType{Key: widen(dt.Key, k2), Value: widen(dt.Value, v2)},
+			}, true
+		case "Keys":
+			return &FuncType{
+				Arg: &TupleType{Elems: []Type{}},
+				Ret: &TupleType{Elems: []Type{dt.Key}, IsVariadic: true},
+			}, true
+		case "Values":
+			return &FuncType{
+				Arg: &TupleType{Elems: []Type{}},
+				Ret: &TupleType{Elems: []Type{dt.Value}, IsVariadic: true},
+			}, true
+		case "Entries":
+			entryT := &TupleType{Elems: []Type{dt.Key, dt.Value}}
+			return &FuncType{
+				Arg: &TupleType{Elems: []Type{}},
+				Ret: &TupleType{Elems: []Type{entryT}, IsVariadic: true},
+			}, true
+		}
+	}
+
+	switch mName {
 	case "[]":
 		if t == TypeMatch {
 			return &FuncType{

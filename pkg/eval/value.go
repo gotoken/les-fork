@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"les/pkg/ast"
@@ -665,6 +666,7 @@ func makeDictKeyWithVisited(v Value, visited map[any]bool, depth int) DictKey {
 			sb.WriteByte('0')
 		}
 		sb.WriteByte(':')
+		val.EnsureSpans()
 		for _, sp := range val.Spans {
 			sb.WriteString(fmt.Sprintf("[%d,%d]", sp[0], sp[1]))
 		}
@@ -785,6 +787,25 @@ func NewDictValue(entries map[DictKey]Value, keyValues ...map[DictKey]Value) *Di
 				kv[dk] = StringValue(dk.Key)
 			}
 		}
+	}
+	return &DictValue{
+		Entries:   entries,
+		KeyValues: kv,
+	}
+}
+
+// Clone returns a shallow copy of d preserving Entries and KeyValues for copy-on-write updates.
+func (d *DictValue) Clone() *DictValue {
+	if d == nil {
+		return NewDictValue(nil)
+	}
+	entries := make(map[DictKey]Value, len(d.Entries))
+	for k, v := range d.Entries {
+		entries[k] = v
+	}
+	kv := make(map[DictKey]Value, len(d.KeyValues))
+	for k, v := range d.KeyValues {
+		kv[k] = v
 	}
 	return &DictValue{
 		Entries:   entries,
@@ -1493,6 +1514,7 @@ type Environment struct {
 	isFieldScope       bool                                    // holds the fields of a struct instance for its methods (see calleeBeyondFields)
 	fieldScopes        map[string]*Environment                 // for captured field snapshots: maps field name to its originating field scope
 	ctrl               *evalControl                            // shared execution control for interrupt/signal cancellation
+	callDepth          int                                     // dynamic closure invocation depth for stack overflow protection
 }
 
 func NewEnvironment(parent *Environment) *Environment {
@@ -1511,6 +1533,7 @@ func NewEnvironment(parent *Environment) *Environment {
 		env.ActiveLoopID = parent.ActiveLoopID
 		env.Filename = parent.Filename
 		env.ctrl = parent.ctrl
+		env.callDepth = parent.callDepth
 	}
 	return env
 }
@@ -1953,9 +1976,23 @@ func (env *Environment) ClearCustomBufioWriters() {
 
 // RegexValue represents a compiled regular expression in Les.
 type RegexValue struct {
-	Pattern string
-	Flags   string
-	Re      *regexp.Regexp
+	Pattern      string
+	Flags        string
+	Re           *regexp.Regexp
+	anchoredOnce sync.Once
+	anchoredRe   *regexp.Regexp
+	anchoredErr  error
+}
+
+func (rv *RegexValue) getAnchoredRe() (*regexp.Regexp, error) {
+	rv.anchoredOnce.Do(func() {
+		var prefix strings.Builder
+		if len(rv.Flags) > 0 {
+			prefix.WriteString("(?" + rv.Flags + ")")
+		}
+		rv.anchoredRe, rv.anchoredErr = regexp.Compile(prefix.String() + `\A(?:` + rv.Pattern + `)`)
+	})
+	return rv.anchoredRe, rv.anchoredErr
 }
 
 func (rv *RegexValue) String() string {
@@ -2003,11 +2040,31 @@ func CompileRegex(pattern, flags string) (*RegexValue, error) {
 
 // MatchValue represents a successful match result in Les.
 type MatchValue struct {
-	Target string
-	Regex  *RegexValue
-	Groups []Value          // 0: full match, 1..n: capture groups (StringValue or NilValue)
-	Names  map[string]Value // named capture mapping
-	Spans  [][2]int         // rune-based [start, end] for each group, or [-1, -1] if unmatched
+	Target    string
+	Regex     *RegexValue
+	Groups    []Value          // 0: full match, 1..n: capture groups (StringValue or NilValue)
+	Names     map[string]Value // named capture mapping
+	Spans     [][2]int         // rune-based [start, end] for each group, or [-1, -1] if unmatched (lazy for MatchAt)
+	ByteSpans [][2]int         // 0-based byte [start, end] for each group, or [-1, -1] if unmatched
+}
+
+// EnsureSpans materializes rune-based Spans from ByteSpans if not yet populated.
+func (mv *MatchValue) EnsureSpans() {
+	if mv == nil || mv.Spans != nil || len(mv.ByteSpans) == 0 {
+		return
+	}
+	spans := make([][2]int, len(mv.ByteSpans))
+	for i, bs := range mv.ByteSpans {
+		if bs[0] == -1 || bs[1] == -1 {
+			spans[i] = [2]int{-1, -1}
+		} else {
+			spans[i] = [2]int{
+				byteIndexToRuneIndex(mv.Target, bs[0]),
+				byteIndexToRuneIndex(mv.Target, bs[1]),
+			}
+		}
+	}
+	mv.Spans = spans
 }
 
 func (mv *MatchValue) String() string {
@@ -2041,26 +2098,32 @@ func byteIndexToRuneIndex(s string, byteOffset int) int {
 	return utf8.RuneCountInString(s[:byteOffset])
 }
 
-// ExecMatch executes regex matching against target string s.
-func (rv *RegexValue) ExecMatch(s string) Value {
-	locs := rv.Re.FindStringSubmatchIndex(s)
-	if locs == nil {
-		return NilValue{}
-	}
-
+func buildMatchValue(rv *RegexValue, s string, locs []int, byteOffset int, computeRuneSpans bool) *MatchValue {
 	numGroups := len(locs) / 2
 	groups := make([]Value, numGroups)
-	spans := make([][2]int, numGroups)
+	byteSpans := make([][2]int, numGroups)
+	var spans [][2]int
+	if computeRuneSpans {
+		spans = make([][2]int, numGroups)
+	}
 
 	for i := 0; i < numGroups; i++ {
 		start := locs[2*i]
 		end := locs[2*i+1]
 		if start == -1 || end == -1 {
 			groups[i] = NilValue{}
-			spans[i] = [2]int{-1, -1}
+			byteSpans[i] = [2]int{-1, -1}
+			if computeRuneSpans {
+				spans[i] = [2]int{-1, -1}
+			}
 		} else {
-			groups[i] = StringValue(s[start:end])
-			spans[i] = [2]int{byteIndexToRuneIndex(s, start), byteIndexToRuneIndex(s, end)}
+			absStart := byteOffset + start
+			absEnd := byteOffset + end
+			groups[i] = StringValue(s[absStart:absEnd])
+			byteSpans[i] = [2]int{absStart, absEnd}
+			if computeRuneSpans {
+				spans[i] = [2]int{byteIndexToRuneIndex(s, absStart), byteIndexToRuneIndex(s, absEnd)}
+			}
 		}
 	}
 
@@ -2075,12 +2138,41 @@ func (rv *RegexValue) ExecMatch(s string) Value {
 	}
 
 	return &MatchValue{
-		Target: s,
-		Regex:  rv,
-		Groups: groups,
-		Names:  names,
-		Spans:  spans,
+		Target:    s,
+		Regex:     rv,
+		Groups:    groups,
+		Names:     names,
+		Spans:     spans,
+		ByteSpans: byteSpans,
 	}
+}
+
+// ExecMatch executes regex matching against target string s.
+func (rv *RegexValue) ExecMatch(s string) Value {
+	locs := rv.Re.FindStringSubmatchIndex(s)
+	if locs == nil {
+		return NilValue{}
+	}
+	return buildMatchValue(rv, s, locs, 0, true)
+}
+
+// ExecMatchAt matches rv anchored at byteOffset in s without copying the tail string.
+func (rv *RegexValue) ExecMatchAt(s string, byteOffset int) (Value, error) {
+	if byteOffset < 0 || byteOffset > len(s) {
+		return nil, fmt.Errorf("MatchAt byte offset out of bounds: %d (byte len %d)", byteOffset, len(s))
+	}
+	if byteOffset < len(s) && !utf8.RuneStart(s[byteOffset]) {
+		return nil, fmt.Errorf("MatchAt byte offset %d is not on a UTF-8 rune boundary", byteOffset)
+	}
+	anchored, err := rv.getAnchoredRe()
+	if err != nil {
+		return nil, fmt.Errorf("invalid regex pattern for MatchAt: %w", err)
+	}
+	locs := anchored.FindStringSubmatchIndex(s[byteOffset:])
+	if locs == nil {
+		return NilValue{}, nil
+	}
+	return buildMatchValue(rv, s, locs, byteOffset, false), nil
 }
 
 // ExecFindAll executes FindAll regex matching against target string s.
@@ -2090,42 +2182,9 @@ func (rv *RegexValue) ExecFindAll(s string, n int) *TupleValue {
 		return &TupleValue{Elements: []Value{}}
 	}
 
-	subexpNames := rv.Re.SubexpNames()
 	matches := make([]Value, len(allLocs))
-
 	for mIdx, locs := range allLocs {
-		numGroups := len(locs) / 2
-		groups := make([]Value, numGroups)
-		spans := make([][2]int, numGroups)
-
-		for i := 0; i < numGroups; i++ {
-			start := locs[2*i]
-			end := locs[2*i+1]
-			if start == -1 || end == -1 {
-				groups[i] = NilValue{}
-				spans[i] = [2]int{-1, -1}
-			} else {
-				groups[i] = StringValue(s[start:end])
-				spans[i] = [2]int{byteIndexToRuneIndex(s, start), byteIndexToRuneIndex(s, end)}
-			}
-		}
-
-		names := make(map[string]Value)
-		for i, name := range subexpNames {
-			if name != "" && i < len(groups) {
-				if existing, ok := names[name]; !ok || existing == (NilValue{}) {
-					names[name] = groups[i]
-				}
-			}
-		}
-
-		matches[mIdx] = &MatchValue{
-			Target: s,
-			Regex:  rv,
-			Groups: groups,
-			Names:  names,
-			Spans:  spans,
-		}
+		matches[mIdx] = buildMatchValue(rv, s, locs, 0, true)
 	}
 
 	return &TupleValue{Elements: matches}

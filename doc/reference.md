@@ -9,6 +9,9 @@ This document provides a comprehensive reference for the built-in functions, pre
    - [`print(*args: Show)`](#def-printargs-show-)
    - [`exit(code: Int | Bool = 0)`](#def-exitcode-int--bool--0)
    - [`gets(): String | Nil`](#def-gets-string--nil)
+   - [`Dict([entries: ((K, V), ...)]): {K: V}`](#def-dictentries-k-v--k-v)
+   - [`TryRegex(pattern: String, [flags: String]): Regex | Error`](#def-tryregexpattern-string-flags-string-regex--error)
+   - [`RegexEscape(s: String): String`](#def-regexescapes-string-string)
 2. [Built-in Variables & CLI Arguments](#2-built-in-variables--cli-arguments)
 3. [Built-in Methods on Primitive Types](#3-built-in-methods-on-primitive-types)
    - [`String`](#string)
@@ -34,6 +37,9 @@ This document provides a comprehensive reference for the built-in functions, pre
    - [Time Module (`time`)](#time-module-time)
    - [Random Number Module (`rand`)](#random-number-module-rand)
    - [OS Module (`os`)](#os-module-os)
+   - [Strings Module (`strings`)](#strings-module-strings)
+   - [Bytes Module (`bytes`)](#bytes-module-bytes)
+   - [Math Module (`math`)](#math-module-math)
 
 ---
 
@@ -82,6 +88,17 @@ Reads a single line from standard input, stripping any trailing newline (`\n` or
   else:
       print "Read line: ", line, "\n"
   ```
+
+### `def Dict([entries: ((K, V), ...)]): {K: V}`
+Constructs an immutable `Dict` in `O(N)` time.
+- With no arguments (`Dict()`), returns an empty dictionary `{}`.
+- With an `entries` tuple of 2-element `(key, value)` pairs (`Dict((("a", 1), ("b", 2)))`), populates the dictionary in batch order (later duplicate keys overwrite earlier ones).
+
+### `def TryRegex(pattern: String, [flags: String]): Regex | Error`
+Compiles a regular expression dynamically, returning an `Error` value instead of aborting on invalid pattern syntax or unsupported flags.
+
+### `def RegexEscape(s: String): String`
+Escapes all regular expression metacharacters in `s` so it matches literally when passed to `Regex()` or `TryRegex()`.
 
 ---
 
@@ -140,6 +157,24 @@ Primitive types provide predefined instance methods, indexing mechanisms, length
     ```python
     b = "hello".Bytes()  # Bytes with 5 bytes
     ```
+  - `s.ParseInt([radix: Int = 10]): Int | Error`: Strictly parses the entire string `s` as an integer (supporting arbitrary precision; no leading/trailing whitespace or invalid suffixes allowed). Supported radices are `0` (`0b`/`0o`/`0x` prefix auto-detection, decimal default), `2`, `8`, `10`, and `16`. Returns an `Error` on failure.
+  - `s.ParseFloat(): Float | Error`: Strictly parses `s` as a finite 64-bit IEEE 754 floating-point value (supporting decimal and scientific notation; rejects underscores `_`, hex floats, and `Inf`/`Infinity`/`NaN` tokens). Returns an `Error` on syntax error or overflow.
+  - **Byte-Cursor Primitives (`O(1)` ASCII/UTF-8 scanning)**:
+    - `s.ByteLen(): Int`: Returns UTF-8 byte length of `s` in `O(1)`.
+    - `s.ByteAt(idx: Int): Int`: Returns byte (`0`–`255`) at byte offset `idx` in `O(1)` (supports negative indexing).
+    - `s.ByteSlice(start: Int, [end: Int]): String | Error`: Slices `s` by `[start, end)` byte offsets (negative indices supported) in `O(1)`; returns an `Error` if boundaries split a UTF-8 rune.
+    - `s.ByteIndex(sub: String, [startByte: Int = 0]): Int`: Returns 0-based byte offset of `sub` starting at `startByte`, or `-1`.
+    - `s.RuneAt(byteOffset: Int): (String, Int) | Error`: Decodes one UTF-8 rune starting at `byteOffset`, returning `(charString, byteWidth)` in `O(1)`, or `Error` if out of bounds or mid-rune.
+  - **Text Manipulation Methods**:
+    - `s.Slice(start: Int, [end: Int]): String`: Extracts rune substring in `[start, end)` (supports negative indexing and clamping).
+    - `s.HasPrefix(prefix: String): Bool`, `s.HasSuffix(suffix: String): Bool`, `s.Contains(sub: String): Bool`
+    - `s.Index(sub: String, [start: Int = 0]): Int`, `s.LastIndex(sub: String): Int`: 0-based rune offset (`-1` if absent).
+    - `s.Trim([cutset: String]): String`, `s.TrimLeft([cutset: String]): String`, `s.TrimRight([cutset: String]): String`: Trims Unicode whitespace when `cutset` is omitted, or characters in `cutset` when provided.
+    - `s.TrimSpace(): String`, `s.TrimPrefix(prefix: String): String`, `s.TrimSuffix(suffix: String): String`
+    - `s.Split(sep: String, [count: Int = -1]): (String, ...)`: Splits literally by `sep` (up to `count` parts when `count >= 0`).
+    - `s.Replace(old: String, new: String, [count: Int = 1]): String`: Replaces up to `count` occurrences (`1` by default; `< 0` replaces all).
+    - `s.ReplaceAll(old: String, new: String): String`
+    - `s.ToLower(): String`, `s.ToUpper(): String`, `s.Repeat(count: Int): String`
   - `s.Inspect(): String`: Returns `s` enclosed in double quotes with escape sequences according to LES string literal syntax (e.g., `"\"hello\""`). Satisfies `interface Show`.
 - **Index Access**:
   - `s[i]: String`: 0-based Unicode rune (code point) indexing, returning a 1-rune `String`. Supports negative indexing (`s[-1]` is the last rune). Out-of-bounds index raises a runtime error.
@@ -162,6 +197,7 @@ Primitive types provide predefined instance methods, indexing mechanisms, length
     12354.Chr()      # "あ"
     (97).Chr()       # "a"
     ```
+  - `n.TryChr(): String | Error`: Non-throwing alternative to `Chr()` returning an `Error` if `n` is outside valid Unicode scalar values.
   - `n.String([radix: Int]): String`: Returns the string representation of integer `n` using base `radix` (optional, default: `10`; supported: `2`, `8`, `10`, `16`). Base 16 uses lowercase characters `a`–`f`. Negative numbers include a leading `-`. Specifying an unsupported radix raises a runtime error.
     ```python
     123.String()       # "123"
@@ -189,6 +225,7 @@ Primitive types provide predefined instance methods, indexing mechanisms, length
   - `f.IsNaN(): Bool`: Returns `true` if `f` is IEEE 754 NaN (Not-a-Number), `false` otherwise.
   - `f.IsInfinite(): Bool`: Returns `true` if `f` is positive or negative infinity, `false` otherwise.
   - `f.IsFinite(): Bool`: Returns `true` if `f` is a finite number (neither NaN nor infinity), `false` otherwise.
+  - `f.Format([verb: String = "g", [prec: Int = -1]]): String`: Formats `f` using Go `strconv.FormatFloat` verbs (`"e"`, `"E"`, `"f"`, `"g"`, `"G"`) and precision `-1`..`10000` (`-1` selects shortest representation).
   - `f.Inspect(): String`: Returns the string representation of `f` (e.g., `"3.14"`). Satisfies `interface Show`.
 - **Operators**:
   - Arithmetic: `+`, `-`, `*`, `/` (IEEE 754 floating-point operations).
@@ -220,6 +257,12 @@ Primitive types provide predefined instance methods, indexing mechanisms, length
   - `b.Bytes(): Bytes`: Returns the byte sequence itself (identity conversion).
   - `b.String(): String`: Decodes the byte sequence as a UTF-8 string. If `b` contains invalid UTF-8 byte sequences, raises a runtime error.
   - `b.IsValidString(): Bool`: Returns `true` if `b` is a valid UTF-8 sequence, `false` otherwise (useful to check before calling `b.String()`).
+  - `b.Slice(start: Int, [end: Int]): Bytes`: Extracts sub-bytes in `[start, end)` (supports negative indexing and clamping).
+  - `b.HasPrefix(prefix: Bytes): Bool`, `b.HasSuffix(suffix: Bytes): Bool`
+  - `b.Index(sub: Bytes, [start: Int = 0]): Int`: 0-based byte offset (`-1` if absent).
+  - `b.DecodeUTF8(): String | Error`: Non-throwing UTF-8 decoding returning an `Error` on invalid bytes.
+  - `b.DecodeUTF16(bigEndian: Bool): String | Error`: Decodes UTF-16 (`bigEndian = true` for BE, `false` for LE), validating surrogate pairs and even byte length.
+  - `b.DecodeUTF32(bigEndian: Bool): String | Error`: Decodes UTF-32 (`bigEndian = true` for BE, `false` for LE), validating Unicode scalar values and 4-byte alignment.
   - `b.Inspect(): String`: Returns the lowercase hexadecimal string representation (e.g., `"68656c6c6f"`). Satisfies `interface Show`, so `print b` outputs this hexadecimal format.
 - **Index Access**:
   - `b[i]: Int`: Returns the single byte at offset `i` as an `Int` in the range `0`–`255`. Supports negative indexing (`b[-1]` is the last byte). Out-of-bounds index raises a runtime error.
@@ -241,6 +284,13 @@ Primitive types provide predefined instance methods, indexing mechanisms, length
   - `t.Concat(...others: (...)): (...)`: Concatenates all argument tuples to `t` and returns a new tuple.
   - `t.Slice(start: Int, end: Int = -1): (...)`: Extracts sub-tuple from `start` index up to `end` index (supports negative indexing and out-of-bounds clamping on finite tuples; negative index on an infinite tuple raises a runtime error).
   - `t.Len(): Int`: Returns the number of elements in `t`. For infinite tuples (streams), returns negative integers based on explicit prefix element count before `...`: `-(k + 1)` where `k` is the prefix length (e.g. `(...)` -> `-1`, `(1, ...)` -> `-2`, `(1, 2, ...)` -> `-3`).
+  - `t.Join([sep: String = ""]): String`: Joins all `Show` elements into a string separated by `sep` in `O(N)`. (Finite tuples only.)
+  - `t.Contains(val: T): Bool`, `t.IndexOf(val: T, [start: Int = 0]): Int`: Equality search (`-1` if absent). (Finite tuples only.)
+  - `t.Reverse(): (...)`: Returns a new tuple with elements in reverse order without forcing lazy elements. (Finite tuples only.)
+  - `t.Map(fn: (E) -> U): (U, ...)`: Transforms each element using `fn`. (Finite tuples only.)
+  - `t.Filter(pred: (E) -> Bool): (E, ...)`: Selects elements matching `pred`. (Finite tuples only.)
+  - `t.Fold(init: A, fn: (A, E) -> A): A`: Left-folds elements starting from `init`. (Finite tuples only.)
+  - `t.Any(pred: (E) -> Bool): Bool`, `t.All(pred: (E) -> Bool): Bool`: Short-circuiting existential/universal predicates. (Finite tuples only.)
   - `t.Type(): String`: Returns the string representation of tuple type (e.g., `"(Int, String)"`). Satisfies `interface Show`.
   - `t.Inspect(): String`: Returns the string representation of `t` (e.g., `"(1, 2)"`, `"()"`). Satisfies `interface Show`.
 - **Index Access**:
@@ -256,6 +306,14 @@ Primitive types provide predefined instance methods, indexing mechanisms, length
   - `{...}` represents an arbitrary dictionary type of any key and value types.
 - **Methods**:
   - `d.Len(): Int`: Returns the number of key-value pairs in `d`.
+  - `d.Has(key: K): Bool`: Returns `true` if `key` exists in `d`, `false` otherwise.
+  - `d.Get(key: K, [default: D = Nil]): V | D`: Safely looks up `key`; returns `default` (or `nil` if omitted) only when `key` is absent (preserves stored `nil` values).
+  - `d.Set(key: K2, val: V2): {K | K2: V | V2}`: Returns a new immutable `Dict` with `key` set to `val` (copy-on-write).
+  - `d.Delete(key: K): {K: V}`: Returns a new immutable `Dict` with `key` removed (if present).
+  - `d.Merge(other: {K2: V2}): {K | K2: V | V2}`: Returns a new immutable `Dict` combining `d` and `other` (`other` overwrites matching keys).
+  - `d.Keys(): (K, ...)`: Returns a tuple of all keys in deterministic sorted order.
+  - `d.Values(): (V, ...)`: Returns a tuple of all values ordered by sorted key.
+  - `d.Entries(): ((K, V), ...)`: Returns a tuple of `(key, value)` pairs ordered by sorted key.
   - `d.Type(): String`: Returns the string representation of dict type (e.g., `"{String: Int}"`, `"{Unknown: Unknown}"`). Satisfies `interface Show`.
   - `d.Inspect(): String`: Returns the string representation of `d` (e.g., `{"a": 1}`). Satisfies `interface Show`.
 - **Key Access**:
@@ -269,6 +327,7 @@ Primitive types provide predefined instance methods, indexing mechanisms, length
   - `r.Flags(): String`: Returns the compiled flag string (e.g. `'i'`).
   - `r.Test(s: String): Bool`: Returns `true` if regex matches target string `s`.
   - `r.Match(s: String): Match | Nil`: Matches `s`, returning `Match` on success or `Nil`.
+  - `r.MatchAt(s: String, byteOffset: Int): Match | Nil`: Attempts an anchored match (`\A`) starting strictly at `byteOffset` in `s` without copying `s[byteOffset:]`. Matching runs against the slice `s[byteOffset:]`, so anchors (`^`, `\A`, `\b`) treat `byteOffset` as the start of input.
   - `r.FindAll(s: String, count: Int = -1): (Match, ...)`: Returns a tuple of all non-overlapping matches.
   - `r.Replace(s: String, repl: String): String`: Replaces the first match with replacement string `repl`.
   - `r.ReplaceAll(s: String, repl: String): String`: Replaces all matches with `repl`.
@@ -288,6 +347,9 @@ Primitive types provide predefined instance methods, indexing mechanisms, length
   - `m.Start(idxOrName: Int | String = 0): Int`: Returns 0-based start rune offset, or `-1` if unmatched.
   - `m.End(idxOrName: Int | String = 0): Int`: Returns 0-based end rune offset, or `-1` if unmatched.
   - `m.Span(idxOrName: Int | String = 0): (Int, Int)`: Returns `(Start, End)` rune offset tuple, or `(-1, -1)`.
+  - `m.ByteStart(idxOrName: Int | String = 0): Int`: Returns 0-based start byte offset in `Target` in `O(1)`, or `-1` if unmatched.
+  - `m.ByteEnd(idxOrName: Int | String = 0): Int`: Returns 0-based end byte offset in `Target` in `O(1)`, or `-1` if unmatched.
+  - `m.ByteSpan(idxOrName: Int | String = 0): (Int, Int)`: Returns `(ByteStart, ByteEnd)` tuple in `O(1)`, or `(-1, -1)`.
   - `m.Text(): String`: Returns full matched string (same as `m[0]`).
   - `m.Target(): String`: Returns original target string searched.
   - `m.Regex(): Regex`: Returns compiled Regex object that produced this match.
@@ -602,5 +664,68 @@ if b is Error:
     if sig is signal::Signal:
         print "Interrupted by ", sig, "\n"
 ```
+
+---
+
+### Strings Module (`strings`)
+
+The built-in `strings` module provides an `O(N)` mutable string builder and string-joining helper.
+
+```python
+import strings
+```
+
+#### Structs & Functions
+- **`strings::Builder(): strings::Builder`**: Constructs an empty mutable string builder (implements `Show`).
+  - `WriteString(s: String): ()`: Appends `s` to the builder buffer.
+  - `WriteByte(b: Int): () | Error`: Appends a single byte (`0`–`255`), returning an `Error` if out of range.
+  - `WriteRune(cp: Int): () | Error`: Appends a Unicode scalar value (`0`–`0x10FFFF`, non-surrogate), returning an `Error` if invalid.
+  - `Len(): Int`: Returns the accumulated byte length.
+  - `String(): String | Error`: Returns the accumulated string as UTF-8, or an `Error` if buffered bytes contain invalid UTF-8.
+  - `Reset(): ()`: Clears the builder buffer for reuse.
+- **`strings::Join(parts: (Show, ...), [sep: String = ""]): String`**: Joins a finite tuple of `Show` values into a `String` using optional `sep`.
+
+---
+
+### Bytes Module (`bytes`)
+
+The built-in `bytes` module provides an `O(N)` mutable byte buffer.
+
+```python
+import bytes
+```
+
+#### Structs & Constructors
+- **`bytes::Buffer([init: Bytes | String]): bytes::Buffer`**: Constructs a mutable byte buffer optionally seeded with `init` (implements `Show`).
+  - `Write(b: Bytes): Int`: Appends byte sequence `b` and returns `b.Len()`.
+  - `WriteByte(b: Int): () | Error`: Appends a single byte (`0`–`255`), returning an `Error` if out of range.
+  - `WriteString(s: String): Int`: Appends UTF-8 bytes of `s` and returns bytes written.
+  - `Len(): Int`: Returns the accumulated byte count.
+  - `Bytes(): Bytes`: Returns an immutable `Bytes` snapshot of the buffer contents.
+  - `String(): String | Error`: Decodes buffered bytes as UTF-8, returning an `Error` if invalid UTF-8.
+  - `Reset(): ()`: Clears the buffer contents.
+
+---
+
+### Math Module (`math`)
+
+The built-in `math` module provides IEEE 754 constants/predicates, polymorphic numeric bounds, and floating-point math functions.
+
+```python
+import math
+```
+
+#### Constants & Functions
+- **Constants**: `math::Pi: Float`, `math::E: Float`
+- **IEEE 754 Specials & Predicates**:
+  - `math::NaN(): Float`, `math::Inf([sign: Int = 1]): Float`
+  - `math::IsNaN(x: Float): Bool`, `math::IsInf(x: Float, [sign: Int = 0]): Bool`, `math::IsFinite(x: Float): Bool`
+- **Numeric Bounds (`Int` or `Float`, matching argument types; no mixed `Int`/`Float`)**:
+  - `math::Abs(x: Int): Int` / `math::Abs(x: Float): Float`
+  - `math::Min(a: Int, b: Int): Int` / `math::Min(a: Float, b: Float): Float`
+  - `math::Max(a: Int, b: Int): Int` / `math::Max(a: Float, b: Float): Float`
+- **Rounding & Transcendental (`Float`)**:
+  - Unary (`(Float) -> Float`): `Floor`, `Ceil`, `Round`, `Trunc`, `Sqrt`, `Cbrt`, `Exp`, `Log`, `Log10`, `Log2`, `Sin`, `Cos`, `Tan`, `Asin`, `Acos`, `Atan`
+  - Binary (`(Float, Float) -> Float`): `Pow`, `Atan2`, `Hypot`, `Mod`
 
 
