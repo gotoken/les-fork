@@ -845,25 +845,25 @@ wGlobal: bufio::Writer = Stdout
 func TestOrdinaryExportedFunctionTypeAnnotationNotUnwrapped(t *testing.T) {
 	tempDir := t.TempDir()
 
-	mathCode := `
+	arithCode := `
 def Add(a: Int, b: Int): Int:
     a + b
 `
-	mathPath := filepath.Join(tempDir, "math.les")
-	if err := os.WriteFile(mathPath, []byte(mathCode), 0644); err != nil {
-		t.Fatalf("failed to write math.les: %v", err)
+	arithPath := filepath.Join(tempDir, "arith.les")
+	if err := os.WriteFile(arithPath, []byte(arithCode), 0644); err != nil {
+		t.Fatalf("failed to write arith.les: %v", err)
 	}
 
 	loader := NewFileModuleLoader(tempDir)
 	inf := NewInferencer()
 	inf.SetModuleLoader(loader.Load)
 
-	// An annotation referencing math::Add should be the function type (Int, Int) -> Int,
+	// An annotation referencing arith::Add should be the function type (Int, Int) -> Int,
 	// NOT unwrapped to its return type Int!
 	testCode := `
-import math
+import arith
 
-fn: math::Add = math::Add
+fn: arith::Add = arith::Add
 res: Int = fn(10, 20)
 `
 	prog := parser.NewParser(lexer.NewLexer(testCode)).ParseProgram()
@@ -871,11 +871,11 @@ res: Int = fn(10, 20)
 		t.Fatalf("unexpected type error when using exported function type annotation: %v", err)
 	}
 
-	// Verify that annotating an Int with math::Add fails because math::Add is a function type, not Int
+	// Verify that annotating an Int with arith::Add fails because arith::Add is a function type, not Int
 	testMismatchCode := `
-import math
+import arith
 
-notInt: math::Add = 42
+notInt: arith::Add = 42
 `
 	progMismatch := parser.NewParser(lexer.NewLexer(testMismatchCode)).ParseProgram()
 	infMismatch := NewInferencer()

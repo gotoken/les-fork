@@ -1,13 +1,16 @@
 package types
 
 var builtinModuleFactories = map[string]func(alias string) *ModuleType{
-	"io":     makeIOModuleType,
-	"bufio":  makeBufioModuleType,
-	"time":   makeTimeModuleType,
-	"rand":   makeRandModuleType,
-	"os":     makeOsModuleType,
-	"term":   makeTermModuleType,
-	"signal": makeSignalModuleType,
+	"io":      makeIOModuleType,
+	"bufio":   makeBufioModuleType,
+	"time":    makeTimeModuleType,
+	"rand":    makeRandModuleType,
+	"os":      makeOsModuleType,
+	"term":    makeTermModuleType,
+	"signal":  makeSignalModuleType,
+	"strings": makeStringsModuleType,
+	"bytes":   makeBytesModuleType,
+	"math":    makeMathModuleType,
 }
 
 // NewBuiltinModuleType constructs a fresh ModuleType for a known built-in module, or returns nil.
@@ -246,5 +249,218 @@ func makeSignalModuleType(alias string) *ModuleType {
 		Types: map[string]Type{
 			"Signal": signalStruct,
 		},
+	}
+}
+
+func makeStringsModuleType(alias string) *ModuleType {
+	if alias == "" {
+		alias = "strings"
+	}
+	showStrMethod := &FuncType{
+		Arg: &TupleType{Elems: []Type{}},
+		Ret: TypeString,
+	}
+	voidMethod := &FuncType{
+		Arg: &TupleType{Elems: []Type{}},
+		Ret: &TupleType{Elems: []Type{}},
+	}
+	builderStruct := &StructType{
+		Name: "strings.Builder",
+		Methods: map[string]*FuncType{
+			"WriteString": {
+				Arg: &TupleType{Elems: []Type{TypeString}},
+				Ret: &TupleType{Elems: []Type{}},
+			},
+			"WriteByte": {
+				Arg: &TupleType{Elems: []Type{TypeInt}},
+				Ret: NewUnionType(&TupleType{Elems: []Type{}}, BuiltinErrorIface),
+			},
+			"WriteRune": {
+				Arg: &TupleType{Elems: []Type{TypeInt}},
+				Ret: NewUnionType(&TupleType{Elems: []Type{}}, BuiltinErrorIface),
+			},
+			"Len": {
+				Arg: &TupleType{Elems: []Type{}},
+				Ret: TypeInt,
+			},
+			"String": {
+				Arg: &TupleType{Elems: []Type{}},
+				Ret: NewUnionType(TypeString, BuiltinErrorIface),
+			},
+			"Reset":   voidMethod,
+			"Inspect": showStrMethod,
+			"Type":    showStrMethod,
+		},
+	}
+	return &ModuleType{
+		Name: alias,
+		Exports: map[string]Type{
+			"Builder": &FuncType{
+				Arg: &TupleType{Elems: []Type{}},
+				Ret: builderStruct,
+			},
+			"Join": &FuncType{
+				Arg: &TupleType{Elems: []Type{
+					&TupleType{Elems: []Type{BuiltinShowIface}, IsVariadic: true},
+					TypeString,
+				}},
+				MinArity: 1,
+				MaxArity: 2,
+				Ret:      TypeString,
+			},
+		},
+		Types: map[string]Type{
+			"Builder": builderStruct,
+		},
+	}
+}
+
+func makeBytesModuleType(alias string) *ModuleType {
+	if alias == "" {
+		alias = "bytes"
+	}
+	showStrMethod := &FuncType{
+		Arg: &TupleType{Elems: []Type{}},
+		Ret: TypeString,
+	}
+	voidMethod := &FuncType{
+		Arg: &TupleType{Elems: []Type{}},
+		Ret: &TupleType{Elems: []Type{}},
+	}
+	bufferStruct := &StructType{
+		Name: "bytes.Buffer",
+		Methods: map[string]*FuncType{
+			"Write": {
+				Arg: &TupleType{Elems: []Type{TypeBytes}},
+				Ret: TypeInt,
+			},
+			"WriteByte": {
+				Arg: &TupleType{Elems: []Type{TypeInt}},
+				Ret: NewUnionType(&TupleType{Elems: []Type{}}, BuiltinErrorIface),
+			},
+			"WriteString": {
+				Arg: &TupleType{Elems: []Type{TypeString}},
+				Ret: TypeInt,
+			},
+			"Len": {
+				Arg: &TupleType{Elems: []Type{}},
+				Ret: TypeInt,
+			},
+			"Bytes": {
+				Arg: &TupleType{Elems: []Type{}},
+				Ret: TypeBytes,
+			},
+			"String": {
+				Arg: &TupleType{Elems: []Type{}},
+				Ret: NewUnionType(TypeString, BuiltinErrorIface),
+			},
+			"Reset":   voidMethod,
+			"Inspect": showStrMethod,
+			"Type":    showStrMethod,
+		},
+	}
+	return &ModuleType{
+		Name: alias,
+		Exports: map[string]Type{
+			"Buffer": &FuncType{
+				Arg:      &TupleType{Elems: []Type{NewUnionType(TypeBytes, TypeString)}},
+				MinArity: 0,
+				MaxArity: 1,
+				Ret:      bufferStruct,
+			},
+		},
+		Types: map[string]Type{
+			"Buffer": bufferStruct,
+		},
+	}
+}
+
+func makeMathModuleType(alias string) *ModuleType {
+	if alias == "" {
+		alias = "math"
+	}
+	unaryFloat := &FuncType{
+		Arg: &TupleType{Elems: []Type{TypeFloat}},
+		Ret: TypeFloat,
+	}
+	binaryFloat := &FuncType{
+		Arg: &TupleType{Elems: []Type{TypeFloat, TypeFloat}},
+		Ret: TypeFloat,
+	}
+	intUnary := &FuncType{
+		Arg: &TupleType{Elems: []Type{TypeInt}},
+		Ret: TypeInt,
+	}
+	intBinary := &FuncType{
+		Arg: &TupleType{Elems: []Type{TypeInt, TypeInt}},
+		Ret: TypeInt,
+	}
+	numUnion := NewUnionType(TypeInt, TypeFloat)
+	numericUnary := &FuncType{
+		Arg:           &TupleType{Elems: []Type{numUnion}},
+		Ret:           numUnion,
+		OverloadUnion: "(Int) -> Int | (Float) -> Float",
+		Overloads:     []*FuncType{intUnary, unaryFloat},
+	}
+	numericBinary := &FuncType{
+		Arg:           &TupleType{Elems: []Type{numUnion, numUnion}},
+		Ret:           numUnion,
+		OverloadUnion: "(Int, Int) -> Int | (Float, Float) -> Float",
+		Overloads:     []*FuncType{intBinary, binaryFloat},
+	}
+	return &ModuleType{
+		Name: alias,
+		Exports: map[string]Type{
+			"Pi": TypeFloat,
+			"E":  TypeFloat,
+			"NaN": &FuncType{
+				Arg: &TupleType{Elems: []Type{}},
+				Ret: TypeFloat,
+			},
+			"Inf": &FuncType{
+				Arg:      &TupleType{Elems: []Type{TypeInt}},
+				MinArity: 0,
+				MaxArity: 1,
+				Ret:      TypeFloat,
+			},
+			"IsNaN": &FuncType{
+				Arg: &TupleType{Elems: []Type{TypeFloat}},
+				Ret: TypeBool,
+			},
+			"IsInf": &FuncType{
+				Arg:      &TupleType{Elems: []Type{TypeFloat, TypeInt}},
+				MinArity: 1,
+				MaxArity: 2,
+				Ret:      TypeBool,
+			},
+			"IsFinite": &FuncType{
+				Arg: &TupleType{Elems: []Type{TypeFloat}},
+				Ret: TypeBool,
+			},
+			"Abs":   numericUnary,
+			"Min":   numericBinary,
+			"Max":   numericBinary,
+			"Floor": unaryFloat,
+			"Ceil":  unaryFloat,
+			"Round": unaryFloat,
+			"Trunc": unaryFloat,
+			"Sqrt":  unaryFloat,
+			"Cbrt":  unaryFloat,
+			"Exp":   unaryFloat,
+			"Log":   unaryFloat,
+			"Log10": unaryFloat,
+			"Log2":  unaryFloat,
+			"Sin":   unaryFloat,
+			"Cos":   unaryFloat,
+			"Tan":   unaryFloat,
+			"Asin":  unaryFloat,
+			"Acos":  unaryFloat,
+			"Atan":  unaryFloat,
+			"Pow":   binaryFloat,
+			"Atan2": binaryFloat,
+			"Hypot": binaryFloat,
+			"Mod":   binaryFloat,
+		},
+		Types: map[string]Type{},
 	}
 }

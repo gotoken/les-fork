@@ -77,6 +77,7 @@ type evalControl struct {
 	wakeCh     chan struct{}
 	caughtMask uint32
 	pending    []signalKind
+	errorDef   *StructDefValue
 }
 
 func newEvalControl() *evalControl {

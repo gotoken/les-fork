@@ -6,6 +6,7 @@ import (
 	"io"
 	"math"
 	"math/big"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -53,6 +54,7 @@ func NewEvaluator() *Evaluator {
 		ctrl:        ctrl,
 	}
 	ev.initErrorStructDef()
+	ctrl.errorDef = ev.errorStructDef
 	ev.initIOModule()
 	ev.initBufioModule()
 	ev.initTimeModule()
@@ -60,6 +62,9 @@ func NewEvaluator() *Evaluator {
 	ev.initOSModule()
 	ev.initTermModule()
 	ev.initSignalModule()
+	ev.initStringsModule()
+	ev.initBytesModule()
+	ev.initMathModule()
 	ev.registerBuiltins()
 	return ev
 }
@@ -379,6 +384,84 @@ func (ev *Evaluator) registerBuiltins() {
 				flags = string(fs)
 			}
 			return CompileRegex(string(ps), flags)
+		},
+	})
+
+	// Built-in TryRegex constructor: (pattern: String, [flags: String]) -> Regex | Error
+	ev.builtinsEnv.Set("TryRegex", &BuiltinFunc{
+		Name:     "TryRegex",
+		FuncType: types.BuiltinTryRegexFuncType,
+		Fn: func(args []Value) (Value, error) {
+			if len(args) < 1 || len(args) > 2 {
+				return nil, fmt.Errorf("TryRegex takes 1 or 2 arguments, got %d", len(args))
+			}
+			ps, err := expectStringArg(args, 0, "TryRegex")
+			if err != nil {
+				return nil, err
+			}
+			flags := ""
+			if len(args) == 2 {
+				fs, err := expectStringArg(args, 1, "TryRegex")
+				if err != nil {
+					return nil, err
+				}
+				flags = fs
+			}
+			rv, err := CompileRegex(ps, flags)
+			if err != nil {
+				return ev.newErrorValue(err.Error()), nil
+			}
+			return rv, nil
+		},
+	})
+
+	// Built-in RegexEscape: (s: String) -> String
+	ev.builtinsEnv.Set("RegexEscape", &BuiltinFunc{
+		Name:     "RegexEscape",
+		FuncType: types.BuiltinRegexEscapeFuncType,
+		Fn: func(args []Value) (Value, error) {
+			if len(args) != 1 {
+				return nil, fmt.Errorf("RegexEscape takes 1 argument, got %d", len(args))
+			}
+			s, err := expectStringArg(args, 0, "RegexEscape")
+			if err != nil {
+				return nil, err
+			}
+			return StringValue(regexp.QuoteMeta(s)), nil
+		},
+	})
+
+	// Built-in Dict constructor: ([entries: ((K, V), ...)]) -> {K: V}
+	ev.builtinsEnv.Set("Dict", &BuiltinFunc{
+		Name:     "Dict",
+		FuncType: types.BuiltinDictFuncType,
+		Fn: func(args []Value) (Value, error) {
+			if len(args) > 1 {
+				return nil, fmt.Errorf("Dict expects 0 or 1 argument, got %d", len(args))
+			}
+			if len(args) == 0 {
+				return NewDictValue(nil), nil
+			}
+			tv, ok := Force(args[0]).(*TupleValue)
+			if !ok {
+				return nil, fmt.Errorf("Dict entries argument must be Tuple, got %s", typeNameOf(Force(args[0])))
+			}
+			if tv.IsVariadic {
+				return nil, fmt.Errorf("Dict entries tuple cannot be infinite")
+			}
+			entries := make(map[DictKey]Value, len(tv.Elements))
+			kv := make(map[DictKey]Value, len(tv.Elements))
+			for i, el := range tv.Elements {
+				pair, ok := Force(el).(*TupleValue)
+				if !ok || pair.IsVariadic || len(pair.Elements) != 2 {
+					return nil, fmt.Errorf("Dict entry %d must be a 2-element (key, value) tuple", i)
+				}
+				kVal := Force(pair.Elements[0])
+				dk := MakeDictKey(kVal)
+				entries[dk] = pair.Elements[1]
+				kv[dk] = kVal
+			}
+			return NewDictValue(entries, kv), nil
 		},
 	})
 
@@ -2413,6 +2496,14 @@ func (env *Environment) evalBlock(body []ast.Stmt) (Value, error) {
 
 func (env *Environment) invokeClosure(fn *Closure, argValues []Value, optBlock ...Value) (val Value, err error) {
 	callEnv := NewEnvironment(fn.Env)
+	if env != nil {
+		callEnv.callDepth = env.callDepth + 1
+	} else {
+		callEnv.callDepth = 1
+	}
+	if callEnv.callDepth > maxCallDepth {
+		return nil, fmt.Errorf("maximum call depth exceeded (%d)", maxCallDepth)
+	}
 	callEnv.extendTypeBindings(fn.typeParamsRep.ParamIDs(), fn.typeArgsRep)
 	var myCallID uint64
 
@@ -2778,7 +2869,7 @@ func (env *Environment) evalExpr(expr ast.Expr) (Value, error) {
 
 	case *ast.MemberAccessExpr:
 		targetVal := Force(NewThunk(e.Target, env))
-		return evalMemberOnValue(targetVal, e.Member)
+		return evalMemberOnValue(targetVal, e.Member, env)
 
 	case *ast.NamedArgExpr:
 		return env.evalExpr(e.Value)
@@ -2931,7 +3022,7 @@ func (env *Environment) evalExpr(expr ast.Expr) (Value, error) {
 	}
 }
 
-func evalMemberOnValue(targetVal Value, member string) (Value, error) {
+func evalMemberOnValue(targetVal Value, member string, optEnv ...*Environment) (Value, error) {
 	if si, ok := targetVal.(*StructInstance); ok {
 		memVal, err := si.LookupMember(member)
 		if err == nil {
@@ -2949,7 +3040,7 @@ func evalMemberOnValue(targetVal Value, member string) (Value, error) {
 		}
 		return memVal, err
 	}
-	return lookupBuiltinMember(targetVal, member)
+	return lookupBuiltinMember(targetVal, member, optEnv...)
 }
 
 func (env *Environment) evalIndexOnValue(targetVal Value, idxExpr ast.Expr, typeArg string) (Value, error) {
@@ -3000,22 +3091,7 @@ func (env *Environment) evalIndexOnValue(targetVal Value, idxExpr ast.Expr, type
 		}
 		return t.Elements[idx], nil
 	case StringValue:
-		i, ok := idxVal.(IntValue)
-		if !ok {
-			return nil, fmt.Errorf("string index must be Int, got %v", idxVal)
-		}
-		runes := []rune(string(t))
-		idx, ok := i.ToInt()
-		if !ok {
-			return nil, fmt.Errorf("string index out of bounds: %s (len %d)", i.String(), len(runes))
-		}
-		if idx < 0 {
-			idx = len(runes) + idx
-		}
-		if idx < 0 || idx >= len(runes) {
-			return nil, fmt.Errorf("string index out of bounds: %s (len %d)", i.String(), len(runes))
-		}
-		return StringValue(string(runes[idx])), nil
+		return indexStringRune(string(t), idxVal)
 	case BytesValue:
 		i, ok := idxVal.(IntValue)
 		if !ok {
@@ -3196,9 +3272,9 @@ func (env *Environment) evalOptionalChainExpr(e *ast.OptionalChainExpr) (Value, 
 			if stop {
 				return forced, nil
 			}
-			curVal, err = evalMemberOnValue(forced, s.Member)
+			curVal, err = evalMemberOnValue(forced, s.Member, env)
 		case *ast.MemberAccessExpr:
-			curVal, err = evalMemberOnValue(Force(curVal), s.Member)
+			curVal, err = evalMemberOnValue(Force(curVal), s.Member, env)
 		case *ast.SafeIndexExpr:
 			forced, stop := isShortCircuitValue(curVal, env)
 			if stop {
@@ -3962,6 +4038,23 @@ type eqPair struct {
 	p2 any
 }
 
+func valuesEqualWithVisited(left, right Value, visitedPairs map[eqPair]bool, depth int) (bool, error) {
+	eqVal, err := evalBinaryWithVisited("==", left, right, visitedPairs, depth)
+	if err != nil {
+		errMsg := err.Error()
+		if strings.HasPrefix(errMsg, "unsupported binary operation") ||
+			(typeNameOf(left) != typeNameOf(right) && strings.Contains(errMsg, "cannot access member '=='")) {
+			return false, nil
+		}
+		return false, err
+	}
+	b, ok := eqVal.(BoolValue)
+	if !ok {
+		return false, fmt.Errorf("== operator must return Bool, got %v", eqVal)
+	}
+	return bool(b), nil
+}
+
 func evalBinary(op string, left, right Value) (Value, error) {
 	return evalBinaryWithVisited(op, left, right, make(map[eqPair]bool), 0)
 }
@@ -4026,6 +4119,37 @@ func evalBinaryWithVisited(op string, left, right Value, visitedPairs map[eqPair
 					return nil, err
 				}
 				if b, ok := eqVal.(BoolValue); !ok || !bool(b) {
+					return BoolValue(false), nil
+				}
+			}
+			return BoolValue(true), nil
+		}
+	}
+
+	// Dict equality (structural key-value comparison)
+	if ld, ok := left.(*DictValue); ok && op == "==" {
+		if rd, ok := right.(*DictValue); ok {
+			if len(ld.Entries) != len(rd.Entries) {
+				return BoolValue(false), nil
+			}
+			pair := eqPair{p1: ld, p2: rd}
+			revPair := eqPair{p1: rd, p2: ld}
+			if visitedPairs[pair] || visitedPairs[revPair] || depth > maxInspectDepth {
+				return BoolValue(true), nil
+			}
+			visitedPairs[pair] = true
+			defer delete(visitedPairs, pair)
+
+			for dk, lv := range ld.Entries {
+				rv, exists := rd.Entries[dk]
+				if !exists {
+					return BoolValue(false), nil
+				}
+				eq, err := valuesEqualWithVisited(Force(lv), Force(rv), visitedPairs, depth+1)
+				if err != nil {
+					return nil, err
+				}
+				if !eq {
 					return BoolValue(false), nil
 				}
 			}
@@ -4174,6 +4298,8 @@ func evalBinaryWithVisited(op string, left, right Value, visitedPairs map[eqPair
 	// Match equality
 	if lm, ok := left.(*MatchValue); ok {
 		if rm, ok := right.(*MatchValue); ok {
+			lm.EnsureSpans()
+			rm.EnsureSpans()
 			eq := lm.Target == rm.Target && lm.Regex.Pattern == rm.Regex.Pattern && lm.Regex.Flags == rm.Regex.Flags && len(lm.Spans) == len(rm.Spans)
 			if eq {
 				for i := range lm.Spans {
@@ -4278,7 +4404,11 @@ func inspectString(s string) string {
 	return sb.String()
 }
 
-func lookupBuiltinMember(val Value, member string) (Value, error) {
+func lookupBuiltinMember(val Value, member string, optEnv ...*Environment) (Value, error) {
+	var env *Environment
+	if len(optEnv) > 0 {
+		env = optEnv[0]
+	}
 	if member == "Inspect" {
 		return &BuiltinFunc{
 			Name: "Inspect",
@@ -4322,7 +4452,7 @@ func lookupBuiltinMember(val Value, member string) (Value, error) {
 					if len(args) != 0 {
 						return nil, fmt.Errorf("Len() takes 0 arguments, got %d", len(args))
 					}
-					return NewIntValue(int64(len([]rune(string(v))))), nil
+					return NewIntValue(int64(utf8.RuneCountInString(string(v)))), nil
 				},
 			}, nil
 		case BytesValue:
@@ -4413,6 +4543,27 @@ func lookupBuiltinMember(val Value, member string) (Value, error) {
 				},
 			}
 			if sig, ok := types.LookupBuiltinTypeMethod(types.TypeInt, "Chr"); ok {
+				bf.FuncType = sig
+			}
+			return bf, nil
+		}
+	}
+	if member == "TryChr" {
+		if iv, ok := val.(IntValue); ok {
+			bf := &BuiltinFunc{
+				Name: "TryChr",
+				Fn: func(args []Value) (Value, error) {
+					if len(args) != 0 {
+						return nil, fmt.Errorf("TryChr() takes 0 arguments, got %d", len(args))
+					}
+					n, ok := iv.Int64()
+					if !ok || n < 0 || n > 0x10FFFF || (n >= 0xD800 && n <= 0xDFFF) {
+						return newSimpleError(env, fmt.Sprintf("TryChr() code point %s out of valid Unicode range", iv.String())), nil
+					}
+					return StringValue(string(rune(n))), nil
+				},
+			}
+			if sig, ok := types.LookupBuiltinTypeMethod(types.TypeInt, "TryChr"); ok {
 				bf.FuncType = sig
 			}
 			return bf, nil
@@ -4777,6 +4928,45 @@ func lookupBuiltinMember(val Value, member string) (Value, error) {
 				},
 			}
 			if sig, ok := types.LookupBuiltinTypeMethod(types.TypeFloat, "IsFinite"); ok {
+				bf.FuncType = sig
+			}
+			return bf, nil
+		}
+	}
+	if member == "Format" {
+		if fv, ok := val.(FloatValue); ok {
+			bf := &BuiltinFunc{
+				Name: "Format",
+				Fn: func(args []Value) (Value, error) {
+					if len(args) > 2 {
+						return nil, fmt.Errorf("Format() takes at most 2 arguments, got %d", len(args))
+					}
+					verb := "g"
+					prec := -1
+					if len(args) >= 1 {
+						v, err := expectStringArg(args, 0, "Format")
+						if err != nil {
+							return nil, err
+						}
+						verb = v
+					}
+					if len(args) == 2 {
+						p, err := expectIntArg(args, 1, "Format")
+						if err != nil {
+							return nil, err
+						}
+						prec = p
+					}
+					if len(verb) != 1 || !strings.ContainsRune("eEfgG", rune(verb[0])) {
+						return nil, fmt.Errorf("Format() unsupported verb %q (supported: e, E, f, g, G)", verb)
+					}
+					if prec < -1 || prec > 10000 {
+						return nil, fmt.Errorf("Format() precision out of range (-1..10000): %d", prec)
+					}
+					return StringValue(strconv.FormatFloat(float64(fv), verb[0], prec, 64)), nil
+				},
+			}
+			if sig, ok := types.LookupBuiltinTypeMethod(types.TypeFloat, "Format"); ok {
 				bf.FuncType = sig
 			}
 			return bf, nil
@@ -5285,23 +5475,7 @@ func lookupBuiltinMember(val Value, member string) (Value, error) {
 					if len(args) != 1 {
 						return nil, fmt.Errorf("[] takes 1 argument, got %d", len(args))
 					}
-					idxVal := Force(args[0])
-					i, ok := idxVal.(IntValue)
-					if !ok {
-						return nil, fmt.Errorf("string index must be Int, got %v", idxVal)
-					}
-					runes := []rune(string(t))
-					idx, ok := i.ToInt()
-					if !ok {
-						return nil, fmt.Errorf("string index out of bounds: %s (len %d)", i.String(), len(runes))
-					}
-					if idx < 0 {
-						idx = len(runes) + idx
-					}
-					if idx < 0 || idx >= len(runes) {
-						return nil, fmt.Errorf("string index out of bounds: %s (len %d)", i.String(), len(runes))
-					}
-					return StringValue(string(runes[idx])), nil
+					return indexStringRune(string(t), Force(args[0]))
 				},
 			}
 			if sig, ok := types.LookupBuiltinTypeMethod(types.TypeString, "[]"); ok {
@@ -5474,6 +5648,28 @@ func lookupBuiltinMember(val Value, member string) (Value, error) {
 				},
 			}
 			if sig, ok := types.LookupBuiltinTypeMethod(types.TypeRegex, "Match"); ok {
+				bf.FuncType = sig
+			}
+			return bf, nil
+		case "MatchAt":
+			bf := &BuiltinFunc{
+				Name: "MatchAt",
+				Fn: func(args []Value) (Value, error) {
+					if len(args) != 2 {
+						return nil, fmt.Errorf("MatchAt takes 2 arguments, got %d", len(args))
+					}
+					sv, err := expectStringArg(args, 0, "MatchAt")
+					if err != nil {
+						return nil, err
+					}
+					off, err := expectIntArg(args, 1, "MatchAt")
+					if err != nil {
+						return nil, err
+					}
+					return rv.ExecMatchAt(sv, off)
+				},
+			}
+			if sig, ok := types.LookupBuiltinTypeMethod(types.TypeRegex, "MatchAt"); ok {
 				bf.FuncType = sig
 			}
 			return bf, nil
@@ -5732,170 +5928,17 @@ func lookupBuiltinMember(val Value, member string) (Value, error) {
 			}
 			return bf, nil
 		case "Start":
-			bf := &BuiltinFunc{
-				Name: "Start",
-				Fn: func(args []Value) (Value, error) {
-					if len(args) > 1 {
-						return nil, fmt.Errorf("Start takes at most 1 argument, got %d", len(args))
-					}
-					idx := 0
-					if len(args) == 1 {
-						kVal := Force(args[0])
-						if iv, ok := kVal.(IntValue); ok {
-							i64, ok := iv.ToInt()
-							if !ok {
-								return NewIntValue(-1), nil
-							}
-							idx = i64
-						} else if sv, ok := kVal.(StringValue); ok {
-							found := false
-							firstMatchIdx := -1
-							for i, name := range mv.Regex.Re.SubexpNames() {
-								if name != "" && name == string(sv) {
-									if firstMatchIdx == -1 {
-										firstMatchIdx = i
-									}
-									if i < len(mv.Spans) && mv.Spans[i][0] != -1 {
-										idx = i
-										found = true
-										break
-									}
-								}
-							}
-							if !found {
-								if firstMatchIdx != -1 {
-									idx = firstMatchIdx
-								} else {
-									return NewIntValue(-1), nil
-								}
-							}
-						} else {
-							return nil, fmt.Errorf("Start argument must be Int or String, got %s", typeNameOf(kVal))
-						}
-					}
-					if idx < 0 {
-						idx = len(mv.Spans) + idx
-					}
-					if idx < 0 || idx >= len(mv.Spans) {
-						return NewIntValue(-1), nil
-					}
-					return NewIntValue(int64(mv.Spans[idx][0])), nil
-				},
-			}
-			if sig, ok := types.LookupBuiltinTypeMethod(types.TypeMatch, "Start"); ok {
-				bf.FuncType = sig
-			}
-			return bf, nil
+			return matchSpanMethod(mv, "Start", false, "Start"), nil
 		case "End":
-			bf := &BuiltinFunc{
-				Name: "End",
-				Fn: func(args []Value) (Value, error) {
-					if len(args) > 1 {
-						return nil, fmt.Errorf("End takes at most 1 argument, got %d", len(args))
-					}
-					idx := 0
-					if len(args) == 1 {
-						kVal := Force(args[0])
-						if iv, ok := kVal.(IntValue); ok {
-							i64, ok := iv.ToInt()
-							if !ok {
-								return NewIntValue(-1), nil
-							}
-							idx = i64
-						} else if sv, ok := kVal.(StringValue); ok {
-							found := false
-							firstMatchIdx := -1
-							for i, name := range mv.Regex.Re.SubexpNames() {
-								if name != "" && name == string(sv) {
-									if firstMatchIdx == -1 {
-										firstMatchIdx = i
-									}
-									if i < len(mv.Spans) && mv.Spans[i][0] != -1 {
-										idx = i
-										found = true
-										break
-									}
-								}
-							}
-							if !found {
-								if firstMatchIdx != -1 {
-									idx = firstMatchIdx
-								} else {
-									return NewIntValue(-1), nil
-								}
-							}
-						} else {
-							return nil, fmt.Errorf("End argument must be Int or String, got %s", typeNameOf(kVal))
-						}
-					}
-					if idx < 0 {
-						idx = len(mv.Spans) + idx
-					}
-					if idx < 0 || idx >= len(mv.Spans) {
-						return NewIntValue(-1), nil
-					}
-					return NewIntValue(int64(mv.Spans[idx][1])), nil
-				},
-			}
-			if sig, ok := types.LookupBuiltinTypeMethod(types.TypeMatch, "End"); ok {
-				bf.FuncType = sig
-			}
-			return bf, nil
+			return matchSpanMethod(mv, "End", false, "End"), nil
 		case "Span":
-			bf := &BuiltinFunc{
-				Name: "Span",
-				Fn: func(args []Value) (Value, error) {
-					if len(args) > 1 {
-						return nil, fmt.Errorf("Span takes at most 1 argument, got %d", len(args))
-					}
-					idx := 0
-					if len(args) == 1 {
-						kVal := Force(args[0])
-						if iv, ok := kVal.(IntValue); ok {
-							i64, ok := iv.ToInt()
-							if !ok {
-								return &TupleValue{Elements: []Value{NewIntValue(-1), NewIntValue(-1)}}, nil
-							}
-							idx = i64
-						} else if sv, ok := kVal.(StringValue); ok {
-							found := false
-							firstMatchIdx := -1
-							for i, name := range mv.Regex.Re.SubexpNames() {
-								if name != "" && name == string(sv) {
-									if firstMatchIdx == -1 {
-										firstMatchIdx = i
-									}
-									if i < len(mv.Spans) && mv.Spans[i][0] != -1 {
-										idx = i
-										found = true
-										break
-									}
-								}
-							}
-							if !found {
-								if firstMatchIdx != -1 {
-									idx = firstMatchIdx
-								} else {
-									return &TupleValue{Elements: []Value{NewIntValue(-1), NewIntValue(-1)}}, nil
-								}
-							}
-						} else {
-							return nil, fmt.Errorf("Span argument must be Int or String, got %s", typeNameOf(kVal))
-						}
-					}
-					if idx < 0 {
-						idx = len(mv.Spans) + idx
-					}
-					if idx < 0 || idx >= len(mv.Spans) {
-						return &TupleValue{Elements: []Value{NewIntValue(-1), NewIntValue(-1)}}, nil
-					}
-					return &TupleValue{Elements: []Value{NewIntValue(int64(mv.Spans[idx][0])), NewIntValue(int64(mv.Spans[idx][1]))}}, nil
-				},
-			}
-			if sig, ok := types.LookupBuiltinTypeMethod(types.TypeMatch, "Span"); ok {
-				bf.FuncType = sig
-			}
-			return bf, nil
+			return matchSpanMethod(mv, "Span", false, "Span"), nil
+		case "ByteStart":
+			return matchSpanMethod(mv, "ByteStart", true, "Start"), nil
+		case "ByteEnd":
+			return matchSpanMethod(mv, "ByteEnd", true, "End"), nil
+		case "ByteSpan":
+			return matchSpanMethod(mv, "ByteSpan", true, "Span"), nil
 		case "Text":
 			bf := &BuiltinFunc{
 				Name: "Text",
@@ -5978,6 +6021,25 @@ func lookupBuiltinMember(val Value, member string) (Value, error) {
 				bf.FuncType = sig
 			}
 			return bf, nil
+		}
+	}
+
+	switch v := val.(type) {
+	case StringValue:
+		if fnVal, ok := lookupStringMethod(v, member, env); ok {
+			return fnVal, nil
+		}
+	case BytesValue:
+		if fnVal, ok := lookupBytesMethod(v, member, env); ok {
+			return fnVal, nil
+		}
+	case *DictValue:
+		if fnVal, ok := lookupDictMethod(v, member, typeOfVal(val)); ok {
+			return fnVal, nil
+		}
+	case *TupleValue:
+		if fnVal, ok := lookupTupleMethod(v, member, typeOfVal(val), env); ok {
+			return fnVal, nil
 		}
 	}
 
@@ -6878,7 +6940,7 @@ func valueImplementsInterfaceValue(val Value, iface *InterfaceDefValue, env *Env
 		if si, ok := val.(*StructInstance); ok {
 			memberVal, err = si.LookupMember(mName)
 		} else {
-			memberVal, err = lookupBuiltinMember(val, mName)
+			memberVal, err = lookupBuiltinMember(val, mName, env)
 		}
 		if err != nil {
 			return false

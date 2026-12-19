@@ -512,8 +512,9 @@ type breakTargetCtx struct {
 type Inferencer struct {
 	nextVarID    int
 	scope        *Scope
-	modules      map[string]*ModuleType
-	moduleLoader func(path string) (*ModuleType, error)
+	modules           map[string]*ModuleType
+	registeredModules map[string]bool
+	moduleLoader      func(path string) (*ModuleType, error)
 	ExprTypes    map[ast.Expr]Type
 	StmtTypes    map[ast.Stmt]Type
 	// CallTypeArgs holds the type arguments inferred for calls of generic
@@ -529,8 +530,11 @@ type Inferencer struct {
 	SkipFieldScope map[ast.Expr]bool
 	// TypeAppExprs marks IndexExpr callees that represent explicit generic
 	// type application rather than value indexing.
-	TypeAppExprs  map[*ast.IndexExpr]bool
-	filename      string
+	TypeAppExprs map[*ast.IndexExpr]bool
+	// lambdaParamTypes stores propagated parameter types for unannotated lambda
+	// parameters without mutating AST TypeAnnot strings.
+	lambdaParamTypes map[*ast.LambdaExpr][]Type
+	filename         string
 	warnUnknown   bool
 	warnRedundant bool
 	warnings      []TypeWarning
@@ -584,6 +588,35 @@ var BuiltinRegexFuncType = &FuncType{
 	MaxArity: 2,
 	Ret:      TypeRegex,
 }
+
+var BuiltinTryRegexFuncType = &FuncType{
+	Arg:      &TupleType{Elems: []Type{TypeString, TypeString}},
+	MinArity: 1,
+	MaxArity: 2,
+	Ret:      NewUnionType(TypeRegex, BuiltinErrorIface),
+}
+
+var BuiltinRegexEscapeFuncType = &FuncType{
+	Arg: &TupleType{Elems: []Type{TypeString}},
+	Ret: TypeString,
+}
+
+var BuiltinDictFuncType = func() *FuncType {
+	kParam := &TypeParamType{Name: "K"}
+	vParam := &TypeParamType{Name: "V"}
+	entryT := &TupleType{Elems: []Type{kParam, vParam}}
+	entriesT := &TupleType{Elems: []Type{entryT}, IsVariadic: true}
+	return &FuncType{
+		TypeParams: []TypeParamDef{
+			{Name: "K", Default: TypeUnknown},
+			{Name: "V", Default: TypeUnknown},
+		},
+		Arg:      &TupleType{Elems: []Type{entriesT}},
+		MinArity: 0,
+		MaxArity: 1,
+		Ret:      &DictType{Key: kParam, Value: vParam},
+	}
+}()
 
 var BuiltinEquatableIface = &InterfaceType{
 	Name: "Equatable",
@@ -761,6 +794,12 @@ func NewInferencer() *Inferencer {
 	_ = rootScope.Declare("gets", BuiltinGetsFuncType)
 	// Built-in Regex: (pattern: String, [flags: String]) -> Regex
 	_ = rootScope.Declare("Regex", BuiltinRegexFuncType)
+	// Built-in TryRegex: (pattern: String, [flags: String]) -> Regex | Error
+	_ = rootScope.Declare("TryRegex", BuiltinTryRegexFuncType)
+	// Built-in RegexEscape: (s: String) -> String
+	_ = rootScope.Declare("RegexEscape", BuiltinRegexEscapeFuncType)
+	// Built-in Dict: ([entries: ((K, V), ...)]) -> {K: V}
+	_ = rootScope.Declare("Dict", BuiltinDictFuncType)
 	// Built-in Args: (String, ...)
 	_ = rootScope.Declare("Args", &TupleType{
 		Elems:      []Type{TypeString},
@@ -829,14 +868,16 @@ func NewInferencer() *Inferencer {
 
 	inf := &Inferencer{
 		nextVarID:      0,
-		scope:          fileScope,
-		modules:        make(map[string]*ModuleType),
+		scope:             fileScope,
+		modules:           make(map[string]*ModuleType),
+		registeredModules: make(map[string]bool),
 		ExprTypes:      make(map[ast.Expr]Type),
 		StmtTypes:      make(map[ast.Stmt]Type),
 		CallTypeArgs:   make(map[ast.Expr][]Type),
-		SkipFieldScope: make(map[ast.Expr]bool),
-		TypeAppExprs:   make(map[*ast.IndexExpr]bool),
-		warnUnknown:    true,
+		SkipFieldScope:   make(map[ast.Expr]bool),
+		TypeAppExprs:     make(map[*ast.IndexExpr]bool),
+		lambdaParamTypes: make(map[*ast.LambdaExpr][]Type),
+		warnUnknown:      true,
 		warnRedundant:  true,
 	}
 	for name, factory := range builtinModuleFactories {
@@ -1034,6 +1075,10 @@ func (inf *Inferencer) SetModuleLoader(loader func(path string) (*ModuleType, er
 
 func (inf *Inferencer) RegisterModule(name string, mod *ModuleType) {
 	inf.modules[name] = mod
+	if inf.registeredModules == nil {
+		inf.registeredModules = make(map[string]bool)
+	}
+	inf.registeredModules[name] = true
 }
 
 func (inf *Inferencer) Scope() *Scope {
@@ -2826,6 +2871,13 @@ func (inf *Inferencer) inferOtherStmt(stmt ast.Stmt) error {
 		return nil
 
 	case *ast.ImportStmt:
+		if inf.registeredModules[s.Path] {
+			mod := inf.modules[s.Path]
+			if s.Alias != "" && mod != nil {
+				inf.modules[s.Alias] = mod
+			}
+			return nil
+		}
 		if factory, ok := builtinModuleFactories[s.Path]; ok {
 			alias := s.Alias
 			if alias == "" {
@@ -3695,6 +3747,10 @@ func (inf *Inferencer) inferExprInternal(expr ast.Expr) (Type, error) {
 		callerParamTypes := make([]Type, len(e.Params))
 		isVariadic := false
 		minArity := 0
+		var propagated []Type
+		if inf.lambdaParamTypes != nil {
+			propagated = inf.lambdaParamTypes[e]
+		}
 		for i, p := range e.Params {
 			var elemType Type = TypeUnknown
 			if p.TypeAnnot != "" {
@@ -3703,6 +3759,8 @@ func (inf *Inferencer) inferExprInternal(expr ast.Expr) (Type, error) {
 					return nil, err
 				}
 				elemType = t
+			} else if i < len(propagated) && propagated[i] != nil && propagated[i] != TypeUnknown {
+				elemType = propagated[i]
 			} else {
 				inf.addWarning(p.Pos(), "Unknown type of parameter '%s' in lambda", p.Name)
 			}
@@ -5330,6 +5388,44 @@ func canValueBeCallableType(t Type, visited map[*TypeParamType]bool) bool {
 	}
 }
 
+func (inf *Inferencer) propagateLambdaParams(lam *ast.LambdaExpr, expectedParamT Type) {
+	if lam == nil || expectedParamT == nil {
+		return
+	}
+	lamFnT, ok := expectedParamT.(*FuncType)
+	if !ok {
+		return
+	}
+	lamArgTup, isTup := lamFnT.Arg.(*TupleType)
+	if !isTup {
+		return
+	}
+	if inf.lambdaParamTypes == nil {
+		inf.lambdaParamTypes = make(map[*ast.LambdaExpr][]Type)
+	}
+	slots := inf.lambdaParamTypes[lam]
+	if len(slots) < len(lam.Params) {
+		grown := make([]Type, len(lam.Params))
+		copy(grown, slots)
+		slots = grown
+	}
+	changed := false
+	for idx := range lam.Params {
+		if lam.Params[idx].TypeAnnot == "" && idx < len(lamArgTup.Elems) {
+			elemT := lamArgTup.Elems[idx]
+			if elemT != nil && elemT != TypeUnknown && !ContainsSelfOrParam(elemT) {
+				if slots[idx] == nil || slots[idx] == TypeUnknown {
+					slots[idx] = elemT
+					changed = true
+				}
+			}
+		}
+	}
+	if changed {
+		inf.lambdaParamTypes[lam] = slots
+	}
+}
+
 func (inf *Inferencer) inferCallWithCalleeType(e ast.Expr, calleeExpr ast.Expr, callArgsOrig []ast.Expr, block *ast.BlockLiteral, calleeT Type) (Type, error) {
 	effCalleeT := calleeT
 	calleeTP, isTypeParam := calleeT.(*TypeParamType)
@@ -5627,15 +5723,7 @@ func (inf *Inferencer) inferCallWithCalleeType(e ast.Expr, calleeExpr ast.Expr, 
 						}
 						if paramT != nil {
 							subParamT := Substitute(paramT, bindings)
-							if lamFnT, ok := subParamT.(*FuncType); ok {
-								if lamArgTup, isTup := lamFnT.Arg.(*TupleType); isTup {
-									for idx := range lam.Params {
-										if lam.Params[idx].TypeAnnot == "" && idx < len(lamArgTup.Elems) && lamArgTup.Elems[idx] != TypeUnknown {
-											lam.Params[idx].TypeAnnot = lamArgTup.Elems[idx].String()
-										}
-									}
-								}
-							}
+							inf.propagateLambdaParams(lam, subParamT)
 							lamT, err := inf.inferExpr(lam)
 							if err == nil {
 								unifyTypeParams(paramT, lamT, bindings)
@@ -5692,6 +5780,57 @@ func (inf *Inferencer) inferCallWithCalleeType(e ast.Expr, calleeExpr ast.Expr, 
 		if inf.funcCtx != nil && (inf.funcCtx.fnType == fnT || (inf.funcCtx.mirrorFnType != nil && inf.funcCtx.mirrorFnType == fnT)) {
 			inf.funcCtx.selfCalled = true
 		}
+		if len(fnT.Overloads) > 0 && fnT.BlockParam == nil && block == nil {
+			argTypes := make([]Type, len(callArgsOrig))
+			for i, argExpr := range callArgsOrig {
+				argT, err := inf.inferExpr(argExpr)
+				if err != nil {
+					return nil, err
+				}
+				argTypes[i] = argT
+			}
+			var matchedRets []Type
+			var lastMismatch error
+			for _, ov := range fnT.Overloads {
+				ovArgTup, isTup := ov.Arg.(*TupleType)
+				if !isTup {
+					continue
+				}
+				if len(argTypes) < ov.MinArgs() {
+					continue
+				}
+				if ov.MaxArgs() != -1 && len(argTypes) > ov.MaxArgs() {
+					continue
+				}
+				allOK := true
+				for i, argT := range argTypes {
+					var expectedParamT Type
+					if i < len(ovArgTup.Elems) {
+						expectedParamT = ovArgTup.Elems[i]
+					} else if ovArgTup.IsVariadic && len(ovArgTup.Elems) > 0 {
+						expectedParamT = ovArgTup.Elems[len(ovArgTup.Elems)-1]
+					}
+					if expectedParamT != nil && !IsAssignableTo(argT, expectedParamT) {
+						allOK = false
+						lastMismatch = inf.nodeErr(callArgsOrig[i], "type mismatch in argument %d: expected %s, got %s", i+1, qual(expectedParamT, argT), qual(argT, expectedParamT))
+						break
+					}
+				}
+				if allOK {
+					matchedRets = append(matchedRets, ov.Ret)
+				}
+			}
+			if len(matchedRets) == 0 {
+				if lastMismatch != nil {
+					return nil, lastMismatch
+				}
+				return nil, inf.nodeErr(e, "no matching overload for function call with %d arguments", len(callArgsOrig))
+			}
+			if len(matchedRets) == 1 {
+				return matchedRets[0], nil
+			}
+			return NewUnionType(matchedRets...), nil
+		}
 		args := callArgsOrig
 		if fnT.BlockParam != nil {
 			if block != nil {
@@ -5732,17 +5871,24 @@ func (inf *Inferencer) inferCallWithCalleeType(e ast.Expr, calleeExpr ast.Expr, 
 				return nil, inf.nodeErr(e, "function expects at most %d arguments, got %d", maxArgs, len(args))
 			}
 			for i, argExpr := range args {
+				var expectedParamT Type
+				if i < len(argTuple.Elems) {
+					expectedParamT = argTuple.Elems[i]
+				} else if argTuple.IsVariadic && len(argTuple.Elems) > 0 {
+					expectedParamT = argTuple.Elems[len(argTuple.Elems)-1]
+				}
+				if lam, isLambda := argExpr.(*ast.LambdaExpr); isLambda && expectedParamT != nil {
+					inf.propagateLambdaParams(lam, expectedParamT)
+				}
 				argT, err := inf.inferExpr(argExpr)
 				if err != nil {
 					return nil, err
 				}
 				if i < len(argTuple.Elems) {
-					expectedParamT := argTuple.Elems[i]
 					if !IsAssignableTo(argT, expectedParamT) {
 						return nil, inf.nodeErr(argExpr, "type mismatch in argument %d: expected %s, got %s", i+1, qual(expectedParamT, argT), qual(argT, expectedParamT))
 					}
 				} else if argTuple.IsVariadic && len(argTuple.Elems) > 0 {
-					expectedParamT := argTuple.Elems[len(argTuple.Elems)-1]
 					if !IsAssignableTo(argT, expectedParamT) {
 						return nil, inf.nodeErr(argExpr, "type mismatch in variadic argument %d: expected %s, got %s", i+1, qual(expectedParamT, argT), qual(argT, expectedParamT))
 					}
