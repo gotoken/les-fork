@@ -314,10 +314,10 @@ func (v FloatValue) String() string { return fmt.Sprintf("%g", v) }
 
 func floatToRoundedIntValue(f float64, fnName string) (IntValue, error) {
 	if math.IsNaN(f) {
-		return IntValue{}, fmt.Errorf("cannot convert NaN to Int in %s()", fnName)
+		return IntValue{}, fmt.Errorf("%s(): cannot convert NaN to Int; check IsFinite() first", fnName)
 	}
 	if math.IsInf(f, 0) {
-		return IntValue{}, fmt.Errorf("cannot convert Inf to Int in %s()", fnName)
+		return IntValue{}, fmt.Errorf("%s(): cannot convert infinity to Int; check IsFinite() first", fnName)
 	}
 	if f >= math.MinInt64 && f < math.MaxInt64 {
 		return NewIntValue(int64(f)), nil
