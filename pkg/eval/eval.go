@@ -60,11 +60,15 @@ func NewEvaluator() *Evaluator {
 	ev.initTimeModule()
 	ev.initRandModule()
 	ev.initOSModule()
+	ev.initFsModule()
+	ev.initPathModule()
 	ev.initTermModule()
 	ev.initSignalModule()
 	ev.initStringsModule()
 	ev.initBytesModule()
 	ev.initMathModule()
+	ev.initUnicodeModule()
+	ev.initJsonModule()
 	ev.registerBuiltins()
 	return ev
 }
@@ -352,7 +356,22 @@ func (ev *Evaluator) registerBuiltins() {
 			}
 			si := stdinInst.(*StructInstance)
 			rlFn := si.Fields["ReadLine"].(*BuiltinFunc)
-			return rlFn.Fn([]Value{})
+			rawThunk, err := rlFn.Fn([]Value{})
+			if err != nil {
+				return nil, err
+			}
+			return NewActionThunk(func() (Value, error) {
+				v := Force(rawThunk)
+				if checkValueMatchesType(v, "Error", ev.globalEnv) {
+					if si, ok := v.(*StructInstance); ok {
+						if msgVal, ok := si.Fields["message"]; ok {
+							return nil, fmt.Errorf("%s", Force(msgVal).String())
+						}
+					}
+					return nil, fmt.Errorf("%s", strings.TrimPrefix(v.String(), "Error: "))
+				}
+				return v, nil
+			}), nil
 		},
 	})
 

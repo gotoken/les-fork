@@ -77,7 +77,10 @@ func (a *customReaderAdapter) Read(p []byte) (n int, err error) {
 	case NilValue:
 		return 0, io.EOF
 	default:
-		return 0, fmt.Errorf("Read returned unexpected type %s (expected Bytes or Nil)", typeNameOf(forced))
+		if checkValueMatchesType(forced, "Error", a.ev.globalEnv) {
+			return 0, lesIOError{val: forced}
+		}
+		return 0, fmt.Errorf("Read returned unexpected type %s (expected Bytes, Nil, or Error)", typeNameOf(forced))
 	}
 }
 
@@ -134,6 +137,9 @@ func (a *customWriterAdapter) Write(p []byte) (n int, err error) {
 		}
 		return nVal, nil
 	}
+	if checkValueMatchesType(forced, "Error", a.ev.globalEnv) {
+		return 0, lesIOError{val: forced}
+	}
 	return 0, fmt.Errorf("Write returned unexpected type %s", typeNameOf(forced))
 }
 
@@ -154,12 +160,12 @@ func (ev *Evaluator) initBufioModule() {
 					{Name: "self"},
 					{Name: "n", TypeAnnot: "Int"},
 				},
-				ReturnType: "String | Nil",
+				ReturnType: "Bytes | Nil | Error",
 			},
 			"ReadLine": {
 				Name:       "ReadLine",
 				Params:     []ast.FuncParam{{Name: "self"}},
-				ReturnType: "String | Nil",
+				ReturnType: "String | Nil | Error",
 			},
 			"ReadString": {
 				Name: "ReadString",
@@ -167,7 +173,17 @@ func (ev *Evaluator) initBufioModule() {
 					{Name: "self"},
 					{Name: "delim", TypeAnnot: "String"},
 				},
-				ReturnType: "String | Nil",
+				ReturnType: "String | Nil | Error",
+			},
+			"ReadByte": {
+				Name:       "ReadByte",
+				Params:     []ast.FuncParam{{Name: "self"}},
+				ReturnType: "Int | Nil | Error",
+			},
+			"ReadRune": {
+				Name:       "ReadRune",
+				Params:     []ast.FuncParam{{Name: "self"}},
+				ReturnType: "(String, Int) | Nil | Error",
 			},
 			"Peek": {
 				Name: "Peek",
@@ -175,7 +191,7 @@ func (ev *Evaluator) initBufioModule() {
 					{Name: "self"},
 					{Name: "n", TypeAnnot: "Int"},
 				},
-				ReturnType: "String | Nil",
+				ReturnType: "Bytes | Nil | Error",
 			},
 		},
 		Env: ev.globalEnv,
@@ -192,25 +208,34 @@ func (ev *Evaluator) initBufioModule() {
 				Name: "Write",
 				Params: []ast.FuncParam{
 					{Name: "self"},
+					{Name: "b", TypeAnnot: "Bytes"},
+				},
+				ReturnType: "Int | Error",
+			},
+			"WriteString": {
+				Name: "WriteString",
+				Params: []ast.FuncParam{
+					{Name: "self"},
 					{Name: "s", TypeAnnot: "String"},
 				},
-				ReturnType: "Int",
+				ReturnType: "Int | Error",
 			},
 			"Flush": {
 				Name:       "Flush",
 				Params:     []ast.FuncParam{{Name: "self"}},
-				ReturnType: "()",
+				ReturnType: "() | Error",
 			},
 		},
 		Env: ev.globalEnv,
 	}
 
+	errUnit := types.NewUnionType(&types.TupleType{Elems: []types.Type{}}, types.BuiltinErrorIface)
 	ioReaderIfaceType := &types.InterfaceType{
 		Name: "io.Reader",
 		Methods: map[string]*types.FuncType{
 			"Read": {
 				Arg: &types.TupleType{Elems: []types.Type{types.TypeInt}},
-				Ret: types.NewUnionType(types.TypeBytes, types.TypeNil),
+				Ret: types.NewUnionType(types.TypeBytes, types.TypeNil, types.BuiltinErrorIface),
 			},
 		},
 	}
@@ -219,11 +244,11 @@ func (ev *Evaluator) initBufioModule() {
 		Methods: map[string]*types.FuncType{
 			"Write": {
 				Arg: &types.TupleType{Elems: []types.Type{types.TypeBytes}},
-				Ret: types.TypeInt,
+				Ret: types.NewUnionType(types.TypeInt, types.BuiltinErrorIface),
 			},
 			"Flush": {
 				Arg: &types.TupleType{Elems: []types.Type{}},
-				Ret: &types.TupleType{Elems: []types.Type{}},
+				Ret: errUnit,
 			},
 		},
 	}
@@ -232,19 +257,27 @@ func (ev *Evaluator) initBufioModule() {
 		Methods: map[string]*types.FuncType{
 			"Read": {
 				Arg: &types.TupleType{Elems: []types.Type{types.TypeInt}},
-				Ret: types.NewUnionType(types.TypeBytes, types.TypeNil),
+				Ret: types.NewUnionType(types.TypeBytes, types.TypeNil, types.BuiltinErrorIface),
 			},
 			"ReadLine": {
 				Arg: &types.TupleType{Elems: []types.Type{}},
-				Ret: types.NewUnionType(types.TypeString, types.TypeNil),
+				Ret: types.NewUnionType(types.TypeString, types.TypeNil, types.BuiltinErrorIface),
 			},
 			"ReadString": {
 				Arg: &types.TupleType{Elems: []types.Type{types.TypeString}},
-				Ret: types.NewUnionType(types.TypeString, types.TypeNil),
+				Ret: types.NewUnionType(types.TypeString, types.TypeNil, types.BuiltinErrorIface),
+			},
+			"ReadByte": {
+				Arg: &types.TupleType{Elems: []types.Type{}},
+				Ret: types.NewUnionType(types.TypeInt, types.TypeNil, types.BuiltinErrorIface),
+			},
+			"ReadRune": {
+				Arg: &types.TupleType{Elems: []types.Type{}},
+				Ret: types.NewUnionType(&types.TupleType{Elems: []types.Type{types.TypeString, types.TypeInt}}, types.TypeNil, types.BuiltinErrorIface),
 			},
 			"Peek": {
 				Arg: &types.TupleType{Elems: []types.Type{types.TypeInt}},
-				Ret: types.NewUnionType(types.TypeBytes, types.TypeNil),
+				Ret: types.NewUnionType(types.TypeBytes, types.TypeNil, types.BuiltinErrorIface),
 			},
 		},
 	}
@@ -253,11 +286,15 @@ func (ev *Evaluator) initBufioModule() {
 		Methods: map[string]*types.FuncType{
 			"Write": {
 				Arg: &types.TupleType{Elems: []types.Type{types.TypeBytes}},
-				Ret: types.TypeInt,
+				Ret: types.NewUnionType(types.TypeInt, types.BuiltinErrorIface),
+			},
+			"WriteString": {
+				Arg: &types.TupleType{Elems: []types.Type{types.TypeString}},
+				Ret: types.NewUnionType(types.TypeInt, types.BuiltinErrorIface),
 			},
 			"Flush": {
 				Arg: &types.TupleType{Elems: []types.Type{}},
-				Ret: &types.TupleType{Elems: []types.Type{}},
+				Ret: errUnit,
 			},
 		},
 	}
@@ -366,7 +403,7 @@ func (ev *Evaluator) makeBufioReaderInstance(getReader func() *bufio.Reader, def
 		Name: "Read",
 		FuncType: &types.FuncType{
 			Arg: &types.TupleType{Elems: []types.Type{types.TypeInt}},
-			Ret: types.NewUnionType(types.TypeBytes, types.TypeNil),
+			Ret: types.NewUnionType(types.TypeBytes, types.TypeNil, types.BuiltinErrorIface),
 		},
 		Fn: func(args []Value) (Value, error) {
 			if len(args) != 1 {
@@ -378,11 +415,11 @@ func (ev *Evaluator) makeBufioReaderInstance(getReader func() *bufio.Reader, def
 				return nil, fmt.Errorf("Read expects Int, got %s", typeNameOf(forced))
 			}
 			if iv.Cmp(NewIntValue(0)) < 0 {
-				return nil, fmt.Errorf("Read: negative byte count %s", iv.String())
+				return ev.newErrorValue(fmt.Sprintf("Read: negative byte count %s", iv.String())), nil
 			}
 			numBytes, ok := iv.Int64()
 			if !ok {
-				return nil, fmt.Errorf("Read: byte count too large %s", iv.String())
+				return ev.newErrorValue(fmt.Sprintf("Read: byte count too large %s", iv.String())), nil
 			}
 			if numBytes == 0 {
 				return BytesValue(""), nil
@@ -404,7 +441,7 @@ func (ev *Evaluator) makeBufioReaderInstance(getReader func() *bufio.Reader, def
 					return NilValue{}, nil
 				}
 				if err != nil {
-					return nil, err
+					return ev.unwrapIOError(err), nil
 				}
 				// 0 bytes read without error: empty read
 				return BytesValue(""), nil
@@ -416,7 +453,7 @@ func (ev *Evaluator) makeBufioReaderInstance(getReader func() *bufio.Reader, def
 		Name: "ReadLine",
 		FuncType: &types.FuncType{
 			Arg: &types.TupleType{Elems: []types.Type{}},
-			Ret: types.NewUnionType(types.TypeString, types.TypeNil),
+			Ret: types.NewUnionType(types.TypeString, types.TypeNil, types.BuiltinErrorIface),
 		},
 		Fn: func(args []Value) (Value, error) {
 			if len(args) != 0 {
@@ -426,7 +463,7 @@ func (ev *Evaluator) makeBufioReaderInstance(getReader func() *bufio.Reader, def
 				br := getReader()
 				line, err := br.ReadString('\n')
 				if err != nil && err != io.EOF && err != io.ErrNoProgress {
-					return nil, err
+					return ev.unwrapIOError(err), nil
 				}
 				if len(line) > 0 {
 					if line[len(line)-1] == '\n' {
@@ -436,7 +473,7 @@ func (ev *Evaluator) makeBufioReaderInstance(getReader func() *bufio.Reader, def
 						}
 					}
 					if !utf8.Valid([]byte(line)) {
-						return nil, fmt.Errorf("invalid UTF-8 byte sequence in bufio.Reader.ReadLine()")
+						return ev.newErrorValue("invalid UTF-8 byte sequence in bufio.Reader.ReadLine()"), nil
 					}
 					return StringValue(line), nil
 				}
@@ -449,7 +486,7 @@ func (ev *Evaluator) makeBufioReaderInstance(getReader func() *bufio.Reader, def
 		Name: "ReadString",
 		FuncType: &types.FuncType{
 			Arg: &types.TupleType{Elems: []types.Type{types.TypeString}},
-			Ret: types.NewUnionType(types.TypeString, types.TypeNil),
+			Ret: types.NewUnionType(types.TypeString, types.TypeNil, types.BuiltinErrorIface),
 		},
 		Fn: func(args []Value) (Value, error) {
 			if len(args) != 1 {
@@ -461,7 +498,7 @@ func (ev *Evaluator) makeBufioReaderInstance(getReader func() *bufio.Reader, def
 				return nil, fmt.Errorf("ReadString expects String, got %s", typeNameOf(forced))
 			}
 			if len(sv) == 0 {
-				return nil, fmt.Errorf("ReadString: delimiter cannot be empty")
+				return ev.newErrorValue("ReadString: delimiter cannot be empty"), nil
 			}
 			delimStr := string(sv)
 
@@ -478,7 +515,7 @@ func (ev *Evaluator) makeBufioReaderInstance(getReader func() *bufio.Reader, def
 						accumulated = append(accumulated, chunk...)
 						if bytes.HasSuffix(accumulated, delimBytes) {
 							if !utf8.Valid(accumulated) {
-								return nil, fmt.Errorf("invalid UTF-8 byte sequence in bufio.Reader.ReadString()")
+								return ev.newErrorValue("invalid UTF-8 byte sequence in bufio.Reader.ReadString()"), nil
 							}
 							return StringValue(string(accumulated)), nil
 						}
@@ -486,16 +523,67 @@ func (ev *Evaluator) makeBufioReaderInstance(getReader func() *bufio.Reader, def
 					if err == io.EOF || err == io.ErrNoProgress {
 						if len(accumulated) > 0 {
 							if !utf8.Valid(accumulated) {
-								return nil, fmt.Errorf("invalid UTF-8 byte sequence in bufio.Reader.ReadString()")
+								return ev.newErrorValue("invalid UTF-8 byte sequence in bufio.Reader.ReadString()"), nil
 							}
 							return StringValue(string(accumulated)), nil
 						}
 						return NilValue{}, nil
 					}
 					if err != nil {
-						return nil, err
+						return ev.unwrapIOError(err), nil
 					}
 				}
+			}), nil
+		},
+	}
+
+	inst.Fields["ReadByte"] = &BuiltinFunc{
+		Name: "ReadByte",
+		FuncType: &types.FuncType{
+			Arg: &types.TupleType{Elems: []types.Type{}},
+			Ret: types.NewUnionType(types.TypeInt, types.TypeNil, types.BuiltinErrorIface),
+		},
+		Fn: func(args []Value) (Value, error) {
+			if len(args) != 0 {
+				return nil, fmt.Errorf("ReadByte expects 0 arguments, got %d", len(args))
+			}
+			return NewActionThunk(func() (Value, error) {
+				br := getReader()
+				b, err := br.ReadByte()
+				if err == io.EOF || err == io.ErrNoProgress {
+					return NilValue{}, nil
+				}
+				if err != nil {
+					return ev.unwrapIOError(err), nil
+				}
+				return NewIntValue(int64(b)), nil
+			}), nil
+		},
+	}
+
+	inst.Fields["ReadRune"] = &BuiltinFunc{
+		Name: "ReadRune",
+		FuncType: &types.FuncType{
+			Arg: &types.TupleType{Elems: []types.Type{}},
+			Ret: types.NewUnionType(&types.TupleType{Elems: []types.Type{types.TypeString, types.TypeInt}}, types.TypeNil, types.BuiltinErrorIface),
+		},
+		Fn: func(args []Value) (Value, error) {
+			if len(args) != 0 {
+				return nil, fmt.Errorf("ReadRune expects 0 arguments, got %d", len(args))
+			}
+			return NewActionThunk(func() (Value, error) {
+				br := getReader()
+				r, size, err := br.ReadRune()
+				if err == io.EOF || err == io.ErrNoProgress {
+					return NilValue{}, nil
+				}
+				if err != nil {
+					return ev.unwrapIOError(err), nil
+				}
+				if r == utf8.RuneError && size == 1 {
+					return ev.newErrorValue("invalid UTF-8 sequence in bufio.Reader.ReadRune()"), nil
+				}
+				return &TupleValue{Elements: []Value{StringValue(string(r)), NewIntValue(int64(size))}}, nil
 			}), nil
 		},
 	}
@@ -504,7 +592,7 @@ func (ev *Evaluator) makeBufioReaderInstance(getReader func() *bufio.Reader, def
 		Name: "Peek",
 		FuncType: &types.FuncType{
 			Arg: &types.TupleType{Elems: []types.Type{types.TypeInt}},
-			Ret: types.NewUnionType(types.TypeBytes, types.TypeNil),
+			Ret: types.NewUnionType(types.TypeBytes, types.TypeNil, types.BuiltinErrorIface),
 		},
 		Fn: func(args []Value) (Value, error) {
 			if len(args) != 1 {
@@ -516,11 +604,11 @@ func (ev *Evaluator) makeBufioReaderInstance(getReader func() *bufio.Reader, def
 				return nil, fmt.Errorf("Peek expects Int, got %s", typeNameOf(forced))
 			}
 			if iv.Cmp(NewIntValue(0)) < 0 {
-				return nil, fmt.Errorf("Peek: negative byte count %s", iv.String())
+				return ev.newErrorValue(fmt.Sprintf("Peek: negative byte count %s", iv.String())), nil
 			}
 			numBytes, ok := iv.ToInt()
 			if !ok {
-				return nil, fmt.Errorf("Peek: byte count too large %s", iv.String())
+				return ev.newErrorValue(fmt.Sprintf("Peek: byte count too large %s", iv.String())), nil
 			}
 			if numBytes == 0 {
 				return BytesValue(""), nil
@@ -528,12 +616,12 @@ func (ev *Evaluator) makeBufioReaderInstance(getReader func() *bufio.Reader, def
 
 			return NewActionThunk(func() (Value, error) {
 				br := getReader()
-				bytes, err := br.Peek(numBytes)
-				if err != nil && err != io.EOF && err != io.ErrNoProgress && len(bytes) == 0 {
-					return nil, err
+				data, err := br.Peek(numBytes)
+				if err != nil && err != io.EOF && err != io.ErrNoProgress && len(data) == 0 {
+					return ev.unwrapIOError(err), nil
 				}
-				if len(bytes) > 0 {
-					return BytesValue(string(bytes)), nil
+				if len(data) > 0 {
+					return BytesValue(string(data)), nil
 				}
 				return NilValue{}, nil
 			}), nil
@@ -545,6 +633,7 @@ func (ev *Evaluator) makeBufioReaderInstance(getReader func() *bufio.Reader, def
 
 // makeBufioWriterInstance wraps a *bufio.Writer getter into a Les StructInstance.
 func (ev *Evaluator) makeBufioWriterInstance(getWriter func() *bufio.Writer, getUnderlying func() io.Writer, def *StructDefValue) *StructInstance {
+	errUnit := types.NewUnionType(&types.TupleType{Elems: []types.Type{}}, types.BuiltinErrorIface)
 	inst := &StructInstance{
 		Def:      def,
 		Fields:   make(map[string]Value),
@@ -555,7 +644,7 @@ func (ev *Evaluator) makeBufioWriterInstance(getWriter func() *bufio.Writer, get
 		Name: "Write",
 		FuncType: &types.FuncType{
 			Arg: &types.TupleType{Elems: []types.Type{types.TypeBytes}},
-			Ret: types.TypeInt,
+			Ret: types.NewUnionType(types.TypeInt, types.BuiltinErrorIface),
 		},
 		Fn: func(args []Value) (Value, error) {
 			if len(args) != 1 {
@@ -569,7 +658,37 @@ func (ev *Evaluator) makeBufioWriterInstance(getWriter func() *bufio.Writer, get
 			bw := getWriter()
 			n, err := bw.Write([]byte(string(bv)))
 			if err != nil {
+				ev.globalEnv.UnregisterBufioWriter(bw)
+				return ev.unwrapIOError(err), nil
+			}
+			var und io.Writer
+			if getUnderlying != nil {
+				und = getUnderlying()
+			}
+			ev.globalEnv.RegisterBufioWriter(bw, und)
+			return NewIntValue(int64(n)), nil
+		},
+	}
+
+	inst.Fields["WriteString"] = &BuiltinFunc{
+		Name: "WriteString",
+		FuncType: &types.FuncType{
+			Arg: &types.TupleType{Elems: []types.Type{types.TypeString}},
+			Ret: types.NewUnionType(types.TypeInt, types.BuiltinErrorIface),
+		},
+		Fn: func(args []Value) (Value, error) {
+			if len(args) != 1 {
+				return nil, fmt.Errorf("WriteString expects 1 argument, got %d", len(args))
+			}
+			s, err := expectStringArg(args, 0, "WriteString")
+			if err != nil {
 				return nil, err
+			}
+			bw := getWriter()
+			n, err := bw.WriteString(s)
+			if err != nil {
+				ev.globalEnv.UnregisterBufioWriter(bw)
+				return ev.unwrapIOError(err), nil
 			}
 			var und io.Writer
 			if getUnderlying != nil {
@@ -584,7 +703,7 @@ func (ev *Evaluator) makeBufioWriterInstance(getWriter func() *bufio.Writer, get
 		Name: "Flush",
 		FuncType: &types.FuncType{
 			Arg: &types.TupleType{Elems: []types.Type{}},
-			Ret: &types.TupleType{Elems: []types.Type{}},
+			Ret: errUnit,
 		},
 		Fn: func(args []Value) (Value, error) {
 			if len(args) != 0 {
@@ -592,7 +711,8 @@ func (ev *Evaluator) makeBufioWriterInstance(getWriter func() *bufio.Writer, get
 			}
 			bw := getWriter()
 			if err := bw.Flush(); err != nil {
-				return nil, err
+				ev.globalEnv.UnregisterBufioWriter(bw)
+				return ev.unwrapIOError(err), nil
 			}
 			return &TupleValue{Elements: []Value{}}, nil
 		},

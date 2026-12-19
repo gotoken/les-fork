@@ -6,11 +6,15 @@ var builtinModuleFactories = map[string]func(alias string) *ModuleType{
 	"time":    makeTimeModuleType,
 	"rand":    makeRandModuleType,
 	"os":      makeOsModuleType,
+	"fs":      makeFsModuleType,
+	"path":    makePathModuleType,
 	"term":    makeTermModuleType,
 	"signal":  makeSignalModuleType,
 	"strings": makeStringsModuleType,
 	"bytes":   makeBytesModuleType,
 	"math":    makeMathModuleType,
+	"unicode": makeUnicodeModuleType,
+	"json":    makeJsonModuleType,
 }
 
 // NewBuiltinModuleType constructs a fresh ModuleType for a known built-in module, or returns nil.
@@ -127,6 +131,253 @@ func makeOsModuleType(alias string) *ModuleType {
 			"Getenv": &FuncType{
 				Arg: &TupleType{Elems: []Type{TypeString}},
 				Ret: NewUnionType(TypeString, TypeNil),
+			},
+			"Setenv": &FuncType{
+				Arg: &TupleType{Elems: []Type{TypeString, TypeString}},
+				Ret: NewUnionType(&TupleType{Elems: []Type{}}, BuiltinErrorIface),
+			},
+			"Unsetenv": &FuncType{
+				Arg: &TupleType{Elems: []Type{TypeString}},
+				Ret: NewUnionType(&TupleType{Elems: []Type{}}, BuiltinErrorIface),
+			},
+			"Getwd": &FuncType{
+				Arg: &TupleType{Elems: []Type{}},
+				Ret: NewUnionType(TypeString, BuiltinErrorIface),
+			},
+			"Chdir": &FuncType{
+				Arg: &TupleType{Elems: []Type{TypeString}},
+				Ret: NewUnionType(&TupleType{Elems: []Type{}}, BuiltinErrorIface),
+			},
+			"TempDir": &FuncType{
+				Arg: &TupleType{Elems: []Type{}},
+				Ret: TypeString,
+			},
+		},
+		Types: map[string]Type{},
+	}
+}
+
+func makeFsModuleType(alias string) *ModuleType {
+	if alias == "" {
+		alias = "fs"
+	}
+	showStrMethod := &FuncType{
+		Arg: &TupleType{Elems: []Type{}},
+		Ret: TypeString,
+	}
+	errUnit := NewUnionType(&TupleType{Elems: []Type{}}, BuiltinErrorIface)
+	fileStruct := &StructType{
+		Name: "fs.File",
+		Methods: map[string]*FuncType{
+			"Read": {
+				Arg: &TupleType{Elems: []Type{TypeInt}},
+				Ret: NewUnionType(TypeBytes, TypeNil, BuiltinErrorIface),
+			},
+			"Write": {
+				Arg: &TupleType{Elems: []Type{TypeBytes}},
+				Ret: NewUnionType(TypeInt, BuiltinErrorIface),
+			},
+			"Flush": {
+				Arg: &TupleType{Elems: []Type{}},
+				Ret: errUnit,
+			},
+			"Close": {
+				Arg: &TupleType{Elems: []Type{}},
+				Ret: errUnit,
+			},
+			"Name":    showStrMethod,
+			"Inspect": showStrMethod,
+			"Type":    showStrMethod,
+		},
+	}
+	dirEntryStruct := &StructType{
+		Name:       "fs.DirEntry",
+		FieldOrder: []string{"Name", "IsDir"},
+		Fields: map[string]Type{
+			"Name":  TypeString,
+			"IsDir": TypeBool,
+		},
+		Methods: map[string]*FuncType{
+			"Inspect": showStrMethod,
+			"Type":    showStrMethod,
+		},
+	}
+	fileInfoStruct := &StructType{
+		Name:       "fs.FileInfo",
+		FieldOrder: []string{"Name", "Size", "IsDir", "ModTime"},
+		Fields: map[string]Type{
+			"Name":    TypeString,
+			"Size":    TypeInt,
+			"IsDir":   TypeBool,
+			"ModTime": TypeInt,
+		},
+		Methods: map[string]*FuncType{
+			"Inspect": showStrMethod,
+			"Type":    showStrMethod,
+		},
+	}
+	return &ModuleType{
+		Name: alias,
+		Exports: map[string]Type{
+			"ReadFile": &FuncType{
+				Arg: &TupleType{Elems: []Type{TypeString}},
+				Ret: NewUnionType(TypeBytes, BuiltinErrorIface),
+			},
+			"ReadTextFile": &FuncType{
+				Arg: &TupleType{Elems: []Type{TypeString}},
+				Ret: NewUnionType(TypeString, BuiltinErrorIface),
+			},
+			"WriteFile": &FuncType{
+				Arg: &TupleType{Elems: []Type{TypeString, NewUnionType(TypeBytes, TypeString)}},
+				Ret: errUnit,
+			},
+			"Open": &FuncType{
+				Arg: &TupleType{Elems: []Type{TypeString}},
+				Ret: NewUnionType(fileStruct, BuiltinErrorIface),
+			},
+			"Create": &FuncType{
+				Arg: &TupleType{Elems: []Type{TypeString}},
+				Ret: NewUnionType(fileStruct, BuiltinErrorIface),
+			},
+			"Exists": &FuncType{
+				Arg: &TupleType{Elems: []Type{TypeString}},
+				Ret: TypeBool,
+			},
+			"Remove": &FuncType{
+				Arg: &TupleType{Elems: []Type{TypeString}},
+				Ret: errUnit,
+			},
+			"RemoveAll": &FuncType{
+				Arg: &TupleType{Elems: []Type{TypeString}},
+				Ret: errUnit,
+			},
+			"MkdirAll": &FuncType{
+				Arg: &TupleType{Elems: []Type{TypeString}},
+				Ret: errUnit,
+			},
+			"Stat": &FuncType{
+				Arg: &TupleType{Elems: []Type{TypeString}},
+				Ret: NewUnionType(fileInfoStruct, BuiltinErrorIface),
+			},
+			"ReadDir": &FuncType{
+				Arg: &TupleType{Elems: []Type{TypeString}},
+				Ret: NewUnionType(&TupleType{Elems: []Type{dirEntryStruct}, IsVariadic: true}, BuiltinErrorIface),
+			},
+		},
+		Types: map[string]Type{
+			"File":     fileStruct,
+			"DirEntry": dirEntryStruct,
+			"FileInfo": fileInfoStruct,
+		},
+	}
+}
+
+func makePathModuleType(alias string) *ModuleType {
+	if alias == "" {
+		alias = "path"
+	}
+	strUnary := &FuncType{
+		Arg: &TupleType{Elems: []Type{TypeString}},
+		Ret: TypeString,
+	}
+	return &ModuleType{
+		Name: alias,
+		Exports: map[string]Type{
+			"Sep": TypeString,
+			"Join": &FuncType{
+				Arg:      &TupleType{Elems: []Type{TypeString}, IsVariadic: true},
+				MinArity: 0,
+				MaxArity: -1,
+				Ret:      TypeString,
+			},
+			"Base":  strUnary,
+			"Dir":   strUnary,
+			"Ext":   strUnary,
+			"Clean": strUnary,
+			"IsAbs": &FuncType{
+				Arg: &TupleType{Elems: []Type{TypeString}},
+				Ret: TypeBool,
+			},
+			"Split": &FuncType{
+				Arg: &TupleType{Elems: []Type{TypeString}},
+				Ret: &TupleType{Elems: []Type{TypeString, TypeString}},
+			},
+			"Abs": &FuncType{
+				Arg: &TupleType{Elems: []Type{TypeString}},
+				Ret: NewUnionType(TypeString, BuiltinErrorIface),
+			},
+			"Rel": &FuncType{
+				Arg: &TupleType{Elems: []Type{TypeString, TypeString}},
+				Ret: NewUnionType(TypeString, BuiltinErrorIface),
+			},
+		},
+		Types: map[string]Type{},
+	}
+}
+
+func makeUnicodeModuleType(alias string) *ModuleType {
+	if alias == "" {
+		alias = "unicode"
+	}
+	pred := &FuncType{
+		Arg: &TupleType{Elems: []Type{TypeInt}},
+		Ret: TypeBool,
+	}
+	conv := &FuncType{
+		Arg: &TupleType{Elems: []Type{TypeInt}},
+		Ret: TypeInt,
+	}
+	return &ModuleType{
+		Name: alias,
+		Exports: map[string]Type{
+			"IsSpace":      pred,
+			"IsDigit":      pred,
+			"IsNumber":     pred,
+			"IsLetter":     pred,
+			"IsUpper":      pred,
+			"IsLower":      pred,
+			"IsTitle":      pred,
+			"IsControl":    pred,
+			"IsPrint":      pred,
+			"IsPunct":      pred,
+			"IsSymbol":     pred,
+			"IsMark":       pred,
+			"IsHexDigit":   pred,
+			"IsASCIIDigit": pred,
+			"IsValidRune":  pred,
+			"ToLower":      conv,
+			"ToUpper":      conv,
+			"ToTitle":      conv,
+		},
+		Types: map[string]Type{},
+	}
+}
+
+func makeJsonModuleType(alias string) *ModuleType {
+	if alias == "" {
+		alias = "json"
+	}
+	jsonVal := NewUnionType(
+		TypeNil,
+		TypeBool,
+		TypeInt,
+		TypeFloat,
+		TypeString,
+		&TupleType{Elems: []Type{TypeUnknown}, IsVariadic: true},
+		&DictType{Key: TypeString, Value: TypeUnknown},
+	)
+	return &ModuleType{
+		Name: alias,
+		Exports: map[string]Type{
+			"Parse": &FuncType{
+				Arg: &TupleType{Elems: []Type{TypeString}},
+				Ret: NewUnionType(jsonVal, BuiltinErrorIface),
+			},
+			"Stringify": &FuncType{
+				Arg:      &TupleType{Elems: []Type{TypeUnknown, NewUnionType(TypeString, TypeInt)}},
+				MinArity: 1,
+				MaxArity: 2,
+				Ret:      NewUnionType(TypeString, BuiltinErrorIface),
 			},
 		},
 		Types: map[string]Type{},

@@ -770,25 +770,25 @@ import io
 import bufio
 
 # Test globals
-w1: Int = Stdout.Write("text".Bytes())
-w2: Int = Stderr.Write("err".Bytes())
+w1: Int | Error = Stdout.Write("text".Bytes())
+w2: Int | Error = Stderr.Write("err".Bytes())
 Stdout.Flush()
 Stderr.Flush()
 
-l: String | Nil = Stdin.ReadLine()
-s: String | Nil = Stdin.ReadString(":")
-p: Bytes | Nil = Stdin.Peek(5)
+l: String | Nil | Error = Stdin.ReadLine()
+s: String | Nil | Error = Stdin.ReadString(":")
+p: Bytes | Nil | Error = Stdin.Peek(5)
 
 # Test io module
-rawW: Int = io::Stdout.Write("raw".Bytes())
-rawR: Bytes | Nil = io::Stdin.Read(10)
+rawW: Int | Error = io::Stdout.Write("raw".Bytes())
+rawR: Bytes | Nil | Error = io::Stdin.Read(10)
 io::Stdout.Flush()
 io::Stderr.Flush()
 
 # Test bufio module constructors
 br = bufio::Reader(io::Stdin)
 bw = bufio::Writer(io::Stdout)
-l2: String | Nil = br.ReadLine()
+l2: String | Nil | Error = br.ReadLine()
 bw.Flush()
 `
 	prog := parser.NewParser(lexer.NewLexer(code)).ParseProgram()
@@ -803,7 +803,7 @@ func TestIOAndBufioTypeAnnotations(t *testing.T) {
 import io
 import bufio
 
-def readAll(r: io::Reader): Bytes | Nil:
+def readAll(r: io::Reader): Bytes | Nil | Error:
     r.Read(100)
 
 struct CustomReader:
@@ -811,10 +811,10 @@ struct CustomReader:
         "hello".Bytes()
 
 cr = CustomReader()
-res: Bytes | Nil = readAll(cr)
+res: Bytes | Nil | Error = readAll(cr)
 
 # Test bufio::Reader and bufio::Writer type annotations
-def wrapBuf(br: bufio::Reader, bw: bufio::Writer): ():
+def wrapBuf(br: bufio::Reader, bw: bufio::Writer): () | Error:
     bw.Flush()
 
 # Test assignability of global Stdin/Stdout to bufio::Reader/bufio::Writer
@@ -888,10 +888,10 @@ notInt: arith::Add = 42
 func TestBuiltinModuleTypeAnnotationsWithoutImport(t *testing.T) {
 	inf := NewInferencer()
 	testCode := `
-def readStream(r: bufio::Reader): String | Nil:
+def readStream(r: bufio::Reader): String | Nil | Error:
     r.ReadLine()
 
-res: String | Nil = readStream(Stdin)
+res: String | Nil | Error = readStream(Stdin)
 `
 	prog := parser.NewParser(lexer.NewLexer(testCode)).ParseProgram()
 	if err := inf.InferProgram(prog); err != nil {
@@ -899,10 +899,10 @@ res: String | Nil = readStream(Stdin)
 	}
 
 	testMismatchCode := `
-def readStream(r: bufio::Reader): String | Nil:
+def readStream(r: bufio::Reader): String | Nil | Error:
     r.ReadLine()
 
-bad: String | Nil = readStream(Stdout)
+bad: String | Nil | Error = readStream(Stdout)
 `
 	inf2 := NewInferencer()
 	progMismatch := parser.NewParser(lexer.NewLexer(testMismatchCode)).ParseProgram()

@@ -37,9 +37,13 @@ This document provides a comprehensive reference for the built-in functions, pre
    - [Time Module (`time`)](#time-module-time)
    - [Random Number Module (`rand`)](#random-number-module-rand)
    - [OS Module (`os`)](#os-module-os)
+   - [Filesystem Module (`fs`)](#filesystem-module-fs)
+   - [Path Module (`path`)](#path-module-path)
    - [Strings Module (`strings`)](#strings-module-strings)
    - [Bytes Module (`bytes`)](#bytes-module-bytes)
    - [Math Module (`math`)](#math-module-math)
+   - [Unicode Module (`unicode`)](#unicode-module-unicode)
+   - [JSON Module (`json`)](#json-module-json)
 
 ---
 
@@ -450,37 +454,43 @@ interface Numeric[T = Self]:
 
 ### Standard I/O Module (`io`)
 
-The built-in `io` module provides stream I/O abstractions, interfaces, and standard stream access.
+The built-in `io` module provides stream I/O abstractions, interfaces, in-memory readers, and standard stream access. I/O failures and invalid arguments return `Error` values.
 
 ```python
 import io
 ```
 
 #### Core Interfaces
-- **`Reader`**: `Read(n: Int): Bytes | Nil`
-- **`Writer`**: `Write(b: Bytes): Int`, `Flush(): ()`
-- **`Closer`**: `Close(): ()`
+- **`Reader`**: `Read(n: Int): Bytes | Nil | Error`
+- **`Writer`**: `Write(b: Bytes): Int | Error`, `Flush(): () | Error`
+- **`Closer`**: `Close(): () | Error`
 - **`ReadCloser`**: embeds `Reader`, `Closer` (`Read`, `Close`)
 - **`WriteCloser`**: embeds `Writer`, `Closer` (`Write`, `Flush`, `Close`)
 
 #### Standard Streams
 - **`io::Stdin`**: Standard input instance satisfying `Reader`, `Closer`, and `ReadCloser`.
-  - `Read(n: Int): Bytes | Nil`: reads up to `n` bytes as a `Bytes` sequence (`n == 0` returns empty `Bytes()`, EOF returns `nil`).
-  - `Close(): ()`: closes standard input.
+  - `Read(n: Int): Bytes | Nil | Error`: reads up to `n` bytes as a `Bytes` sequence (`n == 0` returns empty `Bytes()`, EOF returns `nil`).
+  - `Close(): () | Error`: closes standard input.
 - **`io::Stdout`**: Standard output instance satisfying `Writer`, `Closer`, and `WriteCloser`.
-  - `Write(b: Bytes): Int`: writes byte sequence `b` directly to standard output (automatically flushes any buffered `Stdout` first).
-  - `Flush(): ()`: flushes standard output.
-  - `Close(): ()`: closes standard output (automatically flushes buffered `Stdout` first).
+  - `Write(b: Bytes): Int | Error`: writes byte sequence `b` directly to standard output (automatically flushes any buffered `Stdout` first).
+  - `Flush(): () | Error`: flushes standard output.
+  - `Close(): () | Error`: closes standard output (automatically flushes buffered `Stdout` first).
 - **`io::Stderr`**: Standard error instance satisfying `Writer`, `Closer`, and `WriteCloser`.
-  - `Write(b: Bytes): Int`: writes byte sequence `b` directly to standard error without buffering (automatically flushes any buffered `Stdout` first).
-  - `Flush(): ()`: provides a no-op `Flush(): ()` for `Writer` / `bufio.Writer` interface compatibility.
-  - `Close(): ()`: closes standard error.
+  - `Write(b: Bytes): Int | Error`: writes byte sequence `b` directly to standard error without buffering (automatically flushes any buffered `Stdout` first).
+  - `Flush(): () | Error`: provides a no-op `Flush()` for `Writer` / `bufio.Writer` interface compatibility.
+  - `Close(): () | Error`: closes standard error.
+
+#### Functions
+- **`io::ReadAll(r: io::Reader): Bytes | Error`**: Reads all remaining bytes from `r` until EOF.
+- **`io::Copy(dst: io::Writer, src: io::Reader): Int | Error`**: Copies bytes from `src` to `dst` until EOF, returning the total byte count copied.
+- **`io::NewStringReader(s: String): io::Reader`**: Constructs an in-memory `io::Reader` reading UTF-8 bytes of `s`.
+- **`io::NewBytesReader(b: Bytes): io::Reader`**: Constructs an in-memory `io::Reader` reading from `b`.
 
 ---
 
 ### Buffered I/O Module (`bufio`)
 
-The built-in `bufio` module wraps stream I/O objects with buffering, line reading, and flushing capabilities.
+The built-in `bufio` module wraps stream I/O objects with buffering, line/byte/rune reading, and flushing capabilities. I/O failures and invalid UTF-8 return `Error` values.
 
 ```python
 import bufio
@@ -488,13 +498,16 @@ import bufio
 
 #### Structs & Constructors
 - **`bufio::Reader(r: Reader): Reader`**: Constructs a buffered reader wrapping an underlying `Reader` (such as `io::Stdin` or a custom struct implementing `Read`). If `r` is already a `bufio::Reader`, returns it directly.
-  - `Read(n: Int): Bytes | Nil`: Reads up to `n` bytes from buffer/stream. `n == 0` returns empty `Bytes()`; `n < 0` produces a runtime error.
-  - `ReadLine(): String | Nil`: Reads a single line as UTF-8 string, stripping trailing `\n` or `\r\n`.
-  - `ReadString(delim: String): String | Nil`: Reads until the given delimiter string (supports multi-character delimiters). Returns accumulated text as UTF-8 string including delimiter; if EOF is reached before the delimiter, returns all accumulated trailing text up to EOF; returns `nil` only if EOF is encountered with 0 bytes read.
-  - `Peek(n: Int): Bytes | Nil`: Peeks ahead up to `n` bytes without advancing the reader cursor. `n == 0` returns empty `Bytes()`; `n < 0` produces a runtime error.
+  - `Read(n: Int): Bytes | Nil | Error`: Reads up to `n` bytes from buffer/stream (`n == 0` returns empty `Bytes()`, `n < 0` returns `Error`).
+  - `ReadLine(): String | Nil | Error`: Reads a single line as UTF-8 string, stripping trailing `\n` or `\r\n`.
+  - `ReadString(delim: String): String | Nil | Error`: Reads until the given delimiter string (supports multi-character delimiters). Returns accumulated text as UTF-8 string including delimiter; if EOF is reached before the delimiter, returns accumulated trailing text; returns `nil` only if EOF is encountered with 0 bytes read.
+  - `ReadByte(): Int | Nil | Error`: Reads a single byte (`0`–`255`), returning `nil` on EOF.
+  - `ReadRune(): (String, Int) | Nil | Error`: Reads a single UTF-8 rune returning `(charString, byteWidth)`, returning `nil` on EOF or `Error` on invalid UTF-8.
+  - `Peek(n: Int): Bytes | Nil | Error`: Peeks ahead up to `n` bytes without advancing the reader cursor.
 - **`bufio::Writer(w: Writer): Writer`**: Constructs a buffered writer wrapping an underlying `Writer` (such as `io::Stdout` or a custom struct implementing `Write`). Automatically tracked and flushed on program exit or `exit()`. If `w` is already a `bufio::Writer`, returns it directly.
-  - `Write(b: Bytes): Int`: Appends byte sequence `b` to write buffer.
-  - `Flush(): ()`: Flushes buffered data to the underlying stream.
+  - `Write(b: Bytes): Int | Error`: Appends byte sequence `b` to write buffer.
+  - `WriteString(s: String): Int | Error`: Appends UTF-8 bytes of `s` to write buffer.
+  - `Flush(): () | Error`: Flushes buffered data to the underlying stream.
 
 ---
 
@@ -571,7 +584,7 @@ print rng.Number(6), " ", rng.Fraction(), "\n"
 
 ### OS Module (`os`)
 
-The built-in `os` module provides minimal process and environment inspection primitives.
+The built-in `os` module provides process, environment variable, and working directory operations.
 
 ```python
 import os
@@ -579,7 +592,54 @@ import os
 
 #### Functions
 - **`os::Getpid(): Int`**: Returns the process ID of the current process.
-- **`os::Getenv(key: String): String | Nil`**: Looks up the environment variable named `key`. Returns its value as a `String` if set (including empty string `""`), or `nil` if the variable is not present.
+- **`os::Getenv(key: String): String | Nil`**: Looks up environment variable `key`. Returns its value as a `String` if set (including `""`), or `nil` if absent.
+- **`os::Setenv(key: String, value: String): () | Error`**: Sets environment variable `key` to `value`.
+- **`os::Unsetenv(key: String): () | Error`**: Removes environment variable `key`.
+- **`os::Getwd(): String | Error`**: Returns the current working directory.
+- **`os::Chdir(dir: String): () | Error`**: Changes the current working directory to `dir`.
+- **`os::TempDir(): String`**: Returns the default directory for temporary files.
+
+---
+
+### Filesystem Module (`fs`)
+
+The built-in `fs` module provides file and directory I/O operations returning `Error` values on failure.
+
+```python
+import fs
+```
+
+#### Structs
+- **`fs::File`**: Opaque file handle satisfying `io::ReadCloser`, `io::WriteCloser`, and `Show`.
+  - `Read(n: Int): Bytes | Nil | Error`, `Write(b: Bytes): Int | Error`, `Flush(): () | Error` (no-op for unbuffered `os.File`; returns `Error` after `Close()`), `Close(): () | Error`, `Name(): String`.
+- **`fs::FileInfo`**: Non-constructible metadata struct implementing `Show` with fields `Name: String`, `Size: Int`, `IsDir: Bool`, `ModTime: Int` (Unix seconds).
+- **`fs::DirEntry`**: Non-constructible entry struct implementing `Show` with fields `Name: String`, `IsDir: Bool`.
+
+#### Functions
+- **`fs::ReadFile(path: String): Bytes | Error`** / **`fs::ReadTextFile(path: String): String | Error`** (UTF-8 validated)
+- **`fs::WriteFile(path: String, data: Bytes | String): () | Error`**
+- **`fs::Open(path: String): fs::File | Error`** / **`fs::Create(path: String): fs::File | Error`**
+- **`fs::Exists(path: String): Bool`**
+- **`fs::Remove(path: String): () | Error`** / **`fs::RemoveAll(path: String): () | Error`**
+- **`fs::MkdirAll(path: String): () | Error`**
+- **`fs::Stat(path: String): fs::FileInfo | Error`**
+- **`fs::ReadDir(path: String): (fs::DirEntry, ...) | Error`**
+
+---
+
+### Path Module (`path`)
+
+The built-in `path` module provides OS-aware file path manipulation backed by Go `path/filepath`.
+
+```python
+import path
+```
+
+#### Constants & Functions
+- **`path::Sep: String`**: OS-specific path separator.
+- **`path::Join(*parts: String): String`**, **`path::Base(p: String): String`**, **`path::Dir(p: String): String`**, **`path::Ext(p: String): String`**, **`path::Clean(p: String): String`**
+- **`path::IsAbs(p: String): Bool`**, **`path::Split(p: String): (String, String)`**
+- **`path::Abs(p: String): String | Error`**, **`path::Rel(base: String, target: String): String | Error`**
 
 ---
 
@@ -727,5 +787,33 @@ import math
 - **Rounding & Transcendental (`Float`)**:
   - Unary (`(Float) -> Float`): `Floor`, `Ceil`, `Round`, `Trunc`, `Sqrt`, `Cbrt`, `Exp`, `Log`, `Log10`, `Log2`, `Sin`, `Cos`, `Tan`, `Asin`, `Acos`, `Atan`
   - Binary (`(Float, Float) -> Float`): `Pow`, `Atan2`, `Hypot`, `Mod`
+
+---
+
+### Unicode Module (`unicode`)
+
+The built-in `unicode` module provides code-point classification and case mapping operating on `Int` Unicode scalar values. Out-of-range/surrogate inputs return `false` for predicates and are returned unchanged by case-conversion functions.
+
+```python
+import unicode
+```
+
+#### Functions
+- **Predicates (`(Int) -> Bool`)**: `IsSpace`, `IsDigit`, `IsNumber`, `IsLetter`, `IsUpper`, `IsLower`, `IsTitle`, `IsControl`, `IsPrint`, `IsPunct`, `IsSymbol`, `IsMark`, `IsHexDigit`, `IsASCIIDigit`, `IsValidRune`
+- **Case Mapping (`(Int) -> Int`)**: `ToLower`, `ToUpper`, `ToTitle`
+
+---
+
+### JSON Module (`json`)
+
+The built-in `json` module parses and serializes JSON values, preserving `Int` vs `Float` distinction (including arbitrary-precision integers).
+
+```python
+import json
+```
+
+#### Functions
+- **`json::Parse(s: String): Nil | Bool | Int | Float | String | (Unknown, ...) | {String: Unknown} | Error`**: Decodes a single JSON document (rejecting trailing tokens and invalid syntax). Objects decode to `Dict`, arrays to `Tuple`, numbers to `Int` or `Float`, booleans to `Bool`, strings to `String`, and `null` to `Nil`.
+- **`json::Stringify(val: Unknown, [indent: String | Int = ""]): String | Error`**: Encodes Les values (`Dict` with `String` keys, finite `Tuple`, `String`, `Int`, finite `Float`, `Bool`, `Nil`) as JSON with HTML escaping disabled. String `indent` must contain only spaces (`' '`) or tabs (`'\t'`) with length `<= 64`; Int `indent` must be in `0..64`. Rejects non-finite floats, non-string dict keys, infinite tuples, and cycles.
 
 

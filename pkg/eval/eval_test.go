@@ -248,8 +248,8 @@ y = gets()
 	progErr := parser.NewParser(lexer.NewLexer(codeErr)).ParseProgram()
 	if _, err := evErr.EvalProgram(progErr); err == nil {
 		t.Fatalf("expected error from gets() with partial error reader, got nil")
-	} else if !strings.Contains(err.Error(), "i/o error") {
-		t.Fatalf("expected 'i/o error', got %v", err)
+	} else if !strings.Contains(err.Error(), "i/o error") || strings.Contains(err.Error(), "Error: i/o error") {
+		t.Fatalf("expected plain 'i/o error' without double Error prefix, got %v", err)
 	}
 
 	// Test shared buffer between gets() and io::Stdin.Read
@@ -2385,6 +2385,8 @@ print userR is bufio::Reader # must be false (different identity)
 
 func TestWriterResultExceedingBuffer(t *testing.T) {
 	ev := NewEvaluator()
+	var out strings.Builder
+	ev.SetOutput(&out)
 
 	code := `
 import bufio
@@ -2396,20 +2398,22 @@ struct LyingWriter:
 lw = LyingWriter()
 bw = bufio::Writer(lw)
 bw.Write("hello".Bytes())!
-bw.Flush()!
+res = bw.Flush()!
+print (res is Error), "|", res
 `
 	prog := parser.NewParser(lexer.NewLexer(code)).ParseProgram()
-	_, err := ev.EvalProgram(prog)
-	if err == nil {
-		t.Fatalf("expected error from lying writer, got nil")
+	if _, err := ev.EvalProgram(prog); err != nil {
+		t.Fatalf("expected Error value from lying writer, got runtime error: %v", err)
 	}
-	if !strings.Contains(err.Error(), "exceeding buffer length") {
-		t.Fatalf("expected 'exceeding buffer length' error, got %v", err)
+	if !strings.HasPrefix(out.String(), "true|") || !strings.Contains(out.String(), "exceeding buffer length") {
+		t.Fatalf("expected Error value containing 'exceeding buffer length', got %q", out.String())
 	}
 }
 
 func TestWriterResultNonInt(t *testing.T) {
 	ev := NewEvaluator()
+	var out strings.Builder
+	ev.SetOutput(&out)
 
 	code := `
 import bufio
@@ -2421,15 +2425,15 @@ struct BadWriter:
 bw_custom = BadWriter()
 bw = bufio::Writer(bw_custom)
 bw.Write("hello".Bytes())!
-bw.Flush()!
+res = bw.Flush()!
+print (res is Error), "|", res
 `
 	prog := parser.NewParser(lexer.NewLexer(code)).ParseProgram()
-	_, err := ev.EvalProgram(prog)
-	if err == nil {
-		t.Fatalf("expected error from non-int write, got nil")
+	if _, err := ev.EvalProgram(prog); err != nil {
+		t.Fatalf("expected Error value from non-int write, got runtime error: %v", err)
 	}
-	if !strings.Contains(err.Error(), "Write returned unexpected type") {
-		t.Fatalf("expected 'Write returned unexpected type' error, got %v", err)
+	if !strings.HasPrefix(out.String(), "true|") || !strings.Contains(out.String(), "Write returned unexpected type") {
+		t.Fatalf("expected Error value containing 'Write returned unexpected type', got %q", out.String())
 	}
 }
 
@@ -2985,37 +2989,44 @@ io::Stdout.Close()
 
 func TestCustomReaderPanicRecovery(t *testing.T) {
 	ev := NewEvaluator()
+	var out strings.Builder
+	ev.SetOutput(&out)
 	code := `
 struct PanicReader:
     def Read(self, n: Int):
         1 / 0
 r = bufio::Reader(PanicReader())
-r.ReadLine()!
+res = r.ReadLine()!
+print (res is Error), "|", res
 `
 	prog := parser.NewParser(lexer.NewLexer(code)).ParseProgram()
-	_, err := ev.EvalProgram(prog)
-	if err == nil {
-		t.Fatalf("expected error from PanicReader, got nil")
+	if _, err := ev.EvalProgram(prog); err != nil {
+		t.Fatalf("expected Error value from PanicReader, got runtime error: %v", err)
 	}
-	if !strings.Contains(err.Error(), "Reader.Read") && !strings.Contains(err.Error(), "division by zero") {
-		t.Fatalf("expected runtime error mentioning Reader.Read or division by zero, got %v", err)
+	if !strings.HasPrefix(out.String(), "true|") || (!strings.Contains(out.String(), "Reader.Read") && !strings.Contains(out.String(), "division by zero")) {
+		t.Fatalf("expected Error value mentioning Reader.Read or division by zero, got %q", out.String())
 	}
 }
 
 func TestCustomWriterShortWrite(t *testing.T) {
 	ev := NewEvaluator()
+	var out strings.Builder
+	ev.SetOutput(&out)
 	code := `
 struct ShortWriter:
     def Write(self, b: Bytes):
         0
 w = bufio::Writer(ShortWriter())
 w.Write("test".Bytes())!
-w.Flush()!
+res = w.Flush()!
+print (res is Error)
 `
 	prog := parser.NewParser(lexer.NewLexer(code)).ParseProgram()
-	_, err := ev.EvalProgram(prog)
-	if err == nil {
-		t.Fatalf("expected error from short write, got nil")
+	if _, err := ev.EvalProgram(prog); err != nil {
+		t.Fatalf("expected Error value from short write, got runtime error: %v", err)
+	}
+	if out.String() != "true" {
+		t.Fatalf("expected short write Flush() to return Error value, got %q", out.String())
 	}
 }
 
@@ -3237,30 +3248,38 @@ Stdout.Write("hello")!
 }
 
 func TestBufioUtf8Validation(t *testing.T) {
-	// Test ReadLine error on invalid UTF-8
+	// Test ReadLine returns Error value on invalid UTF-8
 	ev1 := NewEvaluator()
 	ev1.SetInput(strings.NewReader("\xff\xfe\xfd\n"))
+	var out1 strings.Builder
+	ev1.SetOutput(&out1)
 	codeReadLine := `
 l = Stdin.ReadLine()!
+print (l is Error), "|", l
 `
 	prog1 := parser.NewParser(lexer.NewLexer(codeReadLine)).ParseProgram()
-	if _, err := ev1.EvalProgram(prog1); err == nil {
-		t.Fatalf("expected error from ReadLine on invalid UTF-8, got nil")
-	} else if !strings.Contains(err.Error(), "invalid UTF-8") {
-		t.Fatalf("expected 'invalid UTF-8' error, got %v", err)
+	if _, err := ev1.EvalProgram(prog1); err != nil {
+		t.Fatalf("expected Error value from ReadLine on invalid UTF-8, got runtime error: %v", err)
+	}
+	if !strings.HasPrefix(out1.String(), "true|") || !strings.Contains(out1.String(), "invalid UTF-8") {
+		t.Fatalf("expected Error value containing 'invalid UTF-8', got %q", out1.String())
 	}
 
-	// Test ReadString error on invalid UTF-8
+	// Test ReadString returns Error value on invalid UTF-8
 	ev2 := NewEvaluator()
 	ev2.SetInput(strings.NewReader("\xff\xfe\xfd:"))
+	var out2 strings.Builder
+	ev2.SetOutput(&out2)
 	codeReadString := `
 s = Stdin.ReadString(":")!
+print (s is Error), "|", s
 `
 	prog2 := parser.NewParser(lexer.NewLexer(codeReadString)).ParseProgram()
-	if _, err := ev2.EvalProgram(prog2); err == nil {
-		t.Fatalf("expected error from ReadString on invalid UTF-8, got nil")
-	} else if !strings.Contains(err.Error(), "invalid UTF-8") {
-		t.Fatalf("expected 'invalid UTF-8' error, got %v", err)
+	if _, err := ev2.EvalProgram(prog2); err != nil {
+		t.Fatalf("expected Error value from ReadString on invalid UTF-8, got runtime error: %v", err)
+	}
+	if !strings.HasPrefix(out2.String(), "true|") || !strings.Contains(out2.String(), "invalid UTF-8") {
+		t.Fatalf("expected Error value containing 'invalid UTF-8', got %q", out2.String())
 	}
 
 	// Test valid UTF-8 multibyte strings work cleanly
@@ -3971,7 +3990,7 @@ print topAdd is Function
 	if err != nil {
 		t.Fatalf("unexpected eval error in edgeCode: %v", err)
 	}
-	expectedEdge := "(String) -> String|(Int) -> Bool|(Int, ...) -> Int|(Int) -> String|() -> Int|() -> String | Nil|(Bytes) -> Int|(Bytes) -> Int|(io.Reader) -> bufio.Reader|(Show) -> Error|() -> String|true|true|false|true"
+	expectedEdge := "(String) -> String|(Int) -> Bool|(Int, ...) -> Int|(Int) -> String|() -> Int|() -> String | Nil | Error|(Bytes) -> Int | Error|(Bytes) -> Int | Error|(io.Reader) -> bufio.Reader|(Show) -> Error|() -> String|true|true|false|true"
 	if edgeOut != expectedEdge {
 		t.Fatalf("expected %q, got %q", expectedEdge, edgeOut)
 	}
