@@ -10,14 +10,16 @@ import (
 // bindings visible now, even if some of them are rebound before it is forced.
 func newCapturedThunk(expr ast.Expr, env *Environment) *Thunk {
 	if id, ok := expr.(*ast.Identifier); ok && env != nil {
-		// A bare variable reference needs no scope of its own: the current
-		// value (possibly an unevaluated thunk itself, which Force follows)
-		// is exactly what has to be observed later.
+		// A bare reference keeps the original value, including an unforced thunk.
 		if v, found := env.Get(id.Name); found {
-			return &Thunk{Evaluated: true, Value: v, Expr: expr, Env: nil}
+			return &Thunk{Evaluated: true, Value: v, Expr: expr, staticType: env.typeInfo().Static(expr, env.typeBindings())}
 		}
 	}
-	return NewThunk(expr, env.captureEnv(expr))
+	th := NewThunk(expr, env.captureEnv(expr))
+	if env != nil {
+		th.staticType = env.typeInfo().Static(expr, env.typeBindings())
+	}
+	return th
 }
 
 // captureEnv returns an environment in which expr can be evaluated later and

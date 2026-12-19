@@ -69,6 +69,10 @@ func runPipeline(codeBytes []byte, filename string, baseDir string, scriptArgs [
 
 	// 2. Type inference & checking
 	inferencer := types.NewInferencer()
+	inferencer.EnableTypeEvidence()
+	if filename != "" && filename != "-" && filename != "-e" {
+		inferencer.SetDeclarationSource(filename, "", codeBytes)
+	}
 	typeLoader := types.NewFileModuleLoader(baseDir)
 	inferencer.SetModuleLoader(typeLoader.Load)
 
@@ -87,7 +91,6 @@ func runPipeline(codeBytes []byte, filename string, baseDir string, scriptArgs [
 
 	// 3. Evaluator (call-by-need graph reduction runtime)
 	evaluator := eval.NewEvaluator()
-	evaluator.SetInferencer(inferencer)
 	evaluator.SetProgramName(filename)
 	evaluator.SetScriptName(filename)
 	evaluator.SetArgs(scriptArgs)
@@ -95,7 +98,7 @@ func runPipeline(codeBytes []byte, filename string, baseDir string, scriptArgs [
 	evalLoader := eval.NewFileModuleLoader(baseDir)
 	evaluator.SetFileModuleLoader(evalLoader)
 
-	if _, err := evaluator.EvalProgram(prog); err != nil {
+	if _, err := evaluator.EvalCheckedProgram(prog, inferencer); err != nil {
 		var exitErr *eval.ExitError
 		if errors.As(err, &exitErr) {
 			return exitErr
