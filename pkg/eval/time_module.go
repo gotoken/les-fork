@@ -87,7 +87,7 @@ func parseSleepDuration(val Value) (time.Duration, error) {
 	case FloatValue:
 		f := float64(v)
 		if math.IsNaN(f) || math.IsInf(f, 1) {
-			return 0, fmt.Errorf("Sleep: invalid duration %v", f)
+			return 0, fmt.Errorf("Sleep: cannot sleep for %v seconds", f)
 		}
 		if f <= 0 {
 			return 0, nil
