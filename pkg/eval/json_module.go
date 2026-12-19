@@ -149,8 +149,7 @@ func decodeJSONToken(dec *json.Decoder, tok json.Token, depth int) (Value, error
 			}
 			return &TupleValue{Elements: elems}, nil
 		case '{':
-			entries := make(map[DictKey]Value)
-			kv := make(map[DictKey]Value)
+			d := NewEmptyDict()
 			for dec.More() {
 				keyTok, err := dec.Token()
 				if err != nil {
@@ -165,9 +164,8 @@ func decodeJSONToken(dec *json.Decoder, tok json.Token, depth int) (Value, error
 					return nil, err
 				}
 				kVal := StringValue(keyStr)
-				dk := MakeDictKey(kVal)
-				entries[dk] = val
-				kv[dk] = kVal
+				dk := DictKey{Type: "String", Key: keyStr}
+				d = d.Set(dk, kVal, val)
 			}
 			endTok, err := dec.Token()
 			if err != nil {
@@ -176,7 +174,7 @@ func decodeJSONToken(dec *json.Decoder, tok json.Token, depth int) (Value, error
 			if endDelim, ok := endTok.(json.Delim); !ok || endDelim != '}' {
 				return nil, fmt.Errorf("expected '}', got %v", endTok)
 			}
-			return NewDictValue(entries, kv), nil
+			return d, nil
 		default:
 			return nil, fmt.Errorf("unexpected JSON delimiter %q", v)
 		}
@@ -266,11 +264,11 @@ func encodeJSONValue(buf *bytes.Buffer, val Value, indent string, depth int, vis
 		}
 		visited[v] = true
 		defer delete(visited, v)
-		keys := sortedDictKeys(v.Entries)
+		entries := v.SortedEntries()
 		buf.WriteByte('{')
-		for i, dk := range keys {
-			if dk.Type != "String" {
-				return fmt.Errorf("JSON object keys must be String, got %s", dk.Type)
+		for i, e := range entries {
+			if e.key.Type != "String" {
+				return fmt.Errorf("JSON object keys must be String, got %s", e.key.Type)
 			}
 			if i > 0 {
 				buf.WriteByte(',')
@@ -278,11 +276,9 @@ func encodeJSONValue(buf *bytes.Buffer, val Value, indent string, depth int, vis
 			if indent != "" {
 				writeJSONIndent(buf, indent, depth+1)
 			}
-			keyStr := dk.Key
-			if origK, ok := v.KeyValues[dk]; ok {
-				if sk, ok := origK.(StringValue); ok {
-					keyStr = string(sk)
-				}
+			keyStr := e.key.Key
+			if sk, ok := e.keyVal.(StringValue); ok {
+				keyStr = string(sk)
 			}
 			if err := writeJSONString(buf, keyStr); err != nil {
 				return err
@@ -291,11 +287,11 @@ func encodeJSONValue(buf *bytes.Buffer, val Value, indent string, depth int, vis
 			if indent != "" {
 				buf.WriteByte(' ')
 			}
-			if err := encodeJSONValue(buf, Force(v.Entries[dk]), indent, depth+1, visited); err != nil {
+			if err := encodeJSONValue(buf, Force(e.val), indent, depth+1, visited); err != nil {
 				return err
 			}
 		}
-		if indent != "" && len(keys) > 0 {
+		if indent != "" && len(entries) > 0 {
 			writeJSONIndent(buf, indent, depth)
 		}
 		buf.WriteByte('}')

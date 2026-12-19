@@ -166,7 +166,7 @@ is_not_match = "abc" is /^\d+$/
 	// named
 	nVal, _ := env.Get("named")
 	nDict, ok := Force(nVal).(*DictValue)
-	if !ok || len(nDict.Entries) != 2 {
+	if !ok || nDict.Len() != 2 {
 		t.Fatalf("expected 2 entries in named, got %v", nVal)
 	}
 }

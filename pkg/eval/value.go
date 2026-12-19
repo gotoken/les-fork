@@ -10,7 +10,6 @@ import (
 	"math/big"
 	"os"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -453,26 +452,25 @@ func inspectValueWithContext(v Value, visited map[any]bool, depth int) string {
 		visited[val] = true
 		defer delete(visited, val)
 
-		keys := sortedDictKeys(val.Entries)
+		entries := val.SortedEntries()
 
 		var sb strings.Builder
 		sb.WriteString("{")
-		for i, dk := range keys {
+		for i, e := range entries {
 			if i > 0 {
 				sb.WriteString(", ")
 			}
 			var kStr string
-			if origKey, ok := val.KeyValues[dk]; ok && origKey != nil {
-				kStr = inspectValueWithContext(origKey, visited, depth+1)
+			if e.keyVal != nil {
+				kStr = inspectValueWithContext(e.keyVal, visited, depth+1)
 			} else {
-				if dk.Type == "String" {
-					kStr = inspectString(dk.Key)
+				if e.key.Type == "String" {
+					kStr = inspectString(e.key.Key)
 				} else {
-					kStr = dk.Key
+					kStr = e.key.Key
 				}
 			}
-			vVal := val.Entries[dk]
-			vStr := inspectValueWithContext(vVal, visited, depth+1)
+			vStr := inspectValueWithContext(e.val, visited, depth+1)
 			sb.WriteString(fmt.Sprintf("%s: %s", kStr, vStr))
 		}
 		sb.WriteString("}")
@@ -609,20 +607,6 @@ func writeStructDefKey(sb *strings.Builder, def *StructDefValue, typeArgs []stri
 	}
 }
 
-func sortedDictKeys(entries map[DictKey]Value) []DictKey {
-	keys := make([]DictKey, 0, len(entries))
-	for k := range entries {
-		keys = append(keys, k)
-	}
-	sort.Slice(keys, func(i, j int) bool {
-		if keys[i].Type != keys[j].Type {
-			return keys[i].Type < keys[j].Type
-		}
-		return keys[i].Key < keys[j].Key
-	})
-	return keys
-}
-
 func makeDictKeyWithVisited(v Value, visited map[any]bool, depth int) DictKey {
 	v = Force(v)
 	if v == nil {
@@ -704,14 +688,14 @@ func makeDictKeyWithVisited(v Value, visited map[any]bool, depth int) DictKey {
 		visited[val] = true
 		defer delete(visited, val)
 
-		keys := sortedDictKeys(val.Entries)
+		entries := val.SortedEntries()
 		var sb strings.Builder
-		sb.WriteString(strconv.Itoa(len(keys)))
+		sb.WriteString(strconv.Itoa(len(entries)))
 		sb.WriteByte(':')
-		for _, dk := range keys {
-			writeFramedDictField(&sb, dk.Type)
-			writeFramedDictField(&sb, dk.Key)
-			valKey := makeDictKeyWithVisited(val.Entries[dk], visited, depth+1)
+		for _, e := range entries {
+			writeFramedDictField(&sb, e.key.Type)
+			writeFramedDictField(&sb, e.key.Key)
+			valKey := makeDictKeyWithVisited(e.val, visited, depth+1)
 			writeFramedDictField(&sb, valKey.Type)
 			writeFramedDictField(&sb, valKey.Key)
 		}
@@ -767,50 +751,41 @@ func makeDictKeyWithVisited(v Value, visited map[any]bool, depth int) DictKey {
 	}
 }
 
-// DictValue holds key-value mapping with strictly typed keys.
+// DictValue holds an immutable persistent key-value mapping backed by a 32-way HAMT.
 type DictValue struct {
-	Entries   map[DictKey]Value
-	KeyValues map[DictKey]Value
+	root hamtNode
+	size int
 }
 
-// NewDictValue creates a DictValue ensuring Entries and KeyValues are non-nil.
+// NewDictValue constructs a persistent HAMT-backed DictValue from entries and optional keyValues.
 func NewDictValue(entries map[DictKey]Value, keyValues ...map[DictKey]Value) *DictValue {
-	if entries == nil {
-		entries = make(map[DictKey]Value)
+	if len(entries) == 0 {
+		return NewEmptyDict()
 	}
-	kv := make(map[DictKey]Value)
+	var kv map[DictKey]Value
 	if len(keyValues) > 0 && keyValues[0] != nil {
 		kv = keyValues[0]
-	} else {
-		for dk := range entries {
-			if dk.Type == "String" {
-				kv[dk] = StringValue(dk.Key)
-			}
+	}
+	d := NewEmptyDict()
+	for dk, v := range entries {
+		var kVal Value
+		if kv != nil {
+			kVal = kv[dk]
 		}
+		if kVal == nil && dk.Type == "String" {
+			kVal = StringValue(dk.Key)
+		}
+		d = d.Set(dk, kVal, v)
 	}
-	return &DictValue{
-		Entries:   entries,
-		KeyValues: kv,
-	}
+	return d
 }
 
-// Clone returns a shallow copy of d preserving Entries and KeyValues for copy-on-write updates.
+// Clone returns d directly in O(1) because HAMT-backed DictValue is strictly immutable.
 func (d *DictValue) Clone() *DictValue {
 	if d == nil {
-		return NewDictValue(nil)
+		return NewEmptyDict()
 	}
-	entries := make(map[DictKey]Value, len(d.Entries))
-	for k, v := range d.Entries {
-		entries[k] = v
-	}
-	kv := make(map[DictKey]Value, len(d.KeyValues))
-	for k, v := range d.KeyValues {
-		kv[k] = v
-	}
-	return &DictValue{
-		Entries:   entries,
-		KeyValues: kv,
-	}
+	return d
 }
 
 func (d *DictValue) Inspect() string {
@@ -829,29 +804,29 @@ func (d *DictValue) stringWithVisited(visited map[any]bool, depth int) string {
 	visited[d] = true
 	defer delete(visited, d)
 
-	keys := sortedDictKeys(d.Entries)
+	entries := d.SortedEntries()
 
 	var sb strings.Builder
 	sb.WriteString("{")
-	for idx, dk := range keys {
+	for idx, e := range entries {
 		if idx > 0 {
 			sb.WriteString(", ")
 		}
 		var kStr string
-		if origKey, ok := d.KeyValues[dk]; ok && origKey != nil {
-			if _, isStr := origKey.(StringValue); isStr {
-				kStr = fmt.Sprintf("%q", origKey.String())
+		if e.keyVal != nil {
+			if _, isStr := e.keyVal.(StringValue); isStr {
+				kStr = fmt.Sprintf("%q", e.keyVal.String())
 			} else {
-				kStr = origKey.String()
+				kStr = e.keyVal.String()
 			}
 		} else {
-			if dk.Type == "String" {
-				kStr = fmt.Sprintf("%q", dk.Key)
+			if e.key.Type == "String" {
+				kStr = fmt.Sprintf("%q", e.key.Key)
 			} else {
-				kStr = dk.Key
+				kStr = e.key.Key
 			}
 		}
-		v := Force(d.Entries[dk])
+		v := Force(e.val)
 		var vStr string
 		if innerT, ok := v.(*TupleValue); ok {
 			vStr = innerT.stringWithVisited(visited, depth+1)
