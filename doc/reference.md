@@ -191,9 +191,9 @@ Primitive types provide predefined instance methods, indexing mechanisms, length
   - `f.IsFinite(): Bool`: Returns `true` if `f` is a finite number (neither NaN nor infinity), `false` otherwise.
   - `f.Inspect(): String`: Returns the string representation of `f` (e.g., `"3.14"`). Satisfies `interface Show`.
 - **Operators**:
-  - Arithmetic: `+`, `-`, `*`, `/` (IEEE 754 floating-point operations).
+  - Arithmetic: `+`, `-`, `*`, `/` (IEEE 754 floating-point operations). Division by zero does not raise an error: a nonzero dividend divided by `0.0` or `-0.0` yields `+Inf` or `-Inf` according to the signs, and `0.0 / 0.0` yields `NaN`. Use `IsFinite()` to check results before converting them to `Int`.
   - Unary: `-f`, `+f`.
-  - Comparison: `==`, `!=`, `<`, `<=`, `>`, `>=`.
+  - Comparison: `==`, `!=`, `<`, `<=`, `>`, `>=`. Comparisons involving `NaN` are `false` (including `NaN == NaN`), except `!=`, which is `true`.
 
 ### `Bool`
 - **Methods**:
