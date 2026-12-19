@@ -322,6 +322,9 @@ Primitive types provide predefined instance methods, indexing mechanisms, length
   - `d.Inspect(): String`: Returns the string representation of `d` (e.g., `{"a": 1}`). Satisfies `interface Show`.
 - **Key Access**:
   - `d[key]: Value`: Returns the value associated with `key`. Non-existent key lookup raises a runtime error.
+- **Key Equivalence**:
+  - Keys of different types never match (`1` and `1.0` are distinct keys).
+  - `Float` keys match when `==` holds, so `0.0` and `-0.0` are the same key. The one exception is `NaN`: every `NaN` is the same key, so a `NaN` key can be looked up again even though `NaN == NaN` is `false`. Tuple keys apply these rules to each element.
 - **Operators**:
   - `==`, `!=`: Structural equality comparison of all key-value entries.
 
