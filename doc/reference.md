@@ -312,9 +312,9 @@ Primitive types provide predefined instance methods, indexing mechanisms, length
   - `d.Len(): Int`: Returns the number of key-value pairs in `d`.
   - `d.Has(key: K): Bool`: Returns `true` if `key` exists in `d`, `false` otherwise.
   - `d.Get(key: K, [default: D = Nil]): V | D`: Safely looks up `key`; returns `default` (or `nil` if omitted) only when `key` is absent (preserves stored `nil` values).
-  - `d.Set(key: K2, val: V2): {K | K2: V | V2}`: Returns a new immutable `Dict` with `key` set to `val` (copy-on-write).
-  - `d.Delete(key: K): {K: V}`: Returns a new immutable `Dict` with `key` removed (if present).
-  - `d.Merge(other: {K2: V2}): {K | K2: V | V2}`: Returns a new immutable `Dict` combining `d` and `other` (`other` overwrites matching keys).
+  - `d.Set(key: K2, val: V2): {K | K2: V | V2}`: Returns a new persistent `Dict` with `key` set to `val` using `O(log n)` HAMT structural sharing.
+  - `d.Delete(key: K): {K: V}`: Returns a new persistent `Dict` with `key` removed (if present) using `O(log n)` HAMT structural sharing.
+  - `d.Merge(other: {K2: V2}): {K | K2: V | V2}`: Returns a new persistent `Dict` combining `d` and `other` (`other` overwrites matching keys).
   - `d.Keys(): (K, ...)`: Returns a tuple of all keys in deterministic sorted order.
   - `d.Values(): (V, ...)`: Returns a tuple of all values ordered by sorted key.
   - `d.Entries(): ((K, V), ...)`: Returns a tuple of `(key, value)` pairs ordered by sorted key.

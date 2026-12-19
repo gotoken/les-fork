@@ -459,7 +459,7 @@ func (ev *Evaluator) registerBuiltins() {
 				return nil, fmt.Errorf("Dict expects 0 or 1 argument, got %d", len(args))
 			}
 			if len(args) == 0 {
-				return NewDictValue(nil), nil
+				return NewEmptyDict(), nil
 			}
 			tv, ok := Force(args[0]).(*TupleValue)
 			if !ok {
@@ -468,8 +468,7 @@ func (ev *Evaluator) registerBuiltins() {
 			if tv.IsVariadic {
 				return nil, fmt.Errorf("Dict entries tuple cannot be infinite")
 			}
-			entries := make(map[DictKey]Value, len(tv.Elements))
-			kv := make(map[DictKey]Value, len(tv.Elements))
+			d := NewEmptyDict()
 			for i, el := range tv.Elements {
 				pair, ok := Force(el).(*TupleValue)
 				if !ok || pair.IsVariadic || len(pair.Elements) != 2 {
@@ -477,10 +476,9 @@ func (ev *Evaluator) registerBuiltins() {
 				}
 				kVal := Force(pair.Elements[0])
 				dk := MakeDictKey(kVal)
-				entries[dk] = pair.Elements[1]
-				kv[dk] = kVal
+				d = d.Set(dk, kVal, pair.Elements[1])
 			}
-			return NewDictValue(entries, kv), nil
+			return d, nil
 		},
 	})
 
@@ -747,18 +745,16 @@ func typeNameWithDepth(val Value, depth int) string {
 		}
 		return "(" + strings.Join(parts, ", ") + ")"
 	case *DictValue:
-		if len(v.Entries) == 0 {
+		if v.Len() == 0 {
 			return "{Unknown: Unknown}"
 		}
 		keyTypesSet := make(map[string]bool)
 		valTypesSet := make(map[string]bool)
 
-		for dk, entryVal := range v.Entries {
+		v.ForEach(func(dk DictKey, actualKey Value, entryVal Value) bool {
 			var kType string
-			if v.KeyValues != nil {
-				if actualKey, ok := v.KeyValues[dk]; ok && actualKey != nil {
-					kType = valueOrThunkTypeNameWithDepth(actualKey, depth+1)
-				}
+			if actualKey != nil {
+				kType = valueOrThunkTypeNameWithDepth(actualKey, depth+1)
 			}
 			if kType == "" {
 				kType = dk.Type
@@ -767,7 +763,8 @@ func typeNameWithDepth(val Value, depth int) string {
 
 			vType := valueOrThunkTypeNameWithDepth(entryVal, depth+1)
 			valTypesSet[vType] = true
-		}
+			return true
+		})
 
 		keyTypeStr := joinSortedTypeSet(keyTypesSet)
 		valTypeStr := joinSortedTypeSet(valTypesSet)
@@ -2738,21 +2735,21 @@ func (env *Environment) evalExpr(expr ast.Expr) (Value, error) {
 		return &TupleValue{Elements: elems, IsVariadic: isVariadic}, nil
 
 	case *ast.DictLit:
-		entries := make(map[DictKey]Value)
-		keyValues := make(map[DictKey]Value)
+		d := NewEmptyDict()
 		for _, entry := range e.Entries {
 			kVal := env.forceExpr(entry.Key)
 			dk := MakeDictKey(kVal)
-			keyValues[dk] = kVal
+			var val Value
 			if env.isForceDemand(entry.Value) {
-				entries[dk] = env.forceExpr(entry.Value)
-			} else if val, ok := evalLiteral(entry.Value); ok {
-				entries[dk] = val
+				val = env.forceExpr(entry.Value)
+			} else if litVal, ok := evalLiteral(entry.Value); ok {
+				val = litVal
 			} else {
-				entries[dk] = env.newThunk(entry.Value)
+				val = env.newThunk(entry.Value)
 			}
+			d = d.Set(dk, kVal, val)
 		}
-		return NewDictValue(entries, keyValues), nil
+		return d, nil
 
 	case *ast.TypeInstExpr:
 		targetVal := Force(NewThunk(e.Target, env))
@@ -3130,7 +3127,7 @@ func (env *Environment) evalIndexOnValue(targetVal Value, idxExpr ast.Expr, type
 		return NewIntValue(int64(data[idx])), nil
 	case *DictValue:
 		dk := MakeDictKey(idxVal)
-		if v, ok := t.Entries[dk]; ok {
+		if v, ok := t.Get(dk); ok {
 			return v, nil
 		}
 		return nil, fmt.Errorf("key not found in dict: %s", idxVal.String())
@@ -4148,7 +4145,7 @@ func evalBinaryWithVisited(op string, left, right Value, visitedPairs map[eqPair
 	// Dict equality (structural key-value comparison)
 	if ld, ok := left.(*DictValue); ok && op == "==" {
 		if rd, ok := right.(*DictValue); ok {
-			if len(ld.Entries) != len(rd.Entries) {
+			if ld.Len() != rd.Len() {
 				return BoolValue(false), nil
 			}
 			pair := eqPair{p1: ld, p2: rd}
@@ -4159,20 +4156,30 @@ func evalBinaryWithVisited(op string, left, right Value, visitedPairs map[eqPair
 			visitedPairs[pair] = true
 			defer delete(visitedPairs, pair)
 
-			for dk, lv := range ld.Entries {
-				rv, exists := rd.Entries[dk]
+			allEq := true
+			var eqErr error
+			ld.ForEach(func(dk DictKey, _ Value, lv Value) bool {
+				rv, exists := rd.Get(dk)
 				if !exists {
-					return BoolValue(false), nil
+					allEq = false
+					return false
 				}
 				eq, err := valuesEqualWithVisited(Force(lv), Force(rv), visitedPairs, depth+1)
 				if err != nil {
-					return nil, err
+					eqErr = err
+					allEq = false
+					return false
 				}
 				if !eq {
-					return BoolValue(false), nil
+					allEq = false
+					return false
 				}
+				return true
+			})
+			if eqErr != nil {
+				return nil, eqErr
 			}
-			return BoolValue(true), nil
+			return BoolValue(allEq), nil
 		}
 	}
 
@@ -4516,7 +4523,7 @@ func lookupBuiltinMember(val Value, member string, optEnv ...*Environment) (Valu
 					if len(args) != 0 {
 						return nil, fmt.Errorf("Len() takes 0 arguments, got %d", len(args))
 					}
-					return NewIntValue(int64(len(v.Entries))), nil
+					return NewIntValue(int64(v.Len())), nil
 				},
 			}, nil
 		}
@@ -5057,12 +5064,13 @@ func lookupBuiltinMember(val Value, member string, optEnv ...*Environment) (Valu
 			defer delete(visitedTypes, val)
 			var kList []types.Type
 			var vList []types.Type
-			for dk, v := range val.Entries {
-				if origKey, ok := val.KeyValues[dk]; ok {
+			val.ForEach(func(_ DictKey, origKey Value, v Value) bool {
+				if origKey != nil {
 					kList = append(kList, typeOfValWithDepth(origKey, depth+1))
 				}
 				vList = append(vList, typeOfValWithDepth(v, depth+1))
-			}
+				return true
+			})
 			var kT types.Type = types.TypeUnknown
 			if len(kList) > 0 {
 				kT = types.NewUnionType(kList...)
@@ -5583,7 +5591,7 @@ func lookupBuiltinMember(val Value, member string, optEnv ...*Environment) (Valu
 					}
 					idxVal := Force(args[0])
 					dk := MakeDictKey(idxVal)
-					if v, ok := t.Entries[dk]; ok {
+					if v, ok := t.Get(dk); ok {
 						return Force(v), nil
 					}
 					return nil, fmt.Errorf("key not found in dict: %s", idxVal.String())
@@ -5932,14 +5940,12 @@ func lookupBuiltinMember(val Value, member string, optEnv ...*Environment) (Valu
 					if len(args) != 0 {
 						return nil, fmt.Errorf("NamedGroups takes 0 arguments, got %d", len(args))
 					}
-					entries := make(map[DictKey]Value, len(mv.Names))
-					kv := make(map[DictKey]Value, len(mv.Names))
+					d := NewEmptyDict()
 					for name, v := range mv.Names {
 						dk := DictKey{Type: "String", Key: name}
-						entries[dk] = v
-						kv[dk] = StringValue(name)
+						d = d.Set(dk, StringValue(name), v)
 					}
-					return &DictValue{Entries: entries, KeyValues: kv}, nil
+					return d, nil
 				},
 			}
 			if sig, ok := types.LookupBuiltinTypeMethod(types.TypeMatch, "NamedGroups"); ok {
@@ -6371,25 +6377,24 @@ func checkValueMatchesTypeObserved(val Value, typeAnnot string, observed func(Va
 				return false
 			}
 
-			for dk, v := range dVal.Entries {
-				var kVal Value
-				if dVal.KeyValues != nil {
-					if actualKey, exists := dVal.KeyValues[dk]; exists {
-						kVal = actualKey
-					}
-				}
+			allMatch := true
+			dVal.ForEach(func(dk DictKey, actualKey Value, v Value) bool {
+				kVal := actualKey
 				if kVal == nil {
 					kVal = StringValue(dk.Key)
 				}
 				if !checkValueMatchesTypeObserved(kVal, keyAnnot, observed, optEnv...) {
+					allMatch = false
 					return false
 				}
 				// Check value:
 				if !checkValueMatchesTypeObserved(v, valAnnot, observed, optEnv...) {
+					allMatch = false
 					return false
 				}
-			}
-			return true
+				return true
+			})
+			return allMatch
 		}
 		// Check tuple type annotation: (T1, T2, ...) or (T, ...)
 		if ast.HasEnclosingDelims(typeAnnot, '(', ')') {

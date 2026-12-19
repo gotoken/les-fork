@@ -857,8 +857,7 @@ func lookupDictMethod(dv *DictValue, member string, receiverType types.Type) (Va
 				return nil, fmt.Errorf("Has takes 1 argument, got %d", len(args))
 			}
 			dk := MakeDictKey(Force(args[0]))
-			_, ok := dv.Entries[dk]
-			return BoolValue(ok), nil
+			return BoolValue(dv.Has(dk)), nil
 		}), true
 	case "Get":
 		return wrap(func(args []Value) (Value, error) {
@@ -866,7 +865,7 @@ func lookupDictMethod(dv *DictValue, member string, receiverType types.Type) (Va
 				return nil, fmt.Errorf("Get takes 1 or 2 arguments, got %d", len(args))
 			}
 			dk := MakeDictKey(Force(args[0]))
-			if v, ok := dv.Entries[dk]; ok {
+			if v, ok := dv.Get(dk); ok {
 				return Force(v), nil
 			}
 			if len(args) == 2 {
@@ -881,10 +880,7 @@ func lookupDictMethod(dv *DictValue, member string, receiverType types.Type) (Va
 			}
 			kVal := Force(args[0])
 			dk := MakeDictKey(kVal)
-			out := dv.Clone()
-			out.Entries[dk] = args[1]
-			out.KeyValues[dk] = kVal
-			return out, nil
+			return dv.Set(dk, kVal, args[1]), nil
 		}), true
 	case "Delete":
 		return wrap(func(args []Value) (Value, error) {
@@ -892,10 +888,7 @@ func lookupDictMethod(dv *DictValue, member string, receiverType types.Type) (Va
 				return nil, fmt.Errorf("Delete takes 1 argument, got %d", len(args))
 			}
 			dk := MakeDictKey(Force(args[0]))
-			out := dv.Clone()
-			delete(out.Entries, dk)
-			delete(out.KeyValues, dk)
-			return out, nil
+			return dv.Delete(dk), nil
 		}), true
 	case "Merge":
 		return wrap(func(args []Value) (Value, error) {
@@ -907,27 +900,20 @@ func lookupDictMethod(dv *DictValue, member string, receiverType types.Type) (Va
 			if !ok {
 				return nil, fmt.Errorf("Merge argument must be Dict, got %s", typeNameOf(otherVal))
 			}
-			out := dv.Clone()
-			for dk, v := range otherDict.Entries {
-				out.Entries[dk] = v
-				if origK, ok := otherDict.KeyValues[dk]; ok {
-					out.KeyValues[dk] = origK
-				}
-			}
-			return out, nil
+			return dv.Merge(otherDict), nil
 		}), true
 	case "Keys":
 		return wrap(func(args []Value) (Value, error) {
 			if len(args) != 0 {
 				return nil, fmt.Errorf("Keys takes 0 arguments, got %d", len(args))
 			}
-			keys := sortedDictKeys(dv.Entries)
-			elems := make([]Value, len(keys))
-			for i, dk := range keys {
-				if origK, ok := dv.KeyValues[dk]; ok && origK != nil {
-					elems[i] = origK
+			entries := dv.SortedEntries()
+			elems := make([]Value, len(entries))
+			for i, e := range entries {
+				if e.keyVal != nil {
+					elems[i] = e.keyVal
 				} else {
-					elems[i] = StringValue(dk.Key)
+					elems[i] = StringValue(e.key.Key)
 				}
 			}
 			return &TupleValue{Elements: elems}, nil
@@ -937,10 +923,10 @@ func lookupDictMethod(dv *DictValue, member string, receiverType types.Type) (Va
 			if len(args) != 0 {
 				return nil, fmt.Errorf("Values takes 0 arguments, got %d", len(args))
 			}
-			keys := sortedDictKeys(dv.Entries)
-			elems := make([]Value, len(keys))
-			for i, dk := range keys {
-				elems[i] = dv.Entries[dk]
+			entries := dv.SortedEntries()
+			elems := make([]Value, len(entries))
+			for i, e := range entries {
+				elems[i] = e.val
 			}
 			return &TupleValue{Elements: elems}, nil
 		}), true
@@ -949,16 +935,14 @@ func lookupDictMethod(dv *DictValue, member string, receiverType types.Type) (Va
 			if len(args) != 0 {
 				return nil, fmt.Errorf("Entries takes 0 arguments, got %d", len(args))
 			}
-			keys := sortedDictKeys(dv.Entries)
-			elems := make([]Value, len(keys))
-			for i, dk := range keys {
-				var kVal Value
-				if origK, ok := dv.KeyValues[dk]; ok && origK != nil {
-					kVal = origK
-				} else {
-					kVal = StringValue(dk.Key)
+			entries := dv.SortedEntries()
+			elems := make([]Value, len(entries))
+			for i, e := range entries {
+				kVal := e.keyVal
+				if kVal == nil {
+					kVal = StringValue(e.key.Key)
 				}
-				elems[i] = &TupleValue{Elements: []Value{kVal, dv.Entries[dk]}}
+				elems[i] = &TupleValue{Elements: []Value{kVal, e.val}}
 			}
 			return &TupleValue{Elements: elems}, nil
 		}), true
