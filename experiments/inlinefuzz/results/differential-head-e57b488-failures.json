@@ -1,0 +1,254 @@
+[
+  {
+    "seed": 20261222,
+    "index": 56644,
+    "outcome": "ast-differs",
+    "src_a": "if c:\n    def f2(): if c:\n            print \"a\"\nelse: +; print \"a\"; -; # note\n\nprint \"END\" # note\n",
+    "src_b": "if c: def f2(): if c:\n            print \"a\"\nelse: +; print \"a\"; -;\nprint \"END\"\n",
+    "signature": "ast-differs if\u003c01\u003e(def\u003c11\u003e(if\u003c00\u003e(s;););)else\u003c22\u003e(s;);",
+    "minimized": true
+  },
+  {
+    "seed": 20261222,
+    "index": 29158,
+    "outcome": "ast-differs",
+    "src_a": "if c:\n    def f1(): if c: print \"a\"\nelse: print \"a\"\nprint \"END\"\n",
+    "src_b": "if c: def f1(): if c: print \"a\"\n\nelse: print \"a\"\nprint \"END\" # note\n",
+    "signature": "ast-differs if\u003c01\u003e(def\u003c11\u003e(if\u003c11\u003e(s;););)else\u003c11\u003e(s;);",
+    "minimized": true
+  },
+  {
+    "seed": 20261222,
+    "index": 19143,
+    "outcome": "ast-differs",
+    "src_a": "if c:\n    def f0(): if c: print \"a\" # note\nelse: +; print \"a\"; -;\nprint \"END\"\n\n",
+    "src_b": "if c: def f0(): if c: print \"a\"\nelse: +; print \"a\"; -;\nprint \"END\" # note\n",
+    "signature": "ast-differs if\u003c01\u003e(def\u003c11\u003e(if\u003c11\u003e(s;););)else\u003c22\u003e(s;);",
+    "minimized": true
+  },
+  {
+    "seed": 20261222,
+    "index": 48923,
+    "outcome": "ast-differs",
+    "src_a": "if c:\n    def f2(): if c: +; print \"a\"; -;\n\nelse: print \"a\" # note\nprint \"END\"\n",
+    "src_b": "if c: def f2(): if c: +; print \"a\"; -;\nelse: print \"a\"\nprint \"END\"\n",
+    "signature": "ast-differs if\u003c01\u003e(def\u003c11\u003e(if\u003c22\u003e(s;););)else\u003c11\u003e(s;);",
+    "minimized": true
+  },
+  {
+    "seed": 20261222,
+    "index": 19560,
+    "outcome": "ast-differs",
+    "src_a": "if c: def f1(): if c:\n            print \"a\"\nelse:\n    print \"a\"\nprint \"END\"\n",
+    "src_b": "if c:\n\n    def f1():\n        if c:\n\n            print \"a\"\nelse:\n\n    print \"a\"\nprint \"END\"\n",
+    "signature": "ast-differs if\u003c10\u003e(def\u003c10\u003e(if\u003c00\u003e(s;););)else\u003c00\u003e(s;);",
+    "minimized": true
+  },
+  {
+    "seed": 20261222,
+    "index": 9811,
+    "outcome": "ast-differs",
+    "src_a": "if c: def f2(): if c: # note\n            print \"a\"\nelse: print \"a\"\nprint \"END\" # note\n",
+    "src_b": "if c:\n    def f2():\n        if c:\n            print \"a\" # note\nelse:\n    print \"a\"\nprint \"END\" # note\n",
+    "signature": "ast-differs if\u003c10\u003e(def\u003c10\u003e(if\u003c00\u003e(s;););)else\u003c10\u003e(s;);",
+    "minimized": true
+  },
+  {
+    "seed": 20261222,
+    "index": 14456,
+    "outcome": "ast-differs",
+    "src_a": "if c: def f2(): if c:\n            print \"a\"\nelse: +; print \"a\"; -;\nprint \"END\"\n\n",
+    "src_b": "if c: # note\n    def f2():\n        if c:\n\n            print \"a\"\nelse:\n\n    print \"a\"\n\nprint \"END\"\n\n",
+    "signature": "ast-differs if\u003c10\u003e(def\u003c10\u003e(if\u003c00\u003e(s;););)else\u003c20\u003e(s;);",
+    "minimized": true
+  },
+  {
+    "seed": 20261222,
+    "index": 231,
+    "outcome": "ast-differs",
+    "src_a": "if c: def f2(): if c: print \"a\"\nelse:\n    print \"a\"\nprint \"END\"\n",
+    "src_b": "if c:\n\n    def f2():\n\n        if c:\n            print \"a\"\nelse:\n    print \"a\"\nprint \"END\"\n",
+    "signature": "ast-differs if\u003c10\u003e(def\u003c10\u003e(if\u003c10\u003e(s;););)else\u003c00\u003e(s;);",
+    "minimized": true
+  },
+  {
+    "seed": 20261222,
+    "index": 25055,
+    "outcome": "ast-differs",
+    "src_a": "if c: def f2(): if c: print \"a\"\nelse: print \"a\"\nprint \"END\"\n",
+    "src_b": "if c: # note\n    def f2():\n        if c:\n\n            print \"a\"\nelse:\n    print \"a\"\nprint \"END\" # note\n",
+    "signature": "ast-differs if\u003c10\u003e(def\u003c10\u003e(if\u003c10\u003e(s;););)else\u003c10\u003e(s;);",
+    "minimized": true
+  },
+  {
+    "seed": 20261222,
+    "index": 14315,
+    "outcome": "ast-differs",
+    "src_a": "if c: def f0(): if c: print \"a\"\nelse: +; print \"a\"; -;\nprint \"END\"\n",
+    "src_b": "if c:\n    def f0():\n        if c:\n            print \"a\"\nelse: # note\n\n    print \"a\"\nprint \"END\"\n",
+    "signature": "ast-differs if\u003c10\u003e(def\u003c10\u003e(if\u003c10\u003e(s;););)else\u003c20\u003e(s;);",
+    "minimized": true
+  },
+  {
+    "seed": 20261222,
+    "index": 5488,
+    "outcome": "ast-differs",
+    "src_a": "if c: def f2(): if c: +; print \"a\"; -; # note\nelse:\n    print \"a\"\nprint \"END\"\n",
+    "src_b": "if c:\n    def f2():\n        if c:\n            print \"a\"\nelse:\n    print \"a\" # note\n\nprint \"END\"\n",
+    "signature": "ast-differs if\u003c10\u003e(def\u003c10\u003e(if\u003c20\u003e(s;););)else\u003c00\u003e(s;);",
+    "minimized": true
+  },
+  {
+    "seed": 20261222,
+    "index": 1627,
+    "outcome": "ast-differs",
+    "src_a": "if c: def f1(): if c: +; print \"a\"; -;\nelse: print \"a\" # note\nprint \"END\"\n\n",
+    "src_b": "if c: # note\n    def f1():\n        if c:\n            print \"a\"\nelse:\n    print \"a\"\nprint \"END\"\n",
+    "signature": "ast-differs if\u003c10\u003e(def\u003c10\u003e(if\u003c20\u003e(s;););)else\u003c10\u003e(s;);",
+    "minimized": true
+  },
+  {
+    "seed": 20261222,
+    "index": 22776,
+    "outcome": "ast-differs",
+    "src_a": "if c: def f1(): if c: +; print \"a\"; -;\nelse: +; print \"a\"; -;\nprint \"END\"\n",
+    "src_b": "if c:\n    def f1():\n        if c: # note\n            print \"a\"\nelse: # note\n\n    print \"a\"\nprint \"END\"\n",
+    "signature": "ast-differs if\u003c10\u003e(def\u003c10\u003e(if\u003c20\u003e(s;););)else\u003c20\u003e(s;);",
+    "minimized": true
+  },
+  {
+    "seed": 20261222,
+    "index": 4905,
+    "outcome": "ast-differs",
+    "src_a": "if c: def f1(): if c: # note\n            print \"a\" # note\nelse: print \"a\" # note\nprint \"END\"\n",
+    "src_b": "if c:\n    def f1(): if c:\n            print \"a\"\nelse: print \"a\"\nprint \"END\"\n",
+    "signature": "ast-differs if\u003c10\u003e(def\u003c11\u003e(if\u003c00\u003e(s;););)else\u003c11\u003e(s;);",
+    "minimized": true
+  },
+  {
+    "seed": 20261222,
+    "index": 56634,
+    "outcome": "ast-differs",
+    "src_a": "if c: def f0(): if c: print \"a\"\nelse:\n    print \"a\"\nprint \"END\"\n",
+    "src_b": "if c:\n    def f0(): if c: print \"a\"\nelse:\n    print \"a\"\n\nprint \"END\"\n\n",
+    "signature": "ast-differs if\u003c10\u003e(def\u003c11\u003e(if\u003c11\u003e(s;););)else\u003c00\u003e(s;);",
+    "minimized": true
+  },
+  {
+    "seed": 20261222,
+    "index": 11019,
+    "outcome": "ast-differs",
+    "src_a": "if c: def f2(): if c: print \"a\"\nelse: print \"a\" # note\nprint \"END\" # note\n",
+    "src_b": "if c:\n    def f2(): if c: print \"a\"\nelse: print \"a\"\nprint \"END\"\n",
+    "signature": "ast-differs if\u003c10\u003e(def\u003c11\u003e(if\u003c11\u003e(s;););)else\u003c11\u003e(s;);",
+    "minimized": true
+  },
+  {
+    "seed": 20261222,
+    "index": 11060,
+    "outcome": "ast-differs",
+    "src_a": "if c: def f0(): if c: print \"a\"\nelse: +; print \"a\"; -;\nprint \"END\"\n",
+    "src_b": "if c:\n    def f0(): if c: print \"a\"\nelse: +; print \"a\"; -;\nprint \"END\"\n",
+    "signature": "ast-differs if\u003c10\u003e(def\u003c11\u003e(if\u003c11\u003e(s;););)else\u003c22\u003e(s;);",
+    "minimized": true
+  },
+  {
+    "seed": 20261222,
+    "index": 51372,
+    "outcome": "ast-differs",
+    "src_a": "if c: def f0(): if c: +; print \"a\"; -;\nelse: print \"a\"\nprint \"END\"\n",
+    "src_b": "if c:\n    def f0(): if c: +; print \"a\"; -;\nelse: print \"a\"\nprint \"END\"\n",
+    "signature": "ast-differs if\u003c10\u003e(def\u003c11\u003e(if\u003c22\u003e(s;););)else\u003c11\u003e(s;);",
+    "minimized": true
+  },
+  {
+    "seed": 20261222,
+    "index": 62087,
+    "outcome": "ast-differs",
+    "src_a": "if c: def f0(): if c: +; print \"a\"; -;\n\nelse: +; print \"a\"; -; # note\n\nprint \"END\"\n",
+    "src_b": "if c:\n    def f0(): if c: +; print \"a\"; -;\nelse: +; print \"a\"; -;\nprint \"END\"\n",
+    "signature": "ast-differs if\u003c10\u003e(def\u003c11\u003e(if\u003c22\u003e(s;););)else\u003c22\u003e(s;);",
+    "minimized": true
+  },
+  {
+    "seed": 20261222,
+    "index": 64547,
+    "outcome": "ast-differs",
+    "src_a": "if c: def f1():\n        if c:\n            print \"a\"\nelse: print \"a\"\nprint \"END\"\n",
+    "src_b": "if c: def f1(): if c:\n            print \"a\" # note\nelse: print \"a\"\nprint \"END\" # note\n",
+    "signature": "ast-differs if\u003c11\u003e(def\u003c01\u003e(if\u003c00\u003e(s;););)else\u003c11\u003e(s;);",
+    "minimized": true
+  },
+  {
+    "seed": 20261222,
+    "index": 11716,
+    "outcome": "ast-differs",
+    "src_a": "if c: def f2():\n        if c: print \"a\"\n\nelse:\n    print \"a\"\n\nprint \"END\"\n",
+    "src_b": "if c: def f2(): if c: print \"a\"\nelse:\n    print \"a\"\nprint \"END\"\n",
+    "signature": "ast-differs if\u003c11\u003e(def\u003c01\u003e(if\u003c11\u003e(s;););)else\u003c00\u003e(s;);",
+    "minimized": true
+  },
+  {
+    "seed": 20261222,
+    "index": 51398,
+    "outcome": "ast-differs",
+    "src_a": "if c: def f0():\n        if c: print \"a\"\nelse: print \"a\"\nprint \"END\"\n",
+    "src_b": "if c: def f0(): if c: print \"a\"\nelse: print \"a\"\nprint \"END\"\n",
+    "signature": "ast-differs if\u003c11\u003e(def\u003c01\u003e(if\u003c11\u003e(s;););)else\u003c11\u003e(s;);",
+    "minimized": true
+  },
+  {
+    "seed": 20261222,
+    "index": 69521,
+    "outcome": "ast-differs",
+    "src_a": "if c: def f0():\n        if c: +; print \"a\"; -;\nelse:\n    print \"a\"\nprint \"END\"\n",
+    "src_b": "if c: def f0(): if c: +; print \"a\"; -;\nelse:\n    print \"a\"\nprint \"END\"\n",
+    "signature": "ast-differs if\u003c11\u003e(def\u003c01\u003e(if\u003c22\u003e(s;););)else\u003c00\u003e(s;);",
+    "minimized": true
+  },
+  {
+    "seed": 20261222,
+    "index": 38900,
+    "outcome": "ast-differs",
+    "src_a": "if c: def f1():\n\n        if c: +; print \"a\"; -; # note\nelse: print \"a\"\nprint \"END\"\n",
+    "src_b": "if c: def f1(): if c: +; print \"a\"; -; # note\nelse: print \"a\"\nprint \"END\"\n",
+    "signature": "ast-differs if\u003c11\u003e(def\u003c01\u003e(if\u003c22\u003e(s;););)else\u003c11\u003e(s;);",
+    "minimized": true
+  },
+  {
+    "seed": 20261222,
+    "index": 12346,
+    "outcome": "ast-differs",
+    "src_a": "if c: def f1(): if c:\n\n            print \"a\"\nelse: +; print \"a\"; -;\nprint \"END\"\n",
+    "src_b": "if c: def f1():\n        if c: # note\n            print \"a\"\nelse: +; print \"a\"; -;\nprint \"END\"\n",
+    "signature": "ast-differs if\u003c11\u003e(def\u003c10\u003e(if\u003c00\u003e(s;););)else\u003c22\u003e(s;);",
+    "minimized": true
+  },
+  {
+    "seed": 20261222,
+    "index": 67,
+    "outcome": "ast-differs",
+    "src_a": "if c: def f2(): if c: print \"a\"\nelse: print \"a\"\nprint \"END\"\n",
+    "src_b": "if c: def f2(): # note\n        if c: print \"a\"\nelse: print \"a\"\n\nprint \"END\"\n\n",
+    "signature": "ast-differs if\u003c11\u003e(def\u003c10\u003e(if\u003c11\u003e(s;););)else\u003c11\u003e(s;);",
+    "minimized": true
+  },
+  {
+    "seed": 20261222,
+    "index": 54215,
+    "outcome": "ast-differs",
+    "src_a": "if c: def f1(): if c: print \"a\" # note\nelse: +; print \"a\"; -;\nprint \"END\"\n",
+    "src_b": "if c: def f1():\n        if c: print \"a\"\n\nelse: +; print \"a\"; -;\nprint \"END\"\n",
+    "signature": "ast-differs if\u003c11\u003e(def\u003c10\u003e(if\u003c11\u003e(s;););)else\u003c22\u003e(s;);",
+    "minimized": true
+  },
+  {
+    "seed": 20261222,
+    "index": 62927,
+    "outcome": "ast-differs",
+    "src_a": "if c: def f0(): if c: +; print \"a\"; -;\nelse:\n    print \"a\"\nprint \"END\"\n",
+    "src_b": "if c: def f0():\n        if c: +; print \"a\"; -;\nelse:\n\n    print \"a\"\nprint \"END\"\n",
+    "signature": "ast-differs if\u003c11\u003e(def\u003c10\u003e(if\u003c22\u003e(s;););)else\u003c00\u003e(s;);",
+    "minimized": true
+  }
+]

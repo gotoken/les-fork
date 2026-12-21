@@ -1,0 +1,11 @@
+corpus files replayed=942 hung=0 panics=0
+top allocations:
+  937ce518b279f0fa bytes=32 time=88.804323ms alloc=26404KiB
+  d97e21f6e0d8ec9d bytes=29 time=15.598562ms alloc=4162KiB
+  2539408a92d56e9c bytes=21 time=1.243648ms alloc=521KiB
+  66642a16f547de5e bytes=3533 time=125.235391ms alloc=187KiB
+  cd0c6e8e4d4e0d2c bytes=3533 time=85.82661ms alloc=164KiB
+slowest:
+  dc777db88d58e5c2 bytes=3533 time=125.271588ms alloc=145KiB
+  66642a16f547de5e bytes=3533 time=125.235391ms alloc=187KiB
+  937ce518b279f0fa bytes=32 time=88.804323ms alloc=26404KiB

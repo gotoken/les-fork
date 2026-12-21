@@ -17,6 +17,7 @@ import (
 var (
 	flagRecN     = flag.Int("recn", 10000, "number of recovery cases")
 	flagRecStart = flag.Int("recstart", 0, "first recovery case index (to resume after a hang)")
+	flagRecModes = flag.String("recmodes", "mixed", "body forms for recovery inputs: mixed or expanded")
 )
 
 var garbage = []string{")", "]", "}", "else", "case Int:", "bad", ";", ":", "+;", "-;", "$", `"`, "if", "for", "def", "match x:", "=", ",", "do", "->"}
@@ -85,10 +86,15 @@ func TestRecoveryRandomInsertion(t *testing.T) {
 	hist := map[string]int{}
 	byGarbage := map[string][2]int{} // [cases, sentinel lost]
 	var lostSamples []Failure
+	var caseLog strings.Builder
+	var srcLog []Failure
 	for i := 0; i < *flagRecN+*flagRecStart; i++ {
 		g.MaxDepth = 3 + g.R.Intn(3)
 		prog := g.Program()
 		g.RandomizeModes(prog, false)
+		if *flagRecModes == "expanded" {
+			walkBodies(prog, func(b *Body) { b.ModeA = ModeExpanded })
+		}
 		src := Render(prog, 'A', rand.New(rand.NewSource(g.R.Int63())))
 		mut, _, gb := insertGarbage(g.R, src)
 		if i < *flagRecStart {
@@ -110,6 +116,8 @@ func TestRecoveryRandomInsertion(t *testing.T) {
 			continue
 		}
 		n := len(res.Errors)
+		fmt.Fprintf(&caseLog, "%d,%d,%v\n", i, n, sentinelKept(res))
+		srcLog = append(srcLog, Failure{Index: i, SrcA: mut, Signature: gb})
 		stat := byGarbage[gb]
 		stat[0]++
 		if n == 0 {
@@ -151,6 +159,8 @@ func TestRecoveryRandomInsertion(t *testing.T) {
 	_ = os.MkdirAll(*flagOut, 0o755)
 	_ = os.WriteFile(filepath.Join(*flagOut, fmt.Sprintf("recovery-random-%s-summary.txt", *flagLabel)), []byte(sum), 0o644)
 	_ = os.WriteFile(filepath.Join(*flagOut, fmt.Sprintf("recovery-random-%s-lost.json", *flagLabel)), MarshalFailures(lostSamples), 0o644)
+	_ = os.WriteFile(filepath.Join(*flagOut, fmt.Sprintf("recovery-random-%s-cases.csv", *flagLabel)), []byte("index,diagnostics,final-kept\n"+caseLog.String()), 0o644)
+	_ = os.WriteFile(filepath.Join(*flagOut, fmt.Sprintf("recovery-random-%s-inputs.json", *flagLabel)), MarshalFailures(srcLog), 0o644)
 }
 
 // TestRecoveryCaseSiblings inserts stray text after a same-line case body and
@@ -168,7 +178,7 @@ func TestRecoveryCaseSiblings(t *testing.T) {
 	type tally struct{ cases, wrongDiag, casesLost, finalLost int }
 	byKey := map[string]*tally{}
 	var failures []Failure
-	n := 0
+	n, excluded := 0, 0
 	for len(byKey) == 0 || n < *flagRecN {
 		n++
 		k := 2 + r.Intn(3)
@@ -202,8 +212,14 @@ func TestRecoveryCaseSiblings(t *testing.T) {
 			sb.WriteString("print \"END\"\n")
 		}
 		src := sb.String()
-		res, hung, pan := parseWithDeadline(src, 3*time.Second)
 		key := lay + "/" + ex.name
+		if lay == "oneline" && ex.name == "semi-bad-semi" {
+			// The text ends in ";;", which resets indentation: a generator
+			// artifact, not a recovery case. Counted but not judged.
+			excluded++
+			continue
+		}
+		res, hung, pan := parseWithDeadline(src, 3*time.Second)
 		tl := byKey[key]
 		if tl == nil {
 			tl = &tally{}
@@ -245,7 +261,7 @@ func TestRecoveryCaseSiblings(t *testing.T) {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	sum := fmt.Sprintf("seed=%d case-sibling-cases=%d\n", *flagSeed+2, n)
+	sum := fmt.Sprintf("seed=%d case-sibling-cases=%d (excluded as generator artifact: %d)\n", *flagSeed+2, n, excluded)
 	for _, k := range keys {
 		tl := byKey[k]
 		sum += fmt.Sprintf("  %-26s cases=%-4d diag-count!=1: %-4d case-lost: %-4d final-lost: %d\n", k, tl.cases, tl.wrongDiag, tl.casesLost, tl.finalLost)

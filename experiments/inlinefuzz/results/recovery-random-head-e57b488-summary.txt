@@ -1,0 +1,23 @@
+seed=20261223 recovery-cases=10000 elapsed=1s
+with-diagnostics=9005 without-diagnostics=995 panics=0 hangs=0 final-statement-lost-after-error=689
+diagnostic-count histogram: map[1:5158 2-3:1588 4-10:1477 >10:782]
+  inserted "\""       cases=536   final-lost=526
+  inserted "$"        cases=494   final-lost=0
+  inserted ")"        cases=525   final-lost=0
+  inserted "+;"       cases=496   final-lost=163
+  inserted ","        cases=474   final-lost=0
+  inserted "-;"       cases=465   final-lost=0
+  inserted "->"       cases=520   final-lost=0
+  inserted ":"        cases=492   final-lost=0
+  inserted ";"        cases=479   final-lost=0
+  inserted "="        cases=491   final-lost=0
+  inserted "]"        cases=491   final-lost=0
+  inserted "bad"      cases=490   final-lost=0
+  inserted "case Int:" cases=490   final-lost=0
+  inserted "def"      cases=509   final-lost=0
+  inserted "do"       cases=465   final-lost=0
+  inserted "else"     cases=525   final-lost=0
+  inserted "for"      cases=516   final-lost=0
+  inserted "if"       cases=504   final-lost=0
+  inserted "match x:" cases=507   final-lost=0
+  inserted "}"        cases=531   final-lost=0
