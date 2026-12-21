@@ -4275,9 +4275,6 @@ func evalBinaryWithVisited(op string, left, right Value, visitedPairs map[eqPair
 			case "*":
 				return lf * rf, nil
 			case "/":
-				if rf == 0 {
-					return nil, fmt.Errorf("division by zero")
-				}
 				return lf / rf, nil
 			case "==":
 				return BoolValue(lf == rf), nil
