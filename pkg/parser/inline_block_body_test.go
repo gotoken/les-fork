@@ -326,3 +326,90 @@ func runInlineBodySubprocess(t *testing.T) bool {
 	t.Fatalf("parser subprocess did not report PASS for %s:\n%s", t.Name(), out)
 	return true
 }
+
+// A same-line def between two ifs does not hide the same-line context: the else
+// on the next line still belongs to the outer if, in both spellings.
+func TestInlineElseBindingThroughDef(t *testing.T) {
+	for _, tc := range []struct{ name, src string }{
+		{"inline-def", "if c: def f(): if d: print \"a\"\nelse: print \"b\"\n"},
+		{"indented-outer", "if c:\n    def f(): if d: print \"a\"\nelse: print \"b\"\n"},
+		{"indented-def", "if c:\n    def f():\n        if d: print \"a\"\nelse: print \"b\"\n"},
+		{"inline-def-in-case", "match x:\n    case Int: def f(): if d: print \"a\"\nprint \"b\"\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prog := parseInlineBodyProgram(t, tc.src)
+			if tc.name == "inline-def-in-case" {
+				return
+			}
+			outer, ok := prog.Body[0].(*ast.IfStmt)
+			if !ok || len(outer.ThenBody) != 1 {
+				t.Fatalf("unexpected outer statement: %#v", prog.Body[0])
+			}
+			def, ok := outer.ThenBody[0].(*ast.FuncDef)
+			if !ok || len(def.Body) != 1 {
+				t.Fatalf("outer then body holds %#v, want one def with one statement", outer.ThenBody[0])
+			}
+			inner, ok := def.Body[0].(*ast.IfStmt)
+			if !ok {
+				t.Fatalf("def body holds %T, want *ast.IfStmt", def.Body[0])
+			}
+			if len(outer.ElseBody) != 1 || len(inner.ElseBody) != 0 {
+				t.Fatalf("outer else=%d inner else=%d, want 1 and 0", len(outer.ElseBody), len(inner.ElseBody))
+			}
+		})
+	}
+}
+
+// Outside a same-line body, a def keeps taking the else of the if inside it.
+func TestInlineDefKeepsElseOfItsOwnIf(t *testing.T) {
+	prog := parseInlineBodyProgram(t, "def f(): if c: print \"a\"\nelse: print \"b\"\n")
+	def, ok := prog.Body[0].(*ast.FuncDef)
+	if !ok || len(def.Body) != 1 {
+		t.Fatalf("unexpected first statement: %#v", prog.Body[0])
+	}
+	if inner, ok := def.Body[0].(*ast.IfStmt); !ok || len(inner.ElseBody) != 1 {
+		t.Fatalf("def body holds %#v, want an if with an else", def.Body[0])
+	}
+}
+
+// After a stray statement in a one-line match, parsing resumes at the next
+// case that follows a ';' at the same depth, and not at a case nested deeper.
+func TestInlineOneLineMatchRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		name, src string
+		wantErrs  int
+		wantCases int
+	}{
+		{"valid", "match 1: +; case Int: print \"1\"; case _: print \"2\";; print \"ok\"\n", 0, 2},
+		{"stray-statement", "match 1: +; case Int: print \"1\"; bad; case _: print \"2\";; print \"ok\"\n", 1, 2},
+		{"stray-paren", "match 1: +; case Int: print \"1\"; ); case _: print \"2\";; print \"ok\"\n", 1, 2},
+		{"stray-then-more-cases", "match 1: +; case Int: print \"1\"; bad; case String: print \"2\"; case _: print \"3\";; print \"ok\"\n", 1, 3},
+		{"nested-block-skipped", "match 1: +; case Int: print \"1\"; bad; +; case Float: print \"3\"; -; case _: print \"2\";; print \"ok\"\n", 1, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if runInlineBodySubprocess(t) {
+				return
+			}
+			p := NewParser(lexer.NewLexer(tc.src))
+			prog := p.ParseProgram()
+			if len(p.Errors()) != tc.wantErrs {
+				t.Fatalf("got %d diagnostics %v, want %d", len(p.Errors()), p.Errors(), tc.wantErrs)
+			}
+			if len(prog.Body) == 0 {
+				t.Fatalf("no statements were parsed")
+			}
+			m, ok := prog.Body[0].(*ast.ExprStmt).Value.(*ast.MatchExpr)
+			if !ok {
+				t.Fatalf("first statement is not a match")
+			}
+			if len(m.Cases) != tc.wantCases {
+				t.Fatalf("match kept %d cases, want %d", len(m.Cases), tc.wantCases)
+			}
+			last, ok := prog.Body[len(prog.Body)-1].(*ast.ExprStmt)
+			if !ok {
+				t.Fatalf("last statement has type %T, want the print after the match", prog.Body[len(prog.Body)-1])
+			}
+			requirePrintCall(t, last)
+		})
+	}
+}
