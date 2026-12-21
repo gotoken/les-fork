@@ -1,0 +1,3 @@
+seed=3 non-trivial-pairs=50000 (trivial pairs skipped while generating: 21696) elapsed=23s
+both-accepted-equal=50000 both-rejected=0 ast-differs=0 one-rejected=0
+distinct minimized signatures=0

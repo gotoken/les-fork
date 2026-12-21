@@ -1,0 +1,542 @@
+[
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=4/3 final=true",
+    "src_a": "match 1:\n    case Int: print \"c0\" ; case\n    case String: print \"c1\"\n    case Float: print \"c2\"\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "lines/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=5/4 final=true",
+    "src_a": "match 1:\n    case Int: print \"c0\"\n    case String: print \"c1\"\n    case Float: print \"c2\"\n    case Nil: print \"c3\" ; case\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "lines/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=5/4 final=true",
+    "src_a": "match 1:\n    case Int: print \"c0\"\n    case String: print \"c1\"\n    case Float: print \"c2\"\n    case Nil: print \"c3\" ; case\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "lines/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=3/2 final=true",
+    "src_a": "match 1: +; case Int: print \"c0\"; case String: print \"c1\" ; case; ;; print \"END\"\n",
+    "src_b": "",
+    "signature": "oneline/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=5/4 final=true",
+    "src_a": "match 1:\n    case Int: print \"c0\"\n    case String: print \"c1\"\n    case Float: print \"c2\"\n    case Nil: print \"c3\" ; case\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "lines/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=5/4 final=true",
+    "src_a": "match 1: +; case Int: print \"c0\"; case String: print \"c1\" ; case; case Float: print \"c2\"; case Nil: print \"c3\"; ;; print \"END\"\n",
+    "src_b": "",
+    "signature": "oneline/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=4/3 final=true",
+    "src_a": "match 1: +; case Int: print \"c0\"; case String: print \"c1\" ; case; case Float: print \"c2\"; ;; print \"END\"\n",
+    "src_b": "",
+    "signature": "oneline/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=3/2 final=true",
+    "src_a": "match 1:\n    case Int: print \"c0\"\n    case String: print \"c1\" ; case\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "lines/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=5/4 final=true",
+    "src_a": "match 1:\n    case Int: print \"c0\" ; case\n    case String: print \"c1\"\n    case Float: print \"c2\"\n    case Nil: print \"c3\"\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "lines/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=4/3 final=true",
+    "src_a": "match 1:\n    case Int: print \"c0\" ; case\n    case String: print \"c1\"\n    case Float: print \"c2\"\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "lines/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=5/4 final=true",
+    "src_a": "match 1: +; case Int: print \"c0\"; case String: print \"c1\" ; case; case Float: print \"c2\"; case Nil: print \"c3\"; ;; print \"END\"\n",
+    "src_b": "",
+    "signature": "oneline/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=5/4 final=true",
+    "src_a": "match 1:\n    case Int: print \"c0\"\n    case String: print \"c1\"\n    case Float: print \"c2\" ; case\n    case Nil: print \"c3\"\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "lines/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=5/4 final=true",
+    "src_a": "match 1:\n    case Int: print \"c0\" ; case\n    case String: print \"c1\"\n    case Float: print \"c2\"\n    case Nil: print \"c3\"\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "lines/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=5/4 final=true",
+    "src_a": "match 1:\n    case Int: print \"c0\"\n    case String: print \"c1\" ; case\n    case Float: print \"c2\"\n    case Nil: print \"c3\"\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "lines/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=3/2 final=true",
+    "src_a": "match 1: +; case Int: print \"c0\"; case String: print \"c1\" ; case; ;; print \"END\"\n",
+    "src_b": "",
+    "signature": "oneline/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=4/3 final=true",
+    "src_a": "match 1:\n    case Int: print \"c0\"\n    case String: print \"c1\" ; case\n    case Float: print \"c2\"\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "lines/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=3/2 final=true",
+    "src_a": "match 1:\n    case Int: print \"c0\"\n    case String: print \"c1\" ; case\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "lines/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=4/3 final=true",
+    "src_a": "match 1:\n    case Int: print \"c0\"\n    case String: print \"c1\"\n    case Float: print \"c2\" ; case\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "lines/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=5/4 final=true",
+    "src_a": "match 1: +; case Int: print \"c0\"; case String: print \"c1\" ; case; case Float: print \"c2\"; case Nil: print \"c3\"; ;; print \"END\"\n",
+    "src_b": "",
+    "signature": "oneline/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=4/3 final=true",
+    "src_a": "match 1:\n    case Int: print \"c0\"\n    case String: print \"c1\" ; case\n    case Float: print \"c2\"\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "lines/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=3/2 final=true",
+    "src_a": "match 1:\n    case Int: print \"c0\" ; case\n    case String: print \"c1\"\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "lines/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=5/4 final=true",
+    "src_a": "match 1:\n    case Int: print \"c0\"\n    case String: print \"c1\"\n    case Float: print \"c2\"\n    case Nil: print \"c3\" ; case\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "lines/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=5/4 final=true",
+    "src_a": "match 1:\n    case Int: print \"c0\" ; case\n    case String: print \"c1\"\n    case Float: print \"c2\"\n    case Nil: print \"c3\"\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "lines/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=5/4 final=true",
+    "src_a": "match 1: +; case Int: print \"c0\" ; case; case String: print \"c1\"; case Float: print \"c2\"; case Nil: print \"c3\"; ;; print \"END\"\n",
+    "src_b": "",
+    "signature": "oneline/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=3/2 final=true",
+    "src_a": "match 1:\n    case Int: print \"c0\" ; case\n    case String: print \"c1\"\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "lines/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=4/3 final=true",
+    "src_a": "match 1: +; case Int: print \"c0\" ; case; case String: print \"c1\"; case Float: print \"c2\"; ;; print \"END\"\n",
+    "src_b": "",
+    "signature": "oneline/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=3/2 final=true",
+    "src_a": "match 1: +; case Int: print \"c0\"; case String: print \"c1\" ; case; ;; print \"END\"\n",
+    "src_b": "",
+    "signature": "oneline/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=4/3 final=true",
+    "src_a": "match 1:\n    case Int: print \"c0\" ; case\n    case String: print \"c1\"\n    case Float: print \"c2\"\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "lines/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=5/4 final=true",
+    "src_a": "match 1: +; case Int: print \"c0\"; case String: print \"c1\"; case Float: print \"c2\" ; case; case Nil: print \"c3\"; ;; print \"END\"\n",
+    "src_b": "",
+    "signature": "oneline/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=4/3 final=true",
+    "src_a": "match 1:\n    case Int: print \"c0\"\n    case String: print \"c1\" ; case\n    case Float: print \"c2\"\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "lines/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=3/2 final=true",
+    "src_a": "match 1:\n    case Int: print \"c0\" ; case\n    case String: print \"c1\"\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "lines/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=3/2 final=true",
+    "src_a": "match 1: +; case Int: print \"c0\"; case String: print \"c1\" ; case; ;; print \"END\"\n",
+    "src_b": "",
+    "signature": "oneline/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=5/4 final=true",
+    "src_a": "match 1: +; case Int: print \"c0\"; case String: print \"c1\"; case Float: print \"c2\"; case Nil: print \"c3\" ; case; ;; print \"END\"\n",
+    "src_b": "",
+    "signature": "oneline/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=5/4 final=true",
+    "src_a": "match 1: +; case Int: print \"c0\"; case String: print \"c1\" ; case; case Float: print \"c2\"; case Nil: print \"c3\"; ;; print \"END\"\n",
+    "src_b": "",
+    "signature": "oneline/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=3/2 final=true",
+    "src_a": "match 1:\n    case Int: print \"c0\" ; case\n    case String: print \"c1\"\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "lines/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=5/4 final=true",
+    "src_a": "match 1:\n    case Int: print \"c0\"\n    case String: print \"c1\"\n    case Float: print \"c2\" ; case\n    case Nil: print \"c3\"\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "lines/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=5/4 final=true",
+    "src_a": "match 1: +; case Int: print \"c0\" ; case; case String: print \"c1\"; case Float: print \"c2\"; case Nil: print \"c3\"; ;; print \"END\"\n",
+    "src_b": "",
+    "signature": "oneline/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=3/2 final=true",
+    "src_a": "match 1:\n    case Int: print \"c0\" ; case\n    case String: print \"c1\"\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "lines/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=3/2 final=true",
+    "src_a": "match 1:\n    case Int: print \"c0\"\n    case String: print \"c1\" ; case\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "lines/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=3/2 final=true",
+    "src_a": "match 1: +; case Int: print \"c0\"; case String: print \"c1\" ; case; ;; print \"END\"\n",
+    "src_b": "",
+    "signature": "oneline/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=4/3 final=true",
+    "src_a": "match 1:\n    case Int: print \"c0\" ; case\n    case String: print \"c1\"\n    case Float: print \"c2\"\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "lines/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=5/4 final=true",
+    "src_a": "match 1: +; case Int: print \"c0\"; case String: print \"c1\"; case Float: print \"c2\" ; case; case Nil: print \"c3\"; ;; print \"END\"\n",
+    "src_b": "",
+    "signature": "oneline/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=3/2 final=true",
+    "src_a": "match 1: +; case Int: print \"c0\"; case String: print \"c1\" ; case; ;; print \"END\"\n",
+    "src_b": "",
+    "signature": "oneline/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=4/3 final=true",
+    "src_a": "match 1: +; case Int: print \"c0\"; case String: print \"c1\"; case Float: print \"c2\" ; case; ;; print \"END\"\n",
+    "src_b": "",
+    "signature": "oneline/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=5/4 final=true",
+    "src_a": "match 1: +; case Int: print \"c0\" ; case; case String: print \"c1\"; case Float: print \"c2\"; case Nil: print \"c3\"; ;; print \"END\"\n",
+    "src_b": "",
+    "signature": "oneline/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=5/4 final=true",
+    "src_a": "match 1: +; case Int: print \"c0\" ; case; case String: print \"c1\"; case Float: print \"c2\"; case Nil: print \"c3\"; ;; print \"END\"\n",
+    "src_b": "",
+    "signature": "oneline/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=3/2 final=true",
+    "src_a": "match 1:\n    case Int: print \"c0\" ; case\n    case String: print \"c1\"\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "lines/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=4/3 final=true",
+    "src_a": "match 1: +; case Int: print \"c0\" ; case; case String: print \"c1\"; case Float: print \"c2\"; ;; print \"END\"\n",
+    "src_b": "",
+    "signature": "oneline/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=4/3 final=true",
+    "src_a": "match 1: +; case Int: print \"c0\"; case String: print \"c1\"; case Float: print \"c2\" ; case; ;; print \"END\"\n",
+    "src_b": "",
+    "signature": "oneline/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=3/2 final=true",
+    "src_a": "match 1: +; case Int: print \"c0\" ; case; case String: print \"c1\"; ;; print \"END\"\n",
+    "src_b": "",
+    "signature": "oneline/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=5/4 final=true",
+    "src_a": "match 1: +; case Int: print \"c0\"; case String: print \"c1\"; case Float: print \"c2\" ; case; case Nil: print \"c3\"; ;; print \"END\"\n",
+    "src_b": "",
+    "signature": "oneline/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=4/3 final=true",
+    "src_a": "match 1: +; case Int: print \"c0\"; case String: print \"c1\" ; case; case Float: print \"c2\"; ;; print \"END\"\n",
+    "src_b": "",
+    "signature": "oneline/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=4/3 final=true",
+    "src_a": "match 1: +; case Int: print \"c0\"; case String: print \"c1\" ; case; case Float: print \"c2\"; ;; print \"END\"\n",
+    "src_b": "",
+    "signature": "oneline/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=4/3 final=true",
+    "src_a": "match 1:\n    case Int: print \"c0\" ; case\n    case String: print \"c1\"\n    case Float: print \"c2\"\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "lines/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=3/2 final=true",
+    "src_a": "match 1: +; case Int: print \"c0\"; case String: print \"c1\" ; case; ;; print \"END\"\n",
+    "src_b": "",
+    "signature": "oneline/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=5/4 final=true",
+    "src_a": "match 1: +; case Int: print \"c0\"; case String: print \"c1\"; case Float: print \"c2\" ; case; case Nil: print \"c3\"; ;; print \"END\"\n",
+    "src_b": "",
+    "signature": "oneline/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=4/3 final=true",
+    "src_a": "match 1: +; case Int: print \"c0\"; case String: print \"c1\" ; case; case Float: print \"c2\"; ;; print \"END\"\n",
+    "src_b": "",
+    "signature": "oneline/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=4/3 final=true",
+    "src_a": "match 1:\n    case Int: print \"c0\"\n    case String: print \"c1\" ; case\n    case Float: print \"c2\"\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "lines/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=5/4 final=true",
+    "src_a": "match 1:\n    case Int: print \"c0\"\n    case String: print \"c1\"\n    case Float: print \"c2\" ; case\n    case Nil: print \"c3\"\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "lines/semi-case-kw-only",
+    "minimized": false
+  },
+  {
+    "seed": 0,
+    "index": 0,
+    "outcome": "diags=0 cases=4/3 final=true",
+    "src_a": "match 1:\n    case Int: print \"c0\"\n    case String: print \"c1\"\n    case Float: print \"c2\" ; case\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "lines/semi-case-kw-only",
+    "minimized": false
+  }
+]

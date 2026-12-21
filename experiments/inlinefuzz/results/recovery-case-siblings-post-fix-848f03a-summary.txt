@@ -1,0 +1,14 @@
+seed=20261224 case-sibling-cases=10000 (excluded as generator artifact: 711)
+  lines/semi-bad             cases=738  diag-count!=1: 0    case-lost: 0    final-lost: 0
+  lines/semi-bad-semi        cases=697  diag-count!=1: 0    case-lost: 0    final-lost: 0
+  lines/semi-case-kw-only    cases=701  diag-count!=1: 701  case-lost: 701  final-lost: 0
+  lines/semi-colon           cases=745  diag-count!=1: 0    case-lost: 0    final-lost: 0
+  lines/semi-else            cases=720  diag-count!=1: 0    case-lost: 0    final-lost: 0
+  lines/semi-paren           cases=656  diag-count!=1: 0    case-lost: 0    final-lost: 0
+  lines/semi-print           cases=705  diag-count!=1: 0    case-lost: 0    final-lost: 0
+  oneline/semi-bad           cases=724  diag-count!=1: 0    case-lost: 0    final-lost: 0
+  oneline/semi-case-kw-only  cases=689  diag-count!=1: 689  case-lost: 689  final-lost: 0
+  oneline/semi-colon         cases=725  diag-count!=1: 0    case-lost: 0    final-lost: 0
+  oneline/semi-else          cases=748  diag-count!=1: 0    case-lost: 0    final-lost: 0
+  oneline/semi-paren         cases=730  diag-count!=1: 0    case-lost: 0    final-lost: 0
+  oneline/semi-print         cases=711  diag-count!=1: 0    case-lost: 0    final-lost: 0

@@ -1,0 +1,362 @@
+[
+  {
+    "seed": 20261223,
+    "index": 15,
+    "outcome": "sentinel-lost",
+    "src_a": "for c:\n    v = g() else |e|: 0\nif d:\n    x \" = 1 + \\\n            2\n\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "\"",
+    "minimized": false
+  },
+  {
+    "seed": 20261223,
+    "index": 17,
+    "outcome": "sentinel-lost",
+    "src_a": "if x \u003e 0: # note\n    print \"a\"\nelse: \"\n    print \"b\"\n    for c:\n        v = g() else: 0\n\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "\"",
+    "minimized": false
+  },
+  {
+    "seed": 20261223,
+    "index": 38,
+    "outcome": "sentinel-lost",
+    "src_a": "for:\n    for c:\n        if d: \" # note\n            v = g() else |e|: 0\n            def f0():\n                for:\n                    return\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "\"",
+    "minimized": false
+  },
+  {
+    "seed": 20261223,
+    "index": 64,
+    "outcome": "sentinel-lost",
+    "src_a": "def f1():\n    if x == 1:\n        def f1(): # note\n            v = g() \" else |e|: 0\n    else:\n        print \"a\"; v = g() else |e|: 0\ndef f0():\n    v = g() else |e|: 0 # note\ny = x + 1\nprint \"END\" # note\n",
+    "src_b": "",
+    "signature": "\"",
+    "minimized": false
+  },
+  {
+    "seed": 20261223,
+    "index": 67,
+    "outcome": "sentinel-lost",
+    "src_a": "def f0():\n    f(1)\n    v = g() else |e|: 0\ndef f2():\n    for c:\n        def f1(): # note\n            x \" = 1\nprint \"END\" # note\n",
+    "src_b": "",
+    "signature": "\"",
+    "minimized": false
+  },
+  {
+    "seed": 20261223,
+    "index": 70,
+    "outcome": "sentinel-lost",
+    "src_a": "y = x + 1\nmatch x:\n    case _:\n        for i \u003c 3:\n\n            match x: # note\n                case Nil:\n                    v = g() else \" |e|: 0\n                    v = g() else |e|: 0\n                case Int:\n                    break; z = [1, 2]\n                case String:\n                    x = 1; print \"b\"\n                    x = 1\nif x \u003e 0:\n    if x == 1:\n        def f0():\n            return 1\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "\"",
+    "minimized": false
+  },
+  {
+    "seed": 20261223,
+    "index": 97,
+    "outcome": "sentinel-lost",
+    "src_a": "def f1():\n    for i \u003c 3:\n        y = x + 1 # note\n        match x: # note\n            case Nil:\n                if d:\n                    print \"b\"\n                else:\n                    x = 1\n            case \" Int:\n                if x == 1:\n                    print \"k\", 1\n                else: # note\n                    x = 1\n        match x: # note\n            case Nil:\n                return 1\n            case Float:\n                for i \u003c 3:\n\n                    z = [1, 2]\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "\"",
+    "minimized": false
+  },
+  {
+    "seed": 20261223,
+    "index": 100,
+    "outcome": "sentinel-lost",
+    "src_a": "if true:\n    if c: \"\n        def f0():\n\n            x = 1\n            return 1\n            x = 1 + \\\n                    2\n        def f1():\n            v = g() else: 0; print \"b\"\n            f(1)\n\n        print \"b\"\nelse:\n    def f1():\n        for i \u003c 3:\n            v = g() else |e|: 0\n\nz = [1, 2] # note\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "\"",
+    "minimized": false
+  },
+  {
+    "seed": 20261223,
+    "index": 118,
+    "outcome": "sentinel-lost",
+    "src_a": "x = 1 + \\\n        2 \" # note\nif c:\n    if x \u003e 0:\n        v = g() else: 0\n        for c:\n            print \"k\", 1; print \"k\", 1\n\n            print \"a\"\nelse:\n    x = 1 + \\\n            2\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "\"",
+    "minimized": false
+  },
+  {
+    "seed": 20261223,
+    "index": 123,
+    "outcome": "sentinel-lost",
+    "src_a": "f(1) \"\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "\"",
+    "minimized": false
+  },
+  {
+    "seed": 20261223,
+    "index": 145,
+    "outcome": "sentinel-lost",
+    "src_a": "if d:\n    y = x + 1\nif true:\n    if true:\n        match x:\n\n            case Float:\n                v = g() else: 0\n            case Float:\n                def f1():\n                    return\n                    if d:\n                        y = x + 1 # note\n                    print \"a\" # note\n            case String: # note\n                if d:\n                    if true: # note\n                        print \"b\"\n                    else:\n                        z = [1, 2]\n\n                        print \"a\"\n                        z = [1, 2]\n    else:\n\n        z = [1, 2]\nelse:\n    x = 1\n    match x:\n        case Float:\n            if x == 1:\n\n                x = 1 + \\\n                        2\n                if d:\n\n                    if false:\n                        v = g() else: 0\n\n                    else: # note\n                        x = 1 + \\\n                                2 # note\n                        v = g() else: 0 # note\n\n                    for c:\n                        print \"k\", 1\n                else:\n                    for:\n                        print \"b\"\n                print \"b\"\n            else:\n                for c:\n                    if x == 1:\n                        z = [1, 2]\n                    else:\n                        print \"k\", 1; v = g() else: 0\n                        x = 1\n\n        case Nil:\n            match x: # note\n                case Int:\n                    if true:\n                        if x == 1:\n                            print \"k\", 1\n                            print \"b\"; y = x + 1\n                        else: # note\n                            x = 1 + \\\n                                    2\n                    else: # note\n\n                        def f2(): # note\n                            f(1)\n                        x = 1 + \\\n                                2\n                case String:\n                    def f1():\n                        return\n\n                case String:\n                    for:\n                        break \"\n                        for:\n                            f(1)\n                        if x \u003e 0: # note\n                            f(1)\n                            z = [1, 2]\n\n        case Float:\n            def f0():\n                x = 1\nz = [1, 2] # note\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "\"",
+    "minimized": false
+  },
+  {
+    "seed": 20261223,
+    "index": 153,
+    "outcome": "sentinel-lost",
+    "src_a": "for:\n\n    break\nif true:\n    match x: \"\n        case Nil:\n            for i \u003c 3:\n                v = g() else: 0 # note\ndef f1():\n    x = 1\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "\"",
+    "minimized": false
+  },
+  {
+    "seed": 20261223,
+    "index": 253,
+    "outcome": "sentinel-lost",
+    "src_a": "if d:\n    def f0():\n        def f2():\n            if true:\n                match x:\n                    case Nil:\n                        f(1)\n            else: \"\n\n                if c:\n                    print \"k\", 1\n                else:\n                    v = g() else |e|: 0\n            z = [1, 2]\n            if c: # note\n                for i \u003c 3:\n                    continue\n            else:\n                if x == 1:\n                    y = x + 1; v = g() else: 0\nfor c:\n    continue\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "\"",
+    "minimized": false
+  },
+  {
+    "seed": 20261223,
+    "index": 261,
+    "outcome": "sentinel-lost",
+    "src_a": "if true:\n    if c: # note\n        if c:\n            print \"k\", 1; f(1) \" # note\n            print \"a\"\n        else:\n            print \"k\", 1\n    else: # note\n        y = x + 1 # note\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "\"",
+    "minimized": false
+  },
+  {
+    "seed": 20261223,
+    "index": 273,
+    "outcome": "sentinel-lost",
+    "src_a": "print \"a\" +;\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "+;",
+    "minimized": false
+  },
+  {
+    "seed": 20261223,
+    "index": 283,
+    "outcome": "sentinel-lost",
+    "src_a": "def f0():\n    if false:\n\n        y = x + 1\n        match x:\n            case _:\n                if c:\n                    v = g() else |e|: 0\n                print \"b\"\n                print \"a\" # note\nfor:\n    print \"k\", 1\nfor:\n\n    if true:\n        x = 1 + \\\n                2 \"\n\nprint \"END\" # note\n",
+    "src_b": "",
+    "signature": "\"",
+    "minimized": false
+  },
+  {
+    "seed": 20261223,
+    "index": 290,
+    "outcome": "sentinel-lost",
+    "src_a": "v = g() else |e|: 0\nprint \"k\", +; 1\n\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "+;",
+    "minimized": false
+  },
+  {
+    "seed": 20261223,
+    "index": 367,
+    "outcome": "sentinel-lost",
+    "src_a": "if x \u003e 0:\n    v \" = g() else |e|: 0\n    print \"b\"\n    y = x + 1\nprint \"b\" # note\nif x == 1:\n\n    v = g() else: 0\nelse:\n    x = 1\n\n    print \"b\"\nprint \"END\" # note\n",
+    "src_b": "",
+    "signature": "\"",
+    "minimized": false
+  },
+  {
+    "seed": 20261223,
+    "index": 380,
+    "outcome": "sentinel-lost",
+    "src_a": "print +; \"b\"\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "+;",
+    "minimized": false
+  },
+  {
+    "seed": 20261223,
+    "index": 382,
+    "outcome": "sentinel-lost",
+    "src_a": "y = \" x + 1\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "\"",
+    "minimized": false
+  },
+  {
+    "seed": 20261223,
+    "index": 383,
+    "outcome": "sentinel-lost",
+    "src_a": "match x:\n    case Float: # note\n        if c:\n            if x \u003e 0:\n                x = 1 + \\\n                        2\n            else:\n                x = 1\n                f(1)\n                v = g() else: 0 # note\n        else: # note\n            if x \u003e 0:\n                print \"k\", 1\n            else:\n                v = g() else |e|: 0\n                print \"k\", 1 # note\n            v = g() else |e|: 0\n        z = [1, 2]\n    case Int:\n        for c:\n            def f0():\n                v = g() else: 0\n                x = 1 + \\\n                        2\n    case String:\n        if d:\n            y = x + 1 # note\n            match x:\n                case Int:\n                    f(1)\n                case String:\n                    print \"b\" # note\n            for:\n                y = x + 1\nfor:\n    match x:\n        case Int:\n            def f0():\n                f(1) # note\n    if false: # note\n        if x \u003e 0:\n            z = [1, 2]\n        else:\n\n            break\n    def f1():\n        if x == 1:\n            v = g() else: 0\n            x = 1\n            v = g() else: 0\nfor:\n    match x:\n        case Nil:\n            match x:\n\n                case Int:\n                    print \"b\"\n                case Float:\n                    z = [1, 2]\n        case \" String:\n            if c:\n                print \"k\", 1\n            if c:\n                f(1)\n            if c:\n                y = x + 1\n            else:\n                break\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "\"",
+    "minimized": false
+  },
+  {
+    "seed": 20261223,
+    "index": 393,
+    "outcome": "sentinel-lost",
+    "src_a": "def f2():\n\n    if x \u003e 0:\n        match x:\n            case _:\n                z = [1, 2]\n            case _:\n                match x: # note\n                    case _:\n                        x = 1 + \\\n                                2 \"\n                    case Float:\n\n                        print \"b\"\n                        f(1); y = x + 1\n            case _: # note\n                def f0():\n                    return\n    print \"k\", 1 # note\n    print \"k\", 1\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "\"",
+    "minimized": false
+  },
+  {
+    "seed": 20261223,
+    "index": 415,
+    "outcome": "sentinel-lost",
+    "src_a": "for: \"\n    continue\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "\"",
+    "minimized": false
+  },
+  {
+    "seed": 20261223,
+    "index": 435,
+    "outcome": "sentinel-lost",
+    "src_a": "if false:\n    if x == 1: # note\n        x = 1 + \\\n                2\n        v = g() else: 0\n\n    match x:\n        case Int:\n            match x:\n                case _:\n                    v = g() else: 0 # note\n                case Float:\n                    f(1)\n                case Float:\n                    y = x + 1\n                    x = 1 + \\\n                            2\n        case \" String: # note\n            f(1)\nelse:\n    if false:\n        match x:\n            case _:\n                v = g() else: 0\n    else:\n\n        if false:\n            y = x + 1\nif d:\n    for i \u003c 3:\n        def f1():\n            x = 1\n            v = g() else: 0\n        f(1)\nif d:\n    if d:\n        def f1():\n            print \"k\", 1\nelse:\n    if c: # note\n        def f2():\n\n            y = x + 1\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "\"",
+    "minimized": false
+  },
+  {
+    "seed": 20261223,
+    "index": 465,
+    "outcome": "sentinel-lost",
+    "src_a": "f(1)\nif c:\n    match x: # note\n        case Float:\n            def f2():\n                x = 1 + \\\n                        2\n        case Int:\n            def f1():\n                print \"b\"\nelse:\n    for i \u003c 3:\n        def f1():\n            return\nmatch x:\n    case String:\n        match x:\n\n            case String:\n                print \"a\"\n                match x:\n                    case Int:\n                        v = g() else: 0\n            case Nil: \"\n                def f1():\n                    z = [1, 2]\n\n                    print \"a\"\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "\"",
+    "minimized": false
+  },
+  {
+    "seed": 20261223,
+    "index": 468,
+    "outcome": "sentinel-lost",
+    "src_a": "match x:\n    case Int:\n        for i \u003c 3: # note\n            if \" c:\n                for:\n                    x = 1\n                    print \"a\"\n                    v = g() else: 0\n    case Float:\n        v = g() else |e|: 0 # note\nprint \"END\" # note\n",
+    "src_b": "",
+    "signature": "\"",
+    "minimized": false
+  },
+  {
+    "seed": 20261223,
+    "index": 471,
+    "outcome": "sentinel-lost",
+    "src_a": "match x:\n    case \" Float:\n        z = [1, 2]\n        if x \u003e 0:\n\n            for:\n                def f0():\n\n                    print \"b\"\n                print \"b\"\n                for c:\n                    v = g() else: 0\n            if false:\n                x = 1 + \\\n                        2\n            else:\n\n                v = g() else: 0\n        else:\n\n            def f2():\n                def f2():\n                    v = g() else |e|: 0\n            match x:\n\n                case Int:\n                    for i \u003c 3: # note\n                        x = 1 + \\\n                                2 # note\n                        y = x + 1\n            v = g() else: 0\n    case _:\n\n        if d:\n\n            if x \u003e 0:\n                for i \u003c 3:\n                    v = g() else: 0\n            match x:\n                case Nil:\n                    z = [1, 2]\n                case String:\n                    match x:\n                        case Int:\n                            print \"b\"\n                    if x \u003e 0:\n                        print \"b\"\n                        z = [1, 2]\n                        v = g() else: 0\n                    if true:\n                        v = g() else |e|: 0\nv = g() else: 0\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "\"",
+    "minimized": false
+  },
+  {
+    "seed": 20261223,
+    "index": 476,
+    "outcome": "sentinel-lost",
+    "src_a": "match x:\n    case Int:\n        for:\n            def f1():\n                match x:\n                    case _:\n                        def f2():\n\n                            v = g() else |e|: 0 # note\n                        z = [1, 2]\n                    case Int:\n                        def f0():\n                            z = [1, 2]\n                        x = 1 + \\\n                                2\n                    case Float:\n                        def f1():\n                            x = 1 + \\\n                                    2\n\n                            v = g() else: 0\n                            x = 1\n            for i \u003c 3:\n                match x:\n                    case _:\n                        y = x + 1\n                        if x \u003e 0:\n                            f(1)\n                        else: \"\n                            v = g() else |e|: 0\n                    case Float:\n                        print \"b\"\n                    case _:\n                        match x:\n                            case Float:\n                                y = x + 1\n                            case Float:\n                                y = x + 1\n                                v = g() else |e|: 0\n                                v = g() else: 0\n                            case Float:\n                                v = g() else |e|: 0\n        y = x + 1\n        if x == 1:\n            for c: # note\n                break\n                x = 1 + \\\n                        2\n                for:\n                    def f1():\n                        v = g() else: 0\n\n            for:\n                if false:\n                    if true:\n                        v = g() else: 0 # note\n                    else: # note\n                        y = x + 1\n                    v = g() else |e|: 0\n        else:\n            print \"k\", 1 # note\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "\"",
+    "minimized": false
+  },
+  {
+    "seed": 20261223,
+    "index": 530,
+    "outcome": "sentinel-lost",
+    "src_a": "for c:\n    if true:\n        def f0():\n            if x == 1:\n                x = 1 + \\\n                        2 # note\n                z = [1, 2]; z = [1, 2]\n            else:\n                print \"a\"\n            def f0():\n                print \"k\", 1\n            f(1)\n\ndef f0():\n    return\n    match x:\n        case Nil:\n            f(1)\n        case String: # note\n            v = g() else |e|: 0\n        case Float: \"\n            if true:\n                def f1():\n                    x = 1\n\nmatch x:\n    case String:\n        x = 1\n\n    case String:\n        z = [1, 2]\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "\"",
+    "minimized": false
+  },
+  {
+    "seed": 20261223,
+    "index": 553,
+    "outcome": "sentinel-lost",
+    "src_a": "f(1) \"\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "\"",
+    "minimized": false
+  },
+  {
+    "seed": 20261223,
+    "index": 558,
+    "outcome": "sentinel-lost",
+    "src_a": "if false:\n    for c: \"\n        match x:\n            case Int:\n                x = 1 + \\\n                        2\ny = x + 1\nprint \"a\"\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "\"",
+    "minimized": false
+  },
+  {
+    "seed": 20261223,
+    "index": 570,
+    "outcome": "sentinel-lost",
+    "src_a": "print +; \"k\", 1\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "+;",
+    "minimized": false
+  },
+  {
+    "seed": 20261223,
+    "index": 606,
+    "outcome": "sentinel-lost",
+    "src_a": "for i \u003c 3:\n    if \" false:\n        for c:\n            for c:\n\n                y = x + 1\n        def f0():\n            if x \u003e 0:\n                y = x + 1\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "\"",
+    "minimized": false
+  },
+  {
+    "seed": 20261223,
+    "index": 621,
+    "outcome": "sentinel-lost",
+    "src_a": "match x:\n    case Float:\n        def f1(): # note\n            if true:\n                if d:\n                    if x == 1:\n                        y = x + 1\n                else:\n                    for i \u003c 3:\n\n                        return\n                    if c:\n                        y = x + 1\n                if false:\n\n                    return\n    case String:\n        if false: # note\n\n            if x \u003e 0:\n                z = [1, 2]\n\n            else:\n                match x:\n\n                    case Nil:\n                        def f2():\n                            print \"b\"\n                            x = 1 + \\\n                                    2\n                    case String:\n                        v = g() else |e|: 0\n                    case Int:\n                        if true:\n                            y = x + 1\n                        else:\n                            y = x + 1\n\n        else:\n            if x == 1:\n                def f2(): # note\n                    def f1():\n                        print \"b\"\n                def f1():\n                    if true:\n                        print \"b\" # note\n                    for:\n                        y = x + 1\n                    def f2():\n                        print \"b\"\n                        print \"b\"\n                        print \"k\", 1\n            else: # note\n                z = [1, 2]\n    case String: # note\n        match x:\n            case Float:\n                def f2():\n                    if d:\n                        def f1():\n                            v = g() else: 0\n                            v = g() else: 0\n                    else:\n                        print \"a\"\n                        return # note\n                        if false:\n                            print \"k\", 1\n                        else:\n                            z = [1, 2]\n                match x:\n                    case _:\n                        if x \u003e 0: # note\n                            x = 1 + \\\n                                    2\n                        else:\n                            def f1():\n\n                                v = g() else \" |e|: 0\n                        if c:\n                            match x:\n                                case Float:\n                                    print \"k\", 1\n                            if x \u003e 0:\n                                v = g() else: 0\n                        def f2():\n                            print \"b\"\n                            for c:\n                                print \"a\"\n                                break\n                                v = g() else |e|: 0\n                z = [1, 2]\n            case Float:\n                z = [1, 2]\n                match x:\n                    case String:\n                        if x == 1:\n\n                            def f0():\n                                z = [1, 2]\n\n                        else:\n                            print \"k\", 1\n                        for c: # note\n                            for c:\n                                z = [1, 2]\n                        print \"b\" # note\n            case Int:\n\n                v = g() else |e|: 0\nfor i \u003c 3: # note\n    match x: # note\n        case _:\n            for:\n                continue\ndef f2():\n    for i \u003c 3:\n        v = g() else |e|: 0\n    print \"b\" # note\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "\"",
+    "minimized": false
+  },
+  {
+    "seed": 20261223,
+    "index": 674,
+    "outcome": "sentinel-lost",
+    "src_a": "match +; x:\n    case Int: # note\n        if c:\n            f(1)\n    case Float:\n        v = g() else: 0\n        for c:\n            if c: # note\n                match x:\n                    case Float: # note\n                        for i \u003c 3:\n                            continue\n                    case Nil:\n                        if true:\n                            break # note\n                    case String:\n                        if false:\n                            x = 1\n                x = 1\n        for c:\n            if x \u003e 0:\n                if true: # note\n                    z = [1, 2]\n            else:\n                if x \u003e 0: # note\n                    print \"b\"; v = g() else |e|: 0\n                    if x \u003e 0:\n                        print \"a\"\n                    else:\n                        break\n    case Nil:\n        z = [1, 2]\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "+;",
+    "minimized": false
+  },
+  {
+    "seed": 20261223,
+    "index": 698,
+    "outcome": "sentinel-lost",
+    "src_a": "v = g() else: 0 +;\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "+;",
+    "minimized": false
+  },
+  {
+    "seed": 20261223,
+    "index": 711,
+    "outcome": "sentinel-lost",
+    "src_a": "for i \u003c 3:\n    if false:\n\n        if x \u003e 0:\n            if c:\n                print \"b\"\n                print \"k\", 1\n                continue\n    else: # note\n        if x == 1:\n            match x:\n                case \" Int: # note\n                    z = [1, 2]; x = 1\n\n                case Float:\n                    x = 1 + \\\n                            2 # note\n                case Nil:\n                    break\n        else:\n            match x:\n                case Nil: # note\n                    print \"b\"\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "\"",
+    "minimized": false
+  },
+  {
+    "seed": 20261223,
+    "index": 717,
+    "outcome": "sentinel-lost",
+    "src_a": "print \"a\" +;\ny = x + 1\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "+;",
+    "minimized": false
+  },
+  {
+    "seed": 20261223,
+    "index": 728,
+    "outcome": "sentinel-lost",
+    "src_a": "if x == 1:\n    if x == 1:\n\n        match x:\n            case Int:\n                def f0():\n                    if c:\n                        v = g() else |e|: 0\n                    else:\n                        return 1; x = 1\n\n            case Nil:\n                x = 1 + \\\n                        2\n                def f2():\n                    if true:\n                        print \"k\", 1\n            case _: # note\n                print \"k\", 1 # note\n                for: # note\n                    x = 1\n                if c: # note\n                    for i \u003c 3:\n                        print \"a\"\n                else:\n                    if false:\n                        v = g() else |e|: 0\n                        f(1)\n                    y = x + 1\n                    for i \u003c 3:\n                        f(1); v = g() else: 0\n        match x:\n            case Nil: # note\n                def f2():\n                    match x:\n                        case String:\n                            return\n                        case String:\n                            z = [1, 2]\n                        case _:\n                            print \"k\", 1\n                            z = [1, 2]; print \"b\"\n    else:\n\n        for:\n\n            print \"k\", 1\n        def f0():\n            match x:\n                case Int:\n                    if false:\n                        x = \" 1 + \\\n                                2\n                        y = x + 1\n                    else:\n                        print \"k\", 1\n                case _:\n                    for i \u003c 3:\n                        print \"b\"\n                case Float:\n                    if true:\n                        print \"k\", 1\n                    for i \u003c 3:\n                        continue\n                    if x == 1:\n                        print \"k\", 1; v = g() else: 0\nmatch x: # note\n    case Int:\n        match x:\n            case String:\n                def f2():\n                    print \"k\", 1\n            case _:\n                if d:\n                    match x: # note\n\n                        case _:\n                            f(1)\n                        case _:\n                            def f2():\n                                print \"b\"\n                    if x == 1: # note\n                        if x == 1:\n                            v = g() else |e|: 0\n                        else:\n\n                            print \"k\", 1\n\n                    else:\n                        if c:\n                            y = x + 1\n                        else:\n                            y = x + 1\n                            print \"b\" # note\n                            z = [1, 2]\n        if true:\n            def f0():\n                for:\n                    def f2():\n                        return\n        for:\n            z = [1, 2] # note\n    case Int:\n        print \"b\"\n        print \"a\"\n        for c:\n            match x:\n                case _:\n                    for:\n                        def f2():\n                            x = 1\n                    def f2():\n                        print \"a\"\n                case _:\n                    def f0():\n                        def f2():\n                            v = g() else |e|: 0\n                case String:\n                    if true:\n                        for c:\n                            print \"b\"\n                    else:\n                        f(1)\n    case Float:\n        match x: # note\n            case String:\n                def f0():\n                    f(1) # note\n\n            case Int:\n                match x:\n\n                    case String:\n                        def f2():\n                            if c: # note\n                                return 1\n                            else:\n                                print \"k\", 1\n                        z = [1, 2]\n                    case String:\n                        if false:\n                            f(1)\n                            if x == 1:\n                                v = g() else: 0\n                            if true:\n\n                                x = 1\n                                print \"b\"\n                        else:\n                            def f1():\n                                return 1\n                        for c:\n                            if x \u003e 0:\n\n                                continue\n                            else:\n                                continue # note\n                        match x:\n                            case Int:\n                                for c:\n                                    y = x + 1\n                                    v = g() else: 0\n                            case String:\n                                match x:\n                                    case Float: # note\n                                        print \"k\", 1\n                                    case String: # note\n                                        y = x + 1\n                                    case Nil:\n                                        v = g() else: 0 # note\n                                f(1)\n                                print \"b\"\n\n                for i \u003c 3:\n\n                    if d:\n                        continue\n                    match x: # note\n                        case Float:\n\n                            x = 1\n                        case String:\n                            def f0():\n                                print \"k\", 1; return\n                                print \"k\", 1\n                            x = 1 + \\\n                                    2\n                            if d:\n                                v = g() else |e|: 0\n                            else:\n                                break\n                                x = 1 + \\\n                                        2\n                        case _:\n                            match x:\n                                case Int:\n                                    x = 1 + \\\n                                            2\n                            continue\n                match x:\n                    case Nil:\n                        if x \u003e 0:\n                            if false:\n                                v = g() else |e|: 0\n                        if x == 1:\n                            if false:\n                                x = 1\n                            else:\n                                x = 1 + \\\n                                        2 # note\n                    case Int:\n                        if x \u003e 0:\n                            print \"a\"\n                            for i \u003c 3:\n                                v = g() else |e|: 0\n                        else:\n                            y = x + 1\n\n            case Float:\n                for i \u003c 3:\n                    def f0():\n                        if c:\n\n                            y = x + 1\n                        else:\n                            print \"a\"\n        if x \u003e 0: # note\n            x = 1 + \\\n                    2\n            for i \u003c 3:\n                if false:\n                    def f0():\n\n                        f(1)\n                for c:\n                    for c:\n                        y = x + 1\n                    x = 1 + \\\n                            2\n                    def f0():\n                        v = g() else: 0\n\n                match x:\n                    case Int:\n                        if x \u003e 0:\n                            v = g() else |e|: 0\n                        else:\n                            print \"b\"\n                        print \"b\"\n                    case String:\n                        def f2():\n                            return\n                            y = x + 1; y = x + 1\n                    case Float:\n                        if false:\n                            print \"b\"\n                        else:\n                            print \"a\"\n            if d: # note\n                v = g() else |e|: 0\n\n            else:\n                f(1)\n        else:\n\n            def f0():\n                match x:\n                    case String: # note\n                        print \"a\"\n                        if c:\n                            x = 1\n                    case Nil:\n                        match x:\n                            case Int:\n                                v = g() else: 0\n                                x = 1 + \\\n                                        2\n                                y = x + 1\n                            case Nil: # note\n                                return\n                                y = x + 1\n                            case Float:\n                                v = g() else |e|: 0\n                        def f1():\n                            v = g() else |e|: 0; return\n                        print \"b\"\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "\"",
+    "minimized": false
+  },
+  {
+    "seed": 20261223,
+    "index": 732,
+    "outcome": "sentinel-lost",
+    "src_a": "if x \u003e 0: # note\n    for \" i \u003c 3:\n        f(1) # note\nelse:\n    def f0(): # note\n        for c:\n            def f2():\n                v = g() else: 0\n                print \"a\" # note\nprint \"END\"\n",
+    "src_b": "",
+    "signature": "\"",
+    "minimized": false
+  }
+]
