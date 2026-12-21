@@ -878,13 +878,51 @@ func isTypeAnnotationBoundary(tok lexer.Token) bool {
 	}
 }
 
-func (p *Parser) parseBlockBody() []ast.Stmt {
+// consumeBlockColon consumes the colon that ends a block header, whether it is
+// the current token or the next one, and reports whether there was one.
+func (p *Parser) consumeBlockColon() bool {
 	if p.curTokenIs(lexer.TokenColon) {
 		p.nextToken()
-	} else if p.peekTokenIs(lexer.TokenColon) {
-		p.nextToken()
-		p.nextToken()
+		return true
 	}
+	if p.peekTokenIs(lexer.TokenColon) {
+		p.nextToken()
+		p.nextToken()
+		return true
+	}
+	return false
+}
+
+// parseBlockBodyOrInline parses the body of an if, else, for or match case.
+// After the header colon, a newline starts an indented block. Otherwise the
+// rest of the line is the body, a single statement, which is the same body that
+// the statement would have if it were written on the next line, indented.
+func (p *Parser) parseBlockBodyOrInline() []ast.Stmt {
+	if p.consumeBlockColon() && p.curStartsInlineBody() {
+		if stmt := p.parseStmt(); stmt != nil {
+			return []ast.Stmt{stmt}
+		}
+		return []ast.Stmt{}
+	}
+	return p.parseIndentedBlock()
+}
+
+// curStartsInlineBody reports whether the token after a header colon begins a
+// statement on the same line.
+func (p *Parser) curStartsInlineBody() bool {
+	switch p.curToken.Type {
+	case lexer.TokenNewline, lexer.TokenIndent, lexer.TokenDedent, lexer.TokenSemicolon, lexer.TokenEOF:
+		return false
+	}
+	return true
+}
+
+func (p *Parser) parseBlockBody() []ast.Stmt {
+	p.consumeBlockColon()
+	return p.parseIndentedBlock()
+}
+
+func (p *Parser) parseIndentedBlock() []ast.Stmt {
 	p.skipNewlines()
 
 	if !p.curTokenIs(lexer.TokenIndent) {
@@ -922,13 +960,13 @@ func (p *Parser) parseIfStmt() *ast.IfStmt {
 	p.nextToken() // consume 'if'
 	cond := p.parseExpr(PREC_LOWEST)
 
-	thenBody := p.parseBlockBody()
+	thenBody := p.parseBlockBodyOrInline()
 	var elseBody []ast.Stmt
 
 	p.skipNewlines()
 	if p.curTokenIs(lexer.TokenElse) {
 		p.nextToken() // consume 'else'
-		elseBody = p.parseBlockBody()
+		elseBody = p.parseBlockBodyOrInline()
 	}
 
 	return &ast.IfStmt{
@@ -948,7 +986,7 @@ func (p *Parser) parseForStmt() *ast.ForStmt {
 	}
 
 	p.inClosureDepth++
-	body := p.parseBlockBody()
+	body := p.parseBlockBodyOrInline()
 	p.inClosureDepth--
 
 	return &ast.ForStmt{
@@ -1079,7 +1117,7 @@ func (p *Parser) parseMatchExpr() *ast.MatchExpr {
 			}
 
 			// Parse case body statements
-			body := p.parseBlockBody()
+			body := p.parseBlockBodyOrInline()
 			cases = append(cases, ast.MatchCase{
 				Position:     cPos,
 				Pattern:      pattern,
