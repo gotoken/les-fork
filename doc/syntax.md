@@ -394,6 +394,11 @@ Anonymous functions (lambdas) support both single-line expressions and multi-lin
       case Int: "int"
       case _: "other"
   ```
+  The body is one statement. In a normal `if`, anything after a `;` on that line is outside the body, so `if x > 0: print "a"; print "b"` prints `b` whatever `x` is. In a `match`, a second statement after the `case` body is a syntax error. An `if` that is itself a same-line body never takes an `else` from a following line; that `else` belongs to the enclosing `if`, the same as when the inner `if` is on its own indented line:
+  ```python
+  if a: if b: print "x"
+  else: print "y"      # runs when a is false
+  ```
 - **`for` Loops & Loop Control**:
   Go-style `for` loops support both condition-controlled loops (`for <cond>:`) and infinite loops (`for:`), with `break` and `continue`:
   ```python

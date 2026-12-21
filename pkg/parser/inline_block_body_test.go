@@ -1,7 +1,13 @@
 package parser
 
 import (
+	"context"
+	"os"
+	"os/exec"
+	"regexp"
+	"strings"
 	"testing"
+	"time"
 
 	"les/pkg/ast"
 	"les/pkg/lexer"
@@ -17,14 +23,19 @@ func parseInlineBodyProgram(t *testing.T, src string) *ast.Program {
 	return prog
 }
 
-func printCallee(t *testing.T, s ast.Stmt) {
+// requirePrintCall checks that s is a call to print.
+func requirePrintCall(t *testing.T, s ast.Stmt) {
 	t.Helper()
 	es, ok := s.(*ast.ExprStmt)
 	if !ok {
 		t.Fatalf("statement has type %T, want *ast.ExprStmt", s)
 	}
-	if _, ok := es.Value.(*ast.CallExpr); !ok {
+	call, ok := es.Value.(*ast.CallExpr)
+	if !ok {
 		t.Fatalf("expression has type %T, want *ast.CallExpr", es.Value)
+	}
+	if id, ok := call.Callee.(*ast.Identifier); !ok || id.Name != "print" {
+		t.Fatalf("callee is %#v, want identifier print", call.Callee)
 	}
 }
 
@@ -51,6 +62,9 @@ func TestInlineIfBody(t *testing.T) {
 			if fd, ok := stmts[0].(*ast.FuncDef); ok {
 				stmts = fd.Body
 			}
+			if len(stmts) == 0 {
+				t.Fatalf("no statements were parsed")
+			}
 			if len(stmts) != tc.wantTop {
 				t.Fatalf("got %d statements, want %d", len(stmts), tc.wantTop)
 			}
@@ -62,10 +76,10 @@ func TestInlineIfBody(t *testing.T) {
 				t.Fatalf("then=%d else=%d, want then=%d else=%d", len(ifs.ThenBody), len(ifs.ElseBody), tc.wantThen, tc.wantElse)
 			}
 			for _, s := range ifs.ThenBody {
-				printCallee(t, s)
+				requirePrintCall(t, s)
 			}
 			for _, s := range ifs.ElseBody {
-				printCallee(t, s)
+				requirePrintCall(t, s)
 			}
 		})
 	}
@@ -163,4 +177,152 @@ func TestInlineBodyKeepsExistingForms(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) { parseInlineBodyProgram(t, tc.src) })
 	}
+}
+
+// An else on a following line belongs to the enclosing if when the if before it
+// is itself a same-line body, as it does when that inner if is written on its
+// own indented line.
+func TestInlineNestedIfElseBinding(t *testing.T) {
+	for _, tc := range []struct {
+		name, src            string
+		outerElse, innerElse int
+		wantTop              int
+	}{
+		{"inline-nested", "if c: if d: print \"a\"\nelse: print \"b\"\n", 1, 0, 1},
+		{"indented-nested", "if c:\n    if d: print \"a\"\nelse: print \"b\"\n", 1, 0, 1},
+		{"indented-nested-inner-else", "if c:\n    if d: print \"a\"\n    else: print \"in\"\nelse: print \"b\"\n", 1, 1, 1},
+		{"inline-nested-after", "if c: if d: print \"a\"\nelse: print \"b\"\nprint \"after\"\n", 1, 0, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prog := parseInlineBodyProgram(t, tc.src)
+			if len(prog.Body) == 0 {
+				t.Fatalf("no statements were parsed")
+			}
+			if len(prog.Body) != tc.wantTop {
+				t.Fatalf("got %d top-level statements, want %d", len(prog.Body), tc.wantTop)
+			}
+			outer, ok := prog.Body[0].(*ast.IfStmt)
+			if !ok {
+				t.Fatalf("first statement has type %T, want *ast.IfStmt", prog.Body[0])
+			}
+			if len(outer.ThenBody) != 1 {
+				t.Fatalf("outer then body has %d statements, want 1", len(outer.ThenBody))
+			}
+			inner, ok := outer.ThenBody[0].(*ast.IfStmt)
+			if !ok {
+				t.Fatalf("outer then body holds %T, want *ast.IfStmt", outer.ThenBody[0])
+			}
+			if len(outer.ElseBody) != tc.outerElse || len(inner.ElseBody) != tc.innerElse {
+				t.Fatalf("outer else=%d inner else=%d, want %d and %d", len(outer.ElseBody), len(inner.ElseBody), tc.outerElse, tc.innerElse)
+			}
+		})
+	}
+}
+
+// An else with no if to bind to is an error in the same-line form, exactly as
+// in the indented form.
+func TestInlineDanglingElse(t *testing.T) {
+	for _, src := range []string{
+		"for c: if d: print \"a\"\nelse: print \"b\"\n",
+		"for c:\n    if d: print \"a\"\nelse: print \"b\"\n",
+	} {
+		p := NewParser(lexer.NewLexer(src))
+		p.ParseProgram()
+		if len(p.Errors()) == 0 {
+			t.Errorf("no diagnostic for dangling else in %q", src)
+		}
+	}
+}
+
+// Malformed same-line bodies are reported once, parsing stops, and the next
+// well-formed clause or statement is still parsed. Each case runs in a child
+// process with a deadline so that a parser that does not stop is detected.
+func TestInlineBodyDiagnostics(t *testing.T) {
+	for _, tc := range []struct {
+		name, src string
+		wantErr   string
+		wantCases int // for match sources: clauses kept; -1 if not a match
+	}{
+		{"case-second-statement", "match 1:\n    case Int: print \"A\"; print \"B\"\n    case _: print \"N\"\nprint \"C\"\n", "in match body", 2},
+		{"case-semicolon-paren", "match 1:\n    case Int: print \"A\"; )\n    case _: print \"N\"\nprint \"C\"\n", "in match body", 2},
+		{"case-extra-line-at-case-depth", "match 1:\n    case Int: print \"A\"\n    print \"X\"\n    case _: print \"N\"\nprint \"C\"\n", "in match body", 2},
+		{"case-extra-deeper-line", "match 1:\n    case Int: print \"A\"\n        print \"X\"\n    case _: print \"N\"\nprint \"C\"\n", "in match body", 2},
+		{"case-bad-body", "match 1:\n    case Int: )\n    case _: print \"N\"\nprint \"C\"\n", "unexpected token ')'", 2},
+		{"if-bad-body", "if c: )\nprint \"C\"\n", "unexpected token ')'", -1},
+		{"if-else-after-inline-if-body", "if c: else: print \"x\"\nprint \"C\"\n", "unexpected token 'else'", -1},
+		{"for-bad-body", "for c: )\nprint \"C\"\n", "unexpected token ')'", -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if runInlineBodySubprocess(t) {
+				return
+			}
+			p := NewParser(lexer.NewLexer(tc.src))
+			prog := p.ParseProgram()
+			errs := p.Errors()
+			if len(errs) != 1 || !strings.Contains(errs[0], tc.wantErr) {
+				t.Fatalf("want one diagnostic containing %q, got %v", tc.wantErr, errs)
+			}
+			// The statement after the construct is still parsed.
+			last, ok := prog.Body[len(prog.Body)-1].(*ast.ExprStmt)
+			if !ok {
+				t.Fatalf("last statement has type %T, want the print after the construct", prog.Body[len(prog.Body)-1])
+			}
+			requirePrintCall(t, last)
+			if tc.wantCases >= 0 {
+				m, ok := prog.Body[0].(*ast.ExprStmt).Value.(*ast.MatchExpr)
+				if !ok {
+					t.Fatalf("first statement is not a match")
+				}
+				if len(m.Cases) != tc.wantCases {
+					t.Fatalf("match kept %d cases, want %d", len(m.Cases), tc.wantCases)
+				}
+			}
+		})
+	}
+}
+
+// Valid forms around the diagnostics above must stay valid.
+func TestInlineBodyValidNeighbours(t *testing.T) {
+	for _, tc := range []struct{ name, src string }{
+		{"case-trailing-semicolon", "match 1:\n    case Int: print \"A\";\n    case _: print \"N\"\nprint \"C\"\n"},
+		{"case-explicit-indent", "match 1:\n    case Int:\n        print \"A\"\n        print \"B\"\n    case _: print \"N\"\nprint \"C\"\n"},
+		{"case-dedent", "def f(x: Int | String) -> String:\n    match x:\n        case Int: \"i\"\n        case String: \"s\"\nprint f(1)\n"},
+		{"case-eof", "match 1:\n    case Int: print \"A\""},
+		{"error-else-in-inline-if-body", "def g() -> Int | Error:\n    1\nif true: x = g() else: 0\nprint \"C\"\n"},
+		{"error-else-handler-in-case", "def g() -> Int | Error:\n    1\nmatch 1:\n    case Int: g() else |e|: 0\nprint \"C\"\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) { parseInlineBodyProgram(t, tc.src) })
+	}
+}
+
+func runInlineBodySubprocess(t *testing.T) bool {
+	t.Helper()
+	const childEnv = "LES_TEST_INLINE_BODY_PARSER_CHILD"
+	if os.Getenv(childEnv) == t.Name() {
+		return false
+	}
+	const deadline = 5 * time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), deadline)
+	defer cancel()
+	parts := strings.Split(t.Name(), "/")
+	for i, part := range parts {
+		parts[i] = "^" + regexp.QuoteMeta(part) + "$"
+	}
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run", strings.Join(parts, "/"), "-test.v")
+	cmd.Env = append(os.Environ(), childEnv+"="+t.Name())
+	out, err := cmd.CombinedOutput()
+	if ctx.Err() == context.DeadlineExceeded {
+		t.Fatalf("parser did not terminate within %s:\n%s", deadline, out)
+	}
+	if err != nil {
+		t.Fatalf("parser subprocess failed: %v\n%s", err, out)
+	}
+	passPrefix := "--- PASS: " + t.Name() + " ("
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), passPrefix) {
+			return true
+		}
+	}
+	t.Fatalf("parser subprocess did not report PASS for %s:\n%s", t.Name(), out)
+	return true
 }
