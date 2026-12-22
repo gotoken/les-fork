@@ -49,8 +49,16 @@ type Parser struct {
 	atStatementStart    bool
 	inClosureDepth      int
 	delimiterDepth      int
-	wrappedExprs        map[ast.Expr]bool
-	pipeBlockCalls      map[*ast.CallExpr]bool
+	// inSameLineBody is true while a statement that starts on a header line,
+	// after the colon of an if, else, for or case, is being parsed, including
+	// whatever that statement contains on the same line. An if parsed in that
+	// state does not take an else from a following line: such an else belongs
+	// to an if that starts its own line, as it does when the same body is
+	// written on its own indented line. Blocks that start on a new line
+	// (indented or introduced by `+;`) clear it.
+	inSameLineBody bool
+	wrappedExprs   map[ast.Expr]bool
+	pipeBlockCalls map[*ast.CallExpr]bool
 }
 
 func NewParser(l *lexer.Lexer) *Parser {
@@ -878,14 +886,61 @@ func isTypeAnnotationBoundary(tok lexer.Token) bool {
 	}
 }
 
-func (p *Parser) parseBlockBody() []ast.Stmt {
+// consumeBlockColon consumes the colon that ends a block header, whether it is
+// the current token or the next one, and reports whether there was one.
+func (p *Parser) consumeBlockColon() bool {
 	if p.curTokenIs(lexer.TokenColon) {
 		p.nextToken()
-	} else if p.peekTokenIs(lexer.TokenColon) {
-		p.nextToken()
-		p.nextToken()
+		return true
 	}
+	if p.peekTokenIs(lexer.TokenColon) {
+		p.nextToken()
+		p.nextToken()
+		return true
+	}
+	return false
+}
+
+// parseBlockBodyOrInline parses the body of an if, else, for or match case.
+// After the header colon, a newline starts an indented block. Otherwise the
+// single statement that starts on the header line is the body, the same body
+// that the statement would have if it were written on the next line, indented.
+// Anything after that statement belongs to the enclosing block: for example,
+// in `if c: a; b` the statement b is not part of the body.
+func (p *Parser) parseBlockBodyOrInline() []ast.Stmt {
+	if p.consumeBlockColon() && p.curStartsInlineBody() {
+		prev := p.inSameLineBody
+		p.inSameLineBody = true
+		stmt := p.parseStmt()
+		p.inSameLineBody = prev
+		if stmt != nil {
+			return []ast.Stmt{stmt}
+		}
+		return []ast.Stmt{}
+	}
+	return p.parseIndentedBlock()
+}
+
+// curStartsInlineBody reports whether the token after a header colon begins a
+// statement on the same line.
+func (p *Parser) curStartsInlineBody() bool {
+	switch p.curToken.Type {
+	case lexer.TokenNewline, lexer.TokenIndent, lexer.TokenDedent, lexer.TokenSemicolon, lexer.TokenEOF:
+		return false
+	}
+	return true
+}
+
+func (p *Parser) parseBlockBody() []ast.Stmt {
+	p.consumeBlockColon()
+	return p.parseIndentedBlock()
+}
+
+func (p *Parser) parseIndentedBlock() []ast.Stmt {
 	p.skipNewlines()
+	// The statements of a block start their own lines.
+	defer func(prev bool) { p.inSameLineBody = prev }(p.inSameLineBody)
+	p.inSameLineBody = false
 
 	if !p.curTokenIs(lexer.TokenIndent) {
 		return []ast.Stmt{}
@@ -919,16 +974,19 @@ func (p *Parser) parseBlockBody() []ast.Stmt {
 
 func (p *Parser) parseIfStmt() *ast.IfStmt {
 	pos := p.curPos()
+	takesLaterElse := !p.inSameLineBody
 	p.nextToken() // consume 'if'
 	cond := p.parseExpr(PREC_LOWEST)
 
-	thenBody := p.parseBlockBody()
+	thenBody := p.parseBlockBodyOrInline()
 	var elseBody []ast.Stmt
 
-	p.skipNewlines()
-	if p.curTokenIs(lexer.TokenElse) {
+	if takesLaterElse {
+		p.skipNewlines()
+	}
+	if takesLaterElse && p.curTokenIs(lexer.TokenElse) {
 		p.nextToken() // consume 'else'
-		elseBody = p.parseBlockBody()
+		elseBody = p.parseBlockBodyOrInline()
 	}
 
 	return &ast.IfStmt{
@@ -948,7 +1006,7 @@ func (p *Parser) parseForStmt() *ast.ForStmt {
 	}
 
 	p.inClosureDepth++
-	body := p.parseBlockBody()
+	body := p.parseBlockBodyOrInline()
 	p.inClosureDepth--
 
 	return &ast.ForStmt{
@@ -1079,7 +1137,7 @@ func (p *Parser) parseMatchExpr() *ast.MatchExpr {
 			}
 
 			// Parse case body statements
-			body := p.parseBlockBody()
+			body := p.parseBlockBodyOrInline()
 			cases = append(cases, ast.MatchCase{
 				Position:     cPos,
 				Pattern:      pattern,
@@ -1090,7 +1148,11 @@ func (p *Parser) parseMatchExpr() *ast.MatchExpr {
 			})
 			p.skipNewlines()
 		} else {
-			p.nextToken()
+			// Only 'case' clauses may appear here. Report anything else, such
+			// as a second statement after a same-line case body, and skip
+			// the rest of its line so that the next clause is parsed normally.
+			p.addError(p.curToken.Line, p.curToken.Col, "unexpected token %s in match body (expected 'case')", lexer.FormatToken(p.curToken))
+			p.skipBadMatchLine()
 		}
 	}
 
@@ -1102,6 +1164,42 @@ func (p *Parser) parseMatchExpr() *ast.MatchExpr {
 		Position: pos,
 		Target:   target,
 		Cases:    cases,
+	}
+}
+
+// skipBadMatchLine skips the rest of a line that is not a case clause, together
+// with any more deeply indented lines that follow it. It stops at the start of
+// the next line, at a 'case' that follows a ';' at the same depth, or before the
+// Dedent or EOF that ends the match body.
+func (p *Parser) skipBadMatchLine() {
+	depth := 0
+	for !p.curTokenIs(lexer.TokenEOF) {
+		switch p.curToken.Type {
+		case lexer.TokenIndent:
+			depth++
+		case lexer.TokenDedent:
+			if depth == 0 {
+				return
+			}
+			depth--
+			if depth == 0 {
+				p.nextToken()
+				return
+			}
+		case lexer.TokenNewline:
+			if depth == 0 && !p.peekTokenIs(lexer.TokenIndent) {
+				p.nextToken()
+				return
+			}
+		case lexer.TokenSemicolon:
+			// A separator at this depth may be followed by the next clause
+			// when the match is written on one line.
+			if depth == 0 && p.peekTokenIs(lexer.TokenCase) {
+				p.nextToken()
+				return
+			}
+		}
+		p.nextToken()
 	}
 }
 
@@ -2829,6 +2927,8 @@ func (p *Parser) parseElseExpr(left ast.Expr) ast.Expr {
 		prevDelimDepth := p.delimiterDepth
 		p.delimiterDepth = 0
 		defer func() { p.delimiterDepth = prevDelimDepth }()
+		defer func(prev bool) { p.inSameLineBody = prev }(p.inSameLineBody)
+		p.inSameLineBody = false
 
 		body := make([]ast.Stmt, 0)
 		p.skipNewlines()
