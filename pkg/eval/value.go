@@ -582,10 +582,30 @@ type DictKey struct {
 	Key  string // Representation preserving the value within that type
 }
 
+// maxDictKeyDepth is the maximum number of nested containers (tuples, dicts and
+// struct instances) in a dictionary key, counting the outermost one. It is
+// independent of the display limit maxInspectDepth: a deeper key is rejected
+// rather than truncated, because truncation would make distinct keys collide.
+const maxDictKeyDepth = 4096
+
 // MakeDictKey converts a runtime Value into a typed DictKey.
+// It panics with an error value if v is nested deeper than maxDictKeyDepth.
 func MakeDictKey(v Value) DictKey {
+	dk, err := makeDictKey(v)
+	if err != nil {
+		panic(err)
+	}
+	return dk
+}
+
+// makeDictKey is like MakeDictKey but reports excessive nesting as an error.
+func makeDictKey(v Value) (DictKey, error) {
 	visited := make(map[any]bool)
 	return makeDictKeyWithVisited(v, visited, 0)
+}
+
+func dictKeyDepthError() error {
+	return fmt.Errorf("dictionary key nesting depth exceeded (%d)", maxDictKeyDepth)
 }
 
 func writeFramedDictField(sb *strings.Builder, s string) {
@@ -607,38 +627,38 @@ func writeStructDefKey(sb *strings.Builder, def *StructDefValue, typeArgs []stri
 	}
 }
 
-func makeDictKeyWithVisited(v Value, visited map[any]bool, depth int) DictKey {
+func makeDictKeyWithVisited(v Value, visited map[any]bool, depth int) (DictKey, error) {
 	v = Force(v)
 	if v == nil {
-		return DictKey{Type: "Nil", Key: "nil"}
+		return DictKey{Type: "Nil", Key: "nil"}, nil
 	}
 	switch val := v.(type) {
 	case IntValue:
-		return DictKey{Type: "Int", Key: val.String()}
+		return DictKey{Type: "Int", Key: val.String()}, nil
 	case FloatValue:
 		if val == 0 {
-			return DictKey{Type: "Float", Key: "0"}
+			return DictKey{Type: "Float", Key: "0"}, nil
 		}
-		return DictKey{Type: "Float", Key: fmt.Sprintf("%g", float64(val))}
+		return DictKey{Type: "Float", Key: fmt.Sprintf("%g", float64(val))}, nil
 	case StringValue:
-		return DictKey{Type: "String", Key: string(val)}
+		return DictKey{Type: "String", Key: string(val)}, nil
 	case BytesValue:
-		return DictKey{Type: "Bytes", Key: string(val)}
+		return DictKey{Type: "Bytes", Key: string(val)}, nil
 	case BoolValue:
 		if val {
-			return DictKey{Type: "Bool", Key: "true"}
+			return DictKey{Type: "Bool", Key: "true"}, nil
 		}
-		return DictKey{Type: "Bool", Key: "false"}
+		return DictKey{Type: "Bool", Key: "false"}, nil
 	case NilValue:
-		return DictKey{Type: "Nil", Key: "nil"}
+		return DictKey{Type: "Nil", Key: "nil"}, nil
 	case *RegexValue:
 		if val == nil {
-			return DictKey{Type: "Nil", Key: "nil"}
+			return DictKey{Type: "Nil", Key: "nil"}, nil
 		}
-		return DictKey{Type: "Regex", Key: fmt.Sprintf("%d:%s:%s", len(val.Pattern), val.Pattern, val.Flags)}
+		return DictKey{Type: "Regex", Key: fmt.Sprintf("%d:%s:%s", len(val.Pattern), val.Pattern, val.Flags)}, nil
 	case *MatchValue:
 		if val == nil {
-			return DictKey{Type: "Nil", Key: "nil"}
+			return DictKey{Type: "Nil", Key: "nil"}, nil
 		}
 		var sb strings.Builder
 		writeFramedDictField(&sb, val.Target)
@@ -654,13 +674,16 @@ func makeDictKeyWithVisited(v Value, visited map[any]bool, depth int) DictKey {
 		for _, sp := range val.Spans {
 			sb.WriteString(fmt.Sprintf("[%d,%d]", sp[0], sp[1]))
 		}
-		return DictKey{Type: "Match", Key: sb.String()}
+		return DictKey{Type: "Match", Key: sb.String()}, nil
 	case *TupleValue:
 		if val == nil {
-			return DictKey{Type: "Nil", Key: "nil"}
+			return DictKey{Type: "Nil", Key: "nil"}, nil
 		}
-		if visited[val] || depth > maxInspectDepth {
-			return DictKey{Type: "Tuple", Key: "(...)"}
+		if visited[val] {
+			return DictKey{Type: "Tuple", Key: "(...)"}, nil
+		}
+		if depth >= maxDictKeyDepth {
+			return DictKey{}, dictKeyDepthError()
 		}
 		visited[val] = true
 		defer delete(visited, val)
@@ -673,17 +696,23 @@ func makeDictKeyWithVisited(v Value, visited map[any]bool, depth int) DictKey {
 		}
 		// Frame each type and payload by byte length, including nested tuple keys.
 		for _, el := range val.Elements {
-			elemKey := makeDictKeyWithVisited(el, visited, depth+1)
+			elemKey, err := makeDictKeyWithVisited(el, visited, depth+1)
+			if err != nil {
+				return DictKey{}, err
+			}
 			writeFramedDictField(&sb, elemKey.Type)
 			writeFramedDictField(&sb, elemKey.Key)
 		}
-		return DictKey{Type: "Tuple", Key: sb.String()}
+		return DictKey{Type: "Tuple", Key: sb.String()}, nil
 	case *DictValue:
 		if val == nil {
-			return DictKey{Type: "Nil", Key: "nil"}
+			return DictKey{Type: "Nil", Key: "nil"}, nil
 		}
-		if visited[val] || depth > maxInspectDepth {
-			return DictKey{Type: "Dict", Key: "{...}"}
+		if visited[val] {
+			return DictKey{Type: "Dict", Key: "{...}"}, nil
+		}
+		if depth >= maxDictKeyDepth {
+			return DictKey{}, dictKeyDepthError()
 		}
 		visited[val] = true
 		defer delete(visited, val)
@@ -693,19 +722,26 @@ func makeDictKeyWithVisited(v Value, visited map[any]bool, depth int) DictKey {
 		sb.WriteString(strconv.Itoa(len(entries)))
 		sb.WriteByte(':')
 		for _, e := range entries {
+			// Dict keys were built when inserted; copying them restarts their depth count.
 			writeFramedDictField(&sb, e.key.Type)
 			writeFramedDictField(&sb, e.key.Key)
-			valKey := makeDictKeyWithVisited(e.val, visited, depth+1)
+			valKey, err := makeDictKeyWithVisited(e.val, visited, depth+1)
+			if err != nil {
+				return DictKey{}, err
+			}
 			writeFramedDictField(&sb, valKey.Type)
 			writeFramedDictField(&sb, valKey.Key)
 		}
-		return DictKey{Type: "Dict", Key: sb.String()}
+		return DictKey{Type: "Dict", Key: sb.String()}, nil
 	case *StructInstance:
 		if val == nil {
-			return DictKey{Type: "Nil", Key: "nil"}
+			return DictKey{Type: "Nil", Key: "nil"}, nil
 		}
-		if visited[val] || depth > maxInspectDepth {
-			return DictKey{Type: "Struct", Key: "(...)"}
+		if visited[val] {
+			return DictKey{Type: "Struct", Key: "(...)"}, nil
+		}
+		if depth >= maxDictKeyDepth {
+			return DictKey{}, dictKeyDepthError()
 		}
 		visited[val] = true
 		defer delete(visited, val)
@@ -713,7 +749,7 @@ func makeDictKeyWithVisited(v Value, visited map[any]bool, depth int) DictKey {
 		// Opaque handles (e.g. signal constants, term streams/states, rand, bufio) attach
 		// instance-specific methods without declared fields and rely on pointer identity.
 		if val.Def == nil || (len(val.Def.FieldOrder) == 0 && len(val.Def.EmbeddedNames) == 0 && len(val.Fields) > 0) {
-			return DictKey{Type: "Struct", Key: fmt.Sprintf("ptr:%p", val)}
+			return DictKey{Type: "Struct", Key: fmt.Sprintf("ptr:%p", val)}, nil
 		}
 
 		if len(val.TypeArgs) == 0 && len(val.Def.TypeParams) > 0 {
@@ -729,25 +765,28 @@ func makeDictKeyWithVisited(v Value, visited map[any]bool, depth int) DictKey {
 			writeFramedDictField(&sb, fName)
 			if fVal, ok := val.Fields[fName]; ok && fVal != nil {
 				sb.WriteByte('1')
-				fKey := makeDictKeyWithVisited(fVal, visited, depth+1)
+				fKey, err := makeDictKeyWithVisited(fVal, visited, depth+1)
+				if err != nil {
+					return DictKey{}, err
+				}
 				writeFramedDictField(&sb, fKey.Type)
 				writeFramedDictField(&sb, fKey.Key)
 			} else {
 				sb.WriteByte('0')
 			}
 		}
-		return DictKey{Type: "Struct", Key: sb.String()}
+		return DictKey{Type: "Struct", Key: sb.String()}, nil
 	case *StructDefValue:
 		if val == nil {
-			return DictKey{Type: "Nil", Key: "nil"}
+			return DictKey{Type: "Nil", Key: "nil"}, nil
 		}
 		var sb strings.Builder
 		writeStructDefKey(&sb, val, val.TypeArgs)
-		return DictKey{Type: fmt.Sprintf("%T", val), Key: sb.String()}
+		return DictKey{Type: fmt.Sprintf("%T", val), Key: sb.String()}, nil
 	case *Closure, *BuiltinFunc, *ModuleValue, *InterfaceDefValue:
-		return DictKey{Type: fmt.Sprintf("%T", val), Key: fmt.Sprintf("%p", val)}
+		return DictKey{Type: fmt.Sprintf("%T", val), Key: fmt.Sprintf("%p", val)}, nil
 	default:
-		return DictKey{Type: fmt.Sprintf("%T", val), Key: val.String()}
+		return DictKey{Type: fmt.Sprintf("%T", val), Key: val.String()}, nil
 	}
 }
 

@@ -308,6 +308,8 @@ Primitive types provide predefined instance methods, indexing mechanisms, length
 ### `Dict`
 - **Type Annotations**:
   - `{...}` represents an arbitrary dictionary type of any key and value types.
+- **Keys**:
+  - Tuple, dict and struct keys are compared by structure; a struct key also includes its struct definition and type arguments. Functions and opaque handles are compared by identity. A key with more than 4096 levels of nested tuples, dicts or structs raises a runtime error (`dictionary key nesting depth exceeded (4096)`). Levels inside the keys of a dictionary do not add to the depth of an enclosing key.
 - **Methods**:
   - `d.Len(): Int`: Returns the number of key-value pairs in `d`.
   - `d.Has(key: K): Bool`: Returns `true` if `key` exists in `d`, `false` otherwise.

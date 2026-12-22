@@ -475,7 +475,10 @@ func (ev *Evaluator) registerBuiltins() {
 					return nil, fmt.Errorf("Dict entry %d must be a 2-element (key, value) tuple", i)
 				}
 				kVal := Force(pair.Elements[0])
-				dk := MakeDictKey(kVal)
+				dk, err := makeDictKey(kVal)
+				if err != nil {
+					return nil, err
+				}
 				d = d.Set(dk, kVal, pair.Elements[1])
 			}
 			return d, nil
@@ -2738,7 +2741,10 @@ func (env *Environment) evalExpr(expr ast.Expr) (Value, error) {
 		d := NewEmptyDict()
 		for _, entry := range e.Entries {
 			kVal := env.forceExpr(entry.Key)
-			dk := MakeDictKey(kVal)
+			dk, err := makeDictKey(kVal)
+			if err != nil {
+				return nil, err
+			}
 			var val Value
 			if env.isForceDemand(entry.Value) {
 				val = env.forceExpr(entry.Value)
@@ -3126,7 +3132,10 @@ func (env *Environment) evalIndexOnValue(targetVal Value, idxExpr ast.Expr, type
 		}
 		return NewIntValue(int64(data[idx])), nil
 	case *DictValue:
-		dk := MakeDictKey(idxVal)
+		dk, err := makeDictKey(idxVal)
+		if err != nil {
+			return nil, err
+		}
 		if v, ok := t.Get(dk); ok {
 			return v, nil
 		}
@@ -5587,7 +5596,10 @@ func lookupBuiltinMember(val Value, member string, optEnv ...*Environment) (Valu
 						return nil, fmt.Errorf("[] takes 1 argument, got %d", len(args))
 					}
 					idxVal := Force(args[0])
-					dk := MakeDictKey(idxVal)
+					dk, err := makeDictKey(idxVal)
+					if err != nil {
+						return nil, err
+					}
 					if v, ok := t.Get(dk); ok {
 						return Force(v), nil
 					}
