@@ -22,6 +22,19 @@ func TestScript(t *testing.T) {
 		{"program input", "line = gets()\nprint(line)\ndata for gets\n1 + 1\n", "data for gets2\n", "", 0},
 		{"last input without newline", "if true:\n    print(3)", "3", "", 0},
 		{"exit", "print(1)\nexit(4)\nprint(2)\n", "1", "", 4},
+		{"closure of a failed statement", "f = ||: 0\nif true:\n    r = 5\n    f = ||: r\n    1/0!\n\nr = \"s\"\nn: Int = f()\nprint(n)\nprint(n + 1)\n", "01",
+			"Runtime Error: <repl:2>:4: division by zero at col 5\n", 0},
+		{"continuation, comment line", "print 1 \\\n# c\nprint 2\n", "12", "", 0},
+		// An explicit continuation is not run by an empty line or the end of input.
+		{"continuation, empty line", "print 1 \\\n\nprint 2\n", "2", "Incomplete input: <repl:1> was not run\n", 0},
+		{"continuation, end of input", "print 1 \\\n", "", "Incomplete input: <repl:1> was not run\n", 1},
+		{"continuation, completed", "print 1 + \\\n2\n", "3", "", 0},
+		{"no body, empty line", "if true:\n\nprint 2\n", "2", "Incomplete input: <repl:1> was not run\n", 0},
+		{"no body, end of input", "def f():\n", "", "Incomplete input: <repl:1> was not run\n", 1},
+		{"open bracket, empty line", "print (1,\n\nprint 2\n", "2",
+			"Syntax Error: <repl:1>:3: unexpected token end of file at col 1\nSyntax Error: <repl:1>:3: expected ')', got end of file at col 1\n", 0},
+		{"open bracket, end of input", "print (1,\n", "",
+			"Syntax Error: <repl:1>:2: unexpected token end of file at col 1\nSyntax Error: <repl:1>:2: expected ')', got end of file at col 1\n", 1},
 		// Gap: an unterminated string is accepted.
 		{"unterminated string", "s = \"ab\ns\n", "\"ab\\n\"\n", "", 0},
 	} {

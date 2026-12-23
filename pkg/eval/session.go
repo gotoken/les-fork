@@ -2,6 +2,7 @@ package eval
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 
 	"les/pkg/ast"
@@ -20,17 +21,92 @@ type EvalResult struct {
 
 type evalSession struct{ catalog *elab.Catalog }
 
+// FailedStatement selects what a top-level statement that did not complete
+// leaves behind. New names and module registrations are always removed, because
+// the checker keeps none of them. The policies exist for comparison.
+type FailedStatement uint8
+
+const (
+	// Everything that the statement bound is reverted. Code of the statement
+	// that is still reachable keeps seeing the top scope as it was when the
+	// statement failed.
+	FailedIsolates FailedStatement = iota
+	// Assignments to existing names stay. Code of the statement looks names up
+	// in the shared scope, so it finds a later binding of a removed name.
+	FailedKeeps
+	// Assignments are reverted; code of the statement uses the shared scope.
+	FailedRestores
+	// Assignments stay. Code of the statement keeps the new names that the
+	// statement had bound and finds all others in the shared scope.
+	FailedKeepsCaptured
+)
+
+// SetFailedStatement selects the policy of EvalNext.
+func (ev *Evaluator) SetFailedStatement(p FailedStatement) { ev.failedStatement = p }
+
 // statementChanges lists what the current top-level statement did to the top
-// scope that is undone if it does not complete.
+// scope, so that it can be undone if the statement does not complete.
 type statementChanges struct {
-	names   []string       // newly bound
-	modules []moduleChange // registered, in order
+	env      *Environment     // scope of the statement
+	bindings map[string]Value // value before the statement; nil if the name was new
+	modules  []moduleChange   // registered, in order
 }
 
 // moduleChange is one registration; old is nil if the name was new.
 type moduleChange struct {
 	name string
 	old  *ModuleValue
+}
+
+// begin returns the scope for the next top-level statement. It shares the
+// bindings of top, but code of the statement refers to a scope of its own, which
+// can be separated from top later.
+func (c *statementChanges) begin(top *Environment) *Environment {
+	clear(c.bindings)
+	c.modules = c.modules[:0]
+	env := *top
+	c.env = &env
+	return c.env
+}
+
+func (c *statementChanges) binding(store map[string]Value, name string) {
+	if _, ok := c.bindings[name]; !ok {
+		c.bindings[name] = store[name]
+	}
+}
+
+// undo reverts the statement that did not complete.
+func (c *statementChanges) undo(top *Environment, policy FailedStatement) {
+	if policy == FailedIsolates && c.env != nil {
+		// The parent stays the scope of the builtins. A name that the statement
+		// declares but had not bound yet thus stays undefined for its code.
+		c.env.store, c.env.modules = maps.Clone(top.store), maps.Clone(top.modules)
+	}
+	own := NewEnvironment(top)
+	for name, old := range c.bindings {
+		if old == nil {
+			own.store[name] = top.store[name]
+		}
+		switch {
+		case old == nil:
+			delete(top.store, name)
+		case policy == FailedRestores || policy == FailedIsolates:
+			top.store[name] = old
+		}
+	}
+	for _, m := range slices.Backward(c.modules) {
+		if _, ok := own.modules[m.name]; !ok {
+			own.modules[m.name] = top.modules[m.name]
+		}
+		if m.old == nil {
+			delete(top.modules, m.name)
+		} else {
+			top.modules[m.name] = m.old
+		}
+	}
+	if env := c.env; env != nil && policy == FailedKeepsCaptured {
+		env.store, env.modules, env.parent = own.store, own.modules, top
+	}
 }
 
 // EvalNext evaluates one input of a session. prog and inf must satisfy the
@@ -69,23 +145,18 @@ func (ev *Evaluator) EvalNext(prog *ast.Program, inf *types.Inferencer) (EvalRes
 	}
 
 	// The checker keeps no declaration or import of a statement that does not
-	// complete, so the names that it added are removed and the module table is
-	// restored. Assignments to existing names stay.
-	changes := &statementChanges{}
+	// complete, so its effect on the top scope is undone.
+	changes := &statementChanges{bindings: make(map[string]Value)}
 	view.changes = changes
 
 	var res EvalResult
 	val, err := ev.evalProgramIn(view, prog, &res.Executed)
 	view.changes = nil
-	for _, name := range changes.names {
-		delete(view.store, name)
+	if err != nil && res.Executed < len(prog.Body) {
+		changes.undo(view, ev.failedStatement)
 	}
-	for _, c := range slices.Backward(changes.modules) {
-		if c.old == nil {
-			delete(view.modules, c.name)
-		} else {
-			view.modules[c.name] = c.old
-		}
+	if changes.env != nil {
+		changes.env.changes = nil
 	}
 	if err == nil {
 		res.Value = val

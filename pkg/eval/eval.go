@@ -43,6 +43,7 @@ type Evaluator struct {
 	disableOSSignals       bool
 	disableEmergencyOSExit bool
 	session                *evalSession // non-nil once EvalNext has been used
+	failedStatement        FailedStatement
 }
 
 func NewEvaluator() *Evaluator {
@@ -1701,15 +1702,18 @@ func (ev *Evaluator) evalProgramIn(env *Environment, prog *ast.Program, executed
 	}()
 
 	var lastVal Value = &TupleValue{Elements: []Value{}}
+	changes := env.changes
 	for _, stmt := range prog.Body {
-		v, e := env.evalStmt(stmt)
+		scope := env
+		if changes != nil {
+			scope = changes.begin(env)
+		}
+		v, e := scope.evalStmt(stmt)
 		if e != nil {
 			return nil, FormatRuntimeError(env.Filename, stmt.Pos(), e)
 		}
+		scope.changes = nil
 		*executed++
-		if c := env.changes; c != nil {
-			c.names, c.modules = c.names[:0], c.modules[:0]
-		}
 		if v != nil {
 			lastVal = v
 		}
@@ -2101,7 +2105,7 @@ func (env *Environment) evalStmt(stmt ast.Stmt) (Value, error) {
 			// a def function's defining environment. Deferring the RHS could
 			// expose later rebindings or re-enter the new thunk.
 			newVal := env.forceExpr(s.Value)
-			env.store[s.Name] = newVal
+			env.Set(s.Name, newVal)
 			return nil, nil
 		}
 		// If RHS is a regex literal, validate and compile immediately so invalid regex raises error

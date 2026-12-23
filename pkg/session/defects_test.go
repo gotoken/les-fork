@@ -103,23 +103,21 @@ func TestFailedStatementLeavesNoName(t *testing.T) {
 	}
 }
 
-func TestFailedStatementKeepsOtherNames(t *testing.T) {
+func TestFailedStatementIsUndone(t *testing.T) {
 	h := newHarness(t, t.TempDir())
-	// Earlier statements and assignments to existing names stay; new names of
-	// the failed statement go, whether it failed or called exit.
+	// Earlier statements stay. What the failed statement bound goes, whether it
+	// failed or called exit. rebind_test.go compares other policies.
 	h.want("a = 1\nb = 2\nif true:\n    a = 10\n    c = 3\n    1/0!\n", Runtime, "", "division by zero")
-	h.want("print(a, b)\n", OK, "102", "")
+	h.want("print(a, b)\n", OK, "12", "")
 	h.want("print(c)\n", Runtime, "", "undefined identifier: c")
 	h.want("if true:\n    d = 4\n    exit(0)\n", Exit, "", "exit")
 	h.want("print(d)\n", Runtime, "", "undefined identifier: d")
 
-	// A value keeps what it took from a name that is gone.
 	h.want("x = (0, 0)\nif true:\n    q = 5\n    x = (q, q + 1)\n    1/0!\n", Runtime, "", "division by zero")
-	h.want("print(x)\n", OK, "(5, 6)", "")
-	// Gap: a closure looks the name up when it is called.
+	h.want("print(x)\n", OK, "(0, 0)", "")
 	h.want("f = ||: 0\nif true:\n    r = 5\n    f = ||: r\n    1/0!\n", Runtime, "", "division by zero")
-	h.want("print(f())\n", Runtime, "", "undefined identifier: r")
-	h.want("r = \"s\"\nprint(f())\n", OK, "s", "")
+	h.want("print(f())\n", OK, "0", "")
+	h.want("r = \"s\"\nprint(f())\n", OK, "0", "")
 }
 
 func TestFailedStatementLeavesNoModule(t *testing.T) {
@@ -239,7 +237,7 @@ func TestFailedStatementRestoresModules(t *testing.T) {
 		h.want("import \"a/x\" as m\nk = 1\n", OK, "", "")
 		// The second import registers "m" and "x" again within the statement.
 		h.want("if true:\n    k = 2\n    import \"b/x\" as m\n    import \"b/x\" as m\n    "+c.end+"\n", c.stage, "", c.msg)
-		h.want("n: Int = m::V()\nprint(n + 1, x::V(), k)\n", OK, "212", "")
+		h.want("n: Int = m::V()\nprint(n + 1, x::V(), k)\n", OK, "211", "")
 		// A completed statement keeps what it replaced.
 		h.want("import \"b/x\" as m\n", OK, "", "")
 		h.want("print(m::V(), x::V())\n", OK, "bb", "")

@@ -1,9 +1,15 @@
 // Package session evaluates a sequence of inputs against shared state. It is
 // experimental.
 //
-// Each input is derived from the previous one, checked, evaluated and then
-// committed or discarded as a whole. Bindings follow the rules of a single
-// program: assigning a name again in the same scope reassigns it.
+// Each input is derived from the previous one and checked as a whole. An input
+// that is rejected by the checker leaves nothing. One that fails while it runs
+// keeps the top-level statements that completed; Config.Failed selects what the
+// failing statement leaves. Effects such as output are never undone. Bindings
+// follow the rules of a single program: assigning a name again in the same
+// scope reassigns it.
+//
+// The package fixes the order of the steps. It does not guarantee that values
+// agree with their static types: see the gaps in the tests.
 package session
 
 import (
@@ -22,13 +28,19 @@ type Config struct {
 	BaseDir        string // directory of imported modules; "" means "."
 	Stdin          io.Reader
 	Stdout, Stderr io.Writer
+
+	Failed eval.FailedStatement // what a statement that fails leaves behind
+
+	// RunIncomplete runs inputs whose status is Incomplete but that have no
+	// syntax error, such as "if true:", as the command line interpreter does.
+	RunIncomplete bool
 }
 
 // Stage says how far an input got.
 type Stage uint8
 
 const (
-	Syntax  Stage = iota // not checked: syntax errors
+	Syntax  Stage = iota // not checked: syntax errors, or incomplete
 	Type                 // not run: type error, nothing is kept
 	Runtime              // ran until an error; completed statements are kept
 	Exit                 // ran until exit; completed statements are kept
@@ -56,6 +68,8 @@ type Session struct {
 
 	last     *types.Inferencer // of the last input that was run
 	executed int               // its statements that completed
+
+	runIncomplete bool
 }
 
 // New returns an empty session.
@@ -67,6 +81,8 @@ func New(c Config) *Session {
 		ev:      eval.NewEvaluator(),
 		checked: types.NewFileModuleLoader(c.BaseDir),
 		modules: eval.NewFileModuleLoader(c.BaseDir),
+
+		runIncomplete: c.RunIncomplete,
 	}
 	if c.Stdin != nil {
 		s.ev.SetInput(c.Stdin)
@@ -78,6 +94,7 @@ func New(c Config) *Session {
 		s.ev.SetErrorOutput(c.Stderr)
 	}
 	s.ev.SetFileModuleLoader(s.modules)
+	s.ev.SetFailedStatement(c.Failed)
 	return s
 }
 
@@ -96,7 +113,8 @@ func (s *Session) derive() *types.Inferencer {
 
 // Eval checks and runs one input.
 func (s *Session) Eval(f *parser.File) Outcome {
-	if f == nil || f.Program == nil || len(f.Diagnostics) > 0 {
+	if f == nil || f.Program == nil || len(f.Diagnostics) > 0 ||
+		f.Status() == parser.Incomplete && !s.runIncomplete {
 		return Outcome{Stage: Syntax}
 	}
 	// A module must be checked against the version that is evaluated, so the

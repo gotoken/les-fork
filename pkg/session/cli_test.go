@@ -116,7 +116,7 @@ func runSession(c cliCase) (r result, finished bool) {
 		name = c.name
 	}
 	f := parser.ParseFile(name, c.src)
-	s := New(Config{BaseDir: dir, Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errOut})
+	s := New(Config{BaseDir: dir, Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errOut, RunIncomplete: true})
 	stopped := false
 	timer := time.AfterFunc(limit, func() { stopped = true; s.Interrupt() })
 	o := s.Eval(f)

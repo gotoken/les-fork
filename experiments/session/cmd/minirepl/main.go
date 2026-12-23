@@ -1,6 +1,8 @@
 // Command minirepl is a minimal read-eval-print loop over pkg/session. A line
-// that needs more input, or leaves a block open, is continued; an empty line
-// ends the input. There are no commands of its own.
+// that needs more input, or leaves a block open, is continued. An empty line
+// ends the input: an open block is run, but an input that was still incomplete
+// is dropped. At the end of the program input an incomplete input is dropped as
+// well. There are no commands of its own.
 package main
 
 import (
@@ -21,6 +23,7 @@ func run(in io.Reader, out, errOut io.Writer) int {
 	r := bufio.NewReader(in)
 	s := session.New(session.Config{Stdin: r, Stdout: out, Stderr: errOut})
 	var src strings.Builder
+	before := parser.Complete // status without the last line
 	for n := 1; ; {
 		prompt := "> "
 		if src.Len() > 0 {
@@ -33,9 +36,17 @@ func run(in io.Reader, out, errOut io.Writer) int {
 		f := parser.ParseFile(fmt.Sprintf("<repl:%d>", n), src.String())
 		more := f.Status() == parser.Incomplete || f.Status() == parser.Open
 		if more && !blank && readErr == nil {
+			before = f.Status()
 			continue
 		}
-		if strings.TrimSpace(src.String()) != "" {
+		// An empty line completes "print 1 \\" as the language sees it, but it
+		// does not say that the user wants it to run.
+		unfinished := f.Status() == parser.Incomplete || blank && before == parser.Incomplete
+		before = parser.Complete
+		if unfinished && len(f.Diagnostics) == 0 {
+			n++
+			fmt.Fprintf(errOut, "Incomplete input: %s was not run\n", f.Name)
+		} else if strings.TrimSpace(src.String()) != "" {
 			n++
 			o := s.Eval(f)
 			for _, w := range o.Warnings {
@@ -60,6 +71,9 @@ func run(in io.Reader, out, errOut io.Writer) int {
 		}
 		src.Reset()
 		if readErr != nil {
+			if unfinished {
+				return 1
+			}
 			return 0
 		}
 	}

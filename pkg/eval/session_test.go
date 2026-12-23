@@ -160,11 +160,11 @@ func TestSessionRuntimeErrorKeepsPrefix(t *testing.T) {
 	s.want("b = \"two\"\nprint(b)\n", "two")
 }
 
-func TestSessionFailedStatementPartialEffects(t *testing.T) {
+func TestSessionFailedStatementIsUndone(t *testing.T) {
 	s := newTestSession(t, t.TempDir())
 	s.want("n = 0\nm = 0\n", "")
 	s.wantErr("if true:\n    n = 1\n    fresh = 5\n    m = 1 / 0\n", "division by zero")
-	s.want("print(n, m)\n", "10")
+	s.want("print(n, m)\n", "00")
 	s.wantErr("a, c = (1, 1 / 0)\nprint(c)\n", "division by zero")
 }
 

@@ -1744,9 +1744,7 @@ func (env *Environment) calleeBeyondFields(name string) (Value, bool) {
 
 func (env *Environment) Set(name string, val Value) {
 	if c := env.changes; c != nil {
-		if _, ok := env.store[name]; !ok {
-			c.names = append(c.names, name)
-		}
+		c.binding(env.store, name)
 	}
 	env.store[name] = val
 }
