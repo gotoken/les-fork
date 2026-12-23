@@ -42,6 +42,7 @@ type Evaluator struct {
 	ctrl                   *evalControl
 	disableOSSignals       bool
 	disableEmergencyOSExit bool
+	session                *evalSession // non-nil once EvalNext has been used
 }
 
 func NewEvaluator() *Evaluator {
@@ -1620,7 +1621,14 @@ func (ev *Evaluator) EvalProgram(prog *ast.Program) (Value, error) {
 	return ev.evalProgram(prog)
 }
 
-func (ev *Evaluator) evalProgram(prog *ast.Program) (val Value, err error) {
+func (ev *Evaluator) evalProgram(prog *ast.Program) (Value, error) {
+	var executed int
+	return ev.evalProgramIn(ev.globalEnv, prog, &executed)
+}
+
+// evalProgramIn runs the statements of prog in env and counts in executed the
+// top-level statements that completed.
+func (ev *Evaluator) evalProgramIn(env *Environment, prog *ast.Program, executed *int) (val Value, err error) {
 	if prog != nil && prog.Filename != "" {
 		if ev.globalEnv != nil {
 			ev.globalEnv.Filename = prog.Filename
@@ -1694,9 +1702,13 @@ func (ev *Evaluator) evalProgram(prog *ast.Program) (val Value, err error) {
 
 	var lastVal Value = &TupleValue{Elements: []Value{}}
 	for _, stmt := range prog.Body {
-		v, e := ev.globalEnv.evalStmt(stmt)
+		v, e := env.evalStmt(stmt)
 		if e != nil {
-			return nil, FormatRuntimeError(ev.globalEnv.Filename, stmt.Pos(), e)
+			return nil, FormatRuntimeError(env.Filename, stmt.Pos(), e)
+		}
+		*executed++
+		if c := env.changes; c != nil {
+			c.names, c.modules = c.names[:0], c.modules[:0]
 		}
 		if v != nil {
 			lastVal = v
@@ -3950,7 +3962,7 @@ func (env *Environment) instantiateStructWithInit(sDef *StructDefValue, initDef 
 				}
 			}
 		} else if param.DefaultValue != nil {
-			val := env.newThunk(param.DefaultValue)
+			val := env.defaultScope(sDef.Env).newThunk(param.DefaultValue)
 			argValues = append(argValues, val)
 			for _, fName := range sDef.FieldOrder {
 				if fName == param.Name {

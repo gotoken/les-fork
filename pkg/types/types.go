@@ -552,6 +552,9 @@ type InterfaceType struct {
 	Methods       map[string]*FuncType
 	Embedded      []*InterfaceType
 	instCache     map[string]*InterfaceType
+	// shared marks a built-in generic interface. All inferencers of the process
+	// use it, so its instances are not cached.
+	shared bool
 }
 
 func (i *InterfaceType) ClearInstCache() {
@@ -1942,6 +1945,7 @@ func conflictingStructNames(roots ...Type) (map[string]bool, map[string]bool) {
 }
 
 func formatQualifiedType(t Type, ambig map[string]bool, local ...map[string]bool) string {
+	ifaceName := func(i *InterfaceType) string { return i.Name }
 	return formatTypeWith(t, func(s *StructType) string {
 		name := s.Name
 		if ambig[s.Name] && s.DeclModuleName != "" {
@@ -1954,7 +1958,7 @@ func formatQualifiedType(t Type, ambig map[string]bool, local ...map[string]bool
 			return fmt.Sprintf("%s (declared at %d:%d)", name, s.DeclID.Line, s.DeclID.Col)
 		}
 		return name
-	})
+	}, ifaceName)
 }
 
 func instCacheKey(typeArgs []Type) string {
@@ -1968,6 +1972,16 @@ func instCacheKey(typeArgs []Type) string {
 				return s.DeclModule + "::" + s.Name
 			}
 			return s.Name
+		}, func(i *InterfaceType) string {
+			// Declarations of the same name are different interfaces. An
+			// instance is identified by its generic origin and its type
+			// arguments. The cached value holds the arguments, so an address
+			// cannot be reused while it is part of a key.
+			decl := i
+			if len(i.TypeArgs) > 0 && i.GenericOrigin != nil {
+				decl = i.GenericOrigin
+			}
+			return fmt.Sprintf("%p:%s", decl, i.Name)
 		}, func(p *TypeParamType) string {
 			if p.ParamID.Valid() {
 				return fmt.Sprintf("%q@%d:%d::%s", p.ParamID.Source, p.ParamID.Line, p.ParamID.Col, p.Name)
@@ -1978,7 +1992,7 @@ func instCacheKey(typeArgs []Type) string {
 	return strings.Join(parts, ", ")
 }
 
-func formatTypeWith(t Type, structName func(*StructType) string, paramName ...func(*TypeParamType) string) string {
+func formatTypeWith(t Type, structName func(*StructType) string, ifaceName func(*InterfaceType) string, paramName ...func(*TypeParamType) string) string {
 	if t == nil {
 		return ""
 	}
@@ -1993,7 +2007,7 @@ func formatTypeWith(t Type, structName func(*StructType) string, paramName ...fu
 		if len(typ.TypeArgs) > 0 {
 			args := make([]string, len(typ.TypeArgs))
 			for i, a := range typ.TypeArgs {
-				args[i] = formatTypeWith(a, structName, paramName...)
+				args[i] = formatTypeWith(a, structName, ifaceName, paramName...)
 			}
 			return fmt.Sprintf("%s[%s]", name, strings.Join(args, ", "))
 		}
@@ -2002,11 +2016,11 @@ func formatTypeWith(t Type, structName func(*StructType) string, paramName ...fu
 		if len(typ.TypeArgs) > 0 {
 			args := make([]string, len(typ.TypeArgs))
 			for i, a := range typ.TypeArgs {
-				args[i] = formatTypeWith(a, structName, paramName...)
+				args[i] = formatTypeWith(a, structName, ifaceName, paramName...)
 			}
-			return fmt.Sprintf("%s[%s]", typ.Name, strings.Join(args, ", "))
+			return fmt.Sprintf("%s[%s]", ifaceName(typ), strings.Join(args, ", "))
 		}
-		return typ.Name
+		return ifaceName(typ)
 	case *TupleType:
 		if typ.IsVariadic && (len(typ.Elems) == 0 || (len(typ.Elems) == 1 && typ.Elems[0] == TypeUnknown)) {
 			return "(...)"
@@ -2017,7 +2031,7 @@ func formatTypeWith(t Type, structName func(*StructType) string, paramName ...fu
 			if i > 0 {
 				b.WriteString(", ")
 			}
-			b.WriteString(formatTypeWith(el, structName, paramName...))
+			b.WriteString(formatTypeWith(el, structName, ifaceName, paramName...))
 		}
 		if typ.IsVariadic {
 			if len(typ.Elems) > 0 {
@@ -2032,25 +2046,25 @@ func formatTypeWith(t Type, structName func(*StructType) string, paramName ...fu
 		if typ.Key == TypeUnknown && typ.Value == TypeUnknown {
 			return "{...}"
 		}
-		return fmt.Sprintf("{%s: %s}", formatTypeWith(typ.Key, structName, paramName...), formatTypeWith(typ.Value, structName, paramName...))
+		return fmt.Sprintf("{%s: %s}", formatTypeWith(typ.Key, structName, ifaceName, paramName...), formatTypeWith(typ.Value, structName, ifaceName, paramName...))
 	case *FuncType:
 		if len(typ.Overloads) > 0 {
 			parts := make([]string, len(typ.Overloads))
 			for i, ov := range typ.Overloads {
-				parts[i] = formatTypeWith(ov, structName, paramName...)
+				parts[i] = formatTypeWith(ov, structName, ifaceName, paramName...)
 			}
 			return strings.Join(parts, " | ")
 		}
 		if typ.OverloadUnion != "" {
 			return typ.OverloadUnion
 		}
-		argStr := formatTypeWith(typ.Arg, structName, paramName...)
+		argStr := formatTypeWith(typ.Arg, structName, ifaceName, paramName...)
 		if typ.BlockParam != nil {
-			bpStr := formatTypeWith(typ.BlockParam, structName, paramName...)
+			bpStr := formatTypeWith(typ.BlockParam, structName, ifaceName, paramName...)
 			if tup, ok := typ.Arg.(*TupleType); ok {
 				parts := make([]string, 0, len(tup.Elems)+2)
 				for _, el := range tup.Elems {
-					parts = append(parts, formatTypeWith(el, structName, paramName...))
+					parts = append(parts, formatTypeWith(el, structName, ifaceName, paramName...))
 				}
 				if tup.IsVariadic {
 					parts = append(parts, "...")
@@ -2058,14 +2072,14 @@ func formatTypeWith(t Type, structName func(*StructType) string, paramName ...fu
 				parts = append(parts, bpStr)
 				argStr = "(" + strings.Join(parts, ", ") + ")"
 			} else {
-				argStr = fmt.Sprintf("(%s, %s)", formatTypeWith(typ.Arg, structName, paramName...), bpStr)
+				argStr = fmt.Sprintf("(%s, %s)", formatTypeWith(typ.Arg, structName, ifaceName, paramName...), bpStr)
 			}
 		}
-		return fmt.Sprintf("%s -> %s", argStr, formatTypeWith(typ.Ret, structName, paramName...))
+		return fmt.Sprintf("%s -> %s", argStr, formatTypeWith(typ.Ret, structName, ifaceName, paramName...))
 	case *UnionType:
 		parts := make([]string, len(typ.Members))
 		for i, m := range typ.Members {
-			parts[i] = formatTypeWith(m, structName, paramName...)
+			parts[i] = formatTypeWith(m, structName, ifaceName, paramName...)
 		}
 		return strings.Join(parts, " | ")
 	default:
@@ -2727,10 +2741,12 @@ func InstantiateInterface(i *InterfaceType, typeArgs []Type) *InterfaceType {
 		GenericOrigin: origin,
 		Methods:       make(map[string]*FuncType),
 	}
-	if origin.instCache == nil {
-		origin.instCache = make(map[string]*InterfaceType)
+	if !origin.shared {
+		if origin.instCache == nil {
+			origin.instCache = make(map[string]*InterfaceType)
+		}
+		origin.instCache[cacheKey] = inst
 	}
-	origin.instCache[cacheKey] = inst
 
 	bindings := make(map[string]Type)
 	for j, tp := range origin.TypeParams {

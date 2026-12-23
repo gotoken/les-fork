@@ -347,6 +347,7 @@ type Scope struct {
 	typeNames    map[string]bool // bindings that declare a named type or type parameter
 	fieldNames   map[string]bool // narrowed bindings that originated from a non-callable receiver field
 	isFieldScope bool            // holds receiver fields for struct methods
+	journal      *sessionJournal // set on a session's top-level scope during inference
 }
 
 func NewScope(parent *Scope) *Scope {
@@ -409,6 +410,9 @@ func (s *Scope) LookupType(name string) (Type, bool) {
 }
 
 func (s *Scope) Declare(name string, t Type) error {
+	if s.journal != nil {
+		s.journal.saveBinding(s, name)
+	}
 	if s.declared[name] {
 		existingType := s.bindings[name]
 		if !IsAssignableTo(t, existingType) {
@@ -549,6 +553,8 @@ type Inferencer struct {
 	legacyEvaluation                 bool
 	checkedProgram                   *ast.Program
 	inferenceRuns                    int
+	failed                           bool            // the last InferProgram returned an error
+	journal                          *sessionJournal // nil unless statement snapshots are enabled
 }
 
 var BuiltinBytesFuncType = &FuncType{
@@ -619,7 +625,8 @@ var BuiltinDictFuncType = func() *FuncType {
 }()
 
 var BuiltinEquatableIface = &InterfaceType{
-	Name: "Equatable",
+	shared: true,
+	Name:   "Equatable",
 	TypeParams: []TypeParamDef{
 		{Name: "T", Default: TypeSelf},
 	},
@@ -635,7 +642,8 @@ var BuiltinEquatableIface = &InterfaceType{
 }
 
 var BuiltinComparableIface = &InterfaceType{
-	Name: "Comparable",
+	shared: true,
+	Name:   "Comparable",
 	TypeParams: []TypeParamDef{
 		{Name: "T", Default: TypeSelf},
 	},
@@ -657,7 +665,8 @@ var BuiltinComparableIface = &InterfaceType{
 }
 
 var BuiltinNumericIface = &InterfaceType{
-	Name: "Numeric",
+	shared: true,
+	Name:   "Numeric",
 	TypeParams: []TypeParamDef{
 		{Name: "T", Default: TypeSelf},
 	},
@@ -745,7 +754,8 @@ var BuiltinErrorIface = &InterfaceType{
 }
 
 var BuiltinIndexableIface = &InterfaceType{
-	Name: "Indexable",
+	shared: true,
+	Name:   "Indexable",
 	TypeParams: []TypeParamDef{
 		{Name: "K"},
 		{Name: "V"},
@@ -1563,8 +1573,18 @@ func (inf *Inferencer) InferProgram(prog *ast.Program) error {
 	if prog.Filename != "" {
 		inf.filename = prog.Filename
 	}
+	inf.failed = false
+	if j := inf.journal; j != nil {
+		top := inf.scope
+		top.journal, j.undo, j.marks = j, nil, nil
+		defer func() { top.journal = nil }()
+	}
 	for _, stmt := range prog.Body {
+		if j := inf.journal; j != nil {
+			j.marks = append(j.marks, len(j.undo))
+		}
 		if err := inf.inferStmt(stmt); err != nil {
+			inf.failed = true
 			return inf.nodeErr(stmt, "%s", err.Error())
 		}
 	}
@@ -2850,7 +2870,7 @@ func (inf *Inferencer) inferOtherStmt(stmt ast.Stmt) error {
 		if inf.registeredModules[s.Path] {
 			mod := inf.modules[s.Path]
 			if s.Alias != "" && mod != nil {
-				inf.modules[s.Alias] = mod
+				inf.setModule(s.Alias, mod)
 			}
 			return nil
 		}
@@ -2860,21 +2880,21 @@ func (inf *Inferencer) inferOtherStmt(stmt ast.Stmt) error {
 				alias = s.Path
 			}
 			mod := factory(alias)
-			inf.modules[alias] = mod
-			inf.modules[s.Path] = mod
+			inf.setModule(alias, mod)
+			inf.setModule(s.Path, mod)
 		} else if inf.moduleLoader != nil {
 			mod, err := inf.moduleLoader(s.Path)
 			if err != nil {
 				return err
 			}
 			if s.Alias != "" {
-				inf.modules[s.Alias] = mod
+				inf.setModule(s.Alias, mod)
 			}
 			if s.Path != "" {
-				inf.modules[s.Path] = mod
+				inf.setModule(s.Path, mod)
 			}
 			if mod != nil && mod.Name != "" {
-				inf.modules[mod.Name] = mod
+				inf.setModule(mod.Name, mod)
 			}
 		}
 		return nil

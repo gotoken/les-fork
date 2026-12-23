@@ -1445,26 +1445,73 @@ func Force(v Value) Value {
 		if thunk.Evaluating {
 			panic(thunkRuntimePanic(thunk, errors.New("blackhole: circular reference detected in lazy thunk")))
 		}
-		thunk.Evaluating = true
-		var val Value
-		var err error
-		if thunk.Producer != nil {
-			val, err = thunk.Producer()
-		} else if thunk.Expr != nil && thunk.Env != nil {
-			val, err = thunk.Env.evalExpr(thunk.Expr)
-		} else {
-			val = &TupleValue{Elements: []Value{}}
+		if failure, ok := thunk.Value.(*thunkError); ok {
+			panic(failure.reason)
 		}
-		if err != nil {
-			panic(thunkRuntimePanic(thunk, err))
-		}
-		thunk.Value = val // do not force lazily wrapped container elements
-		thunk.Evaluated = true
-		thunk.Evaluating = false
-		thunk.Env = nil // release the captured scope (and the old bindings it holds)
-		v = thunk.Value
+		v = forceThunk(thunk)
 	}
 }
+
+// forceThunk evaluates an unevaluated thunk once. If evaluation panics, the
+// thunk is left according to thunkFailureMode.
+func forceThunk(thunk *Thunk) Value {
+	thunk.Evaluating = true
+	defer abandonThunk(thunk)
+	var val Value
+	var err error
+	if thunk.Producer != nil {
+		val, err = thunk.Producer()
+	} else if thunk.Expr != nil && thunk.Env != nil {
+		val, err = thunk.Env.evalExpr(thunk.Expr)
+	} else {
+		val = &TupleValue{Elements: []Value{}}
+	}
+	if err != nil {
+		panic(thunkRuntimePanic(thunk, err))
+	}
+	thunk.Value = val // do not force lazily wrapped container elements
+	thunk.Evaluated = true
+	thunk.Evaluating = false
+	thunk.Env = nil // release the captured scope (and the old bindings it holds)
+	return val
+}
+
+// abandonThunk is deferred by forceThunk and acts only when evaluation did not
+// finish. It must be deferred directly, so that recover works.
+func abandonThunk(thunk *Thunk) {
+	if thunk.Evaluated {
+		return
+	}
+	thunk.Evaluating = false
+	switch thunkFailureMode {
+	case thunkKeepsMark:
+		thunk.Evaluating = true
+	case thunkRemembers:
+		r := recover()
+		// Only runtime errors are remembered; exit, interrupts and
+		// return/break/continue signals leave the thunk retryable.
+		if reason, ok := r.(string); ok {
+			thunk.Value = &thunkError{reason: reason}
+		}
+		panic(r)
+	}
+}
+
+type thunkFailurePolicy uint8
+
+const (
+	thunkRetries   thunkFailurePolicy = iota // a failed thunk is evaluated again
+	thunkRemembers                           // a failed thunk fails again with the same message
+	thunkKeepsMark                           // previous behavior: reported as a cycle
+)
+
+// thunkFailureMode is switched only by tests.
+var thunkFailureMode = thunkRetries
+
+// thunkError is stored in Thunk.Value of an unevaluated thunk that failed.
+type thunkError struct{ reason string }
+
+func (e *thunkError) String() string { return "<error: " + e.reason + ">" }
 
 // Environment stores bindings in current scope.
 type Environment struct {
@@ -1490,6 +1537,7 @@ type Environment struct {
 	fieldScopes        map[string]*Environment                 // for captured field snapshots: maps field name to its originating field scope
 	ctrl               *evalControl                            // shared execution control for interrupt/signal cancellation
 	callDepth          int                                     // dynamic closure invocation depth for stack overflow protection
+	changes            *statementChanges                       // non-nil on the top scope of a running session input
 }
 
 func NewEnvironment(parent *Environment) *Environment {
@@ -1695,6 +1743,11 @@ func (env *Environment) calleeBeyondFields(name string) (Value, bool) {
 }
 
 func (env *Environment) Set(name string, val Value) {
+	if c := env.changes; c != nil {
+		if _, ok := env.store[name]; !ok {
+			c.names = append(c.names, name)
+		}
+	}
 	env.store[name] = val
 }
 
@@ -1710,6 +1763,9 @@ func (env *Environment) Update(name string, val Value) bool {
 }
 
 func (env *Environment) RegisterModule(mod *ModuleValue) {
+	if c := env.changes; c != nil {
+		c.modules = append(c.modules, moduleChange{mod.Name, env.modules[mod.Name]})
+	}
 	env.modules[mod.Name] = mod
 }
 

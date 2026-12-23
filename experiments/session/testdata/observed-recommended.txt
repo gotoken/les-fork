@@ -1,0 +1,212 @@
+== E1 definitions
+  "x = 10\ndef add(a: Int) -> Int:\n    a + x\n" => ok
+  "print add(1), \"\\n\"\n" => ok out="11\n"
+  "struct P:\n    a: Int = 4\n    def Get(): @a\nstruct G[T]:\n    v: T\nstruct E:\n    P\n    b: Int\ninterface Getter:\n    Get(): Int\ndef id[T](v: T) -> T: v\n" => ok
+  "def use(g: Getter): g.Get()\nprint use(P(3)), \" \", G(1).v, \" \", G[String](\"s\").v, \" \", E(b: 5).Get(), \" \", id(7), \"\\n\"\n" => ok out="3 1 s 4 7\n"
+  "def even(n: Int): n == 0 ? true : odd(n - 1)\n" => ok warnings=1
+  "def odd(n: Int): n == 0 ? false : even(n - 1)\n" => ok warnings=1
+  "print even(4), \"\\n\"\n" => ok out="true\n"
+== E2a late binding
+  "j = 0\ndef g(): j\nh = j + 100\nk = (j, g())\n" => ok
+  "j = 5\n" => ok
+  "print g(), \" \", h, \" \", k, \"\\n\"\n" => ok out="5 100 (0, 5)\n"
+== E2b redefinition
+  "x = 1\n" => ok
+  "x = 2\n" => ok
+  "x = \"s\"\n" => type err="<repl:3>:1: cannot assign value of type String to variable 'x' of type Int at col 1"
+  "def f(): 1\n" => ok
+  "def f(): 2\n" => ok
+  "print x, \" \", f(), \"\\n\"\n" => ok out="2 2\n"
+  "def f(a: Int): a\n" => type err="<repl:7>:1: cannot assign value of type (Int) -> Unknown to variable 'f' of type () -> Int at col 1"
+  "def f(): \"s\"\n" => ok
+  "print f(), \"\\n\"\n" => ok out="s\n"
+== E2c struct redefinition
+  "struct S:\n    a: Int\n" => ok
+  "s = S(1)\ndef show(v: S): v.a\n" => ok
+  "struct S:\n    b: String\n" => type err="<repl:3>:1: cannot assign value of type S to variable 'S' of type S at col 1"
+  "t = S(\"z\")\n" => type err="<repl:4>:1: type mismatch in argument 1 of struct 'S' constructor: expected Int, got String at col 7"
+  "print show(s), \"\\n\"\n" => ok out="1\n"
+== E3 type identity
+  split out="load a\ntrue false false true\ntrue false true\nfalse\nItem Item Box[Item]\nfalse\nvaluevalueerror\ntruetrue\nfalsetrue\nfalsetrue\ntrue\ntrue false Bx[Item]\n"
+  one input out="load a\ntrue false false true\ntrue false true\nfalse\nItem Item Box[Item]\nfalse\nvaluevalueerror\ntruetrue\nfalsetrue\nfalsetrue\ntrue\ntrue false Bx[Item]\n"
+== E5 syntax error
+  "x = 1\ndef f(): x\n" => ok
+  "y = = 2\n" => syntax err="<repl:2>:1: unexpected token '=' at col 5"
+  "x = 2\ny = (1]\n" => syntax err="<repl:3>:2: expected ')', got ']' at col 7"
+  "def g(:\n" => incomplete
+  "print x)\n" => syntax err="<repl:4>:1: unexpected token ')' at end of statement (expected newline or ';') at col 8"
+  "y = (\n" => incomplete
+  "print x, f(), \"\\n\"\n" => ok out="11\n"
+  "print y\n" => runtime err="<repl:6>:1: undefined identifier: y at col 7"
+== E6a partial declarations
+  "a = 1\nb: Int = \"s\"\nc = 3\n" => type err="<repl:1>:2: type mismatch for variable 'b': expected Int, got String at col 1"
+  "print a, \"\\n\"\n" => runtime err="<repl:2>:1: undefined identifier: a at col 7"
+  "a = \"str\"\n" => ok
+  "print a\n" => ok out="str"
+== E6b failed definitions
+  "def f(a: Int) -> Int: \"s\"\n" => type err="<repl:1>:1: return type mismatch in function 'f': expected Int, got String at col 1"
+  "def f(a: String) -> String: a\n" => ok
+  "print f(\"ok\"), \"\\n\"\n" => ok out="ok\n"
+  "struct S:\n    a: Int\n    def M() -> Int: \"s\"\n" => type err="<repl:4>:3: return type mismatch in method 'M' of struct 'S': expected Int, got String at col 5"
+  "struct S:\n    a: Int\n    def M() -> Int: @a\n" => ok
+  "print S(1).M(), \"\\n\"\n" => ok out="1\n"
+== E6c import then type error
+  (write late.les: "module late\nVal: Int = 1\n")
+  "import late\nz: Int = \"s\"\n" => type err="<repl:1>:2: type mismatch for variable 'z': expected Int, got String at col 1"
+  (write late.les: "module late\nVal: String = \"new\"\n")
+  "import late\nprint late::Val\n" => ok out="new"
+  "n: Int = late::Val\n" => type err="<repl:3>:1: type mismatch for variable 'n': expected Int, got String at col 1"
+  "print n + 1\n" => runtime err="<repl:4>:1: undefined identifier: n at col 7"
+== E7 runtime error
+  "def boom() -> Int: 1 / 0\n" => ok
+  "x = 1\nx = boom(); y = 2\n" => runtime err="<repl:1>:1: division by zero at col 20"
+  "print x, \"\\n\"\n" => ok out="1\n"
+  "print y, \"\\n\"\n" => runtime err="<repl:4>:1: undefined identifier: y at col 7"
+  "y = \"s\"\n" => ok
+  "y = y + 1\n" => runtime err="<repl:6>:1: unsupported binary operation s + 1 at col 7"
+  "print y, \"\\n\"\n" => ok out="s\n"
+  "print \"one\\n\"; d = 4; print 1 / 0, \"\\n\"; e = 5\n" => runtime out="one\n" err="<repl:8>:1: division by zero at col 31"
+  "print d, \"\\n\"\n" => ok out="4\n"
+  "print e, \"\\n\"\n" => runtime err="<repl:10>:1: undefined identifier: e at col 7"
+== E8 writers
+  "import bufio\nimport io\n" => ok
+  "w = bufio::Writer(io::Stdout)\nw.WriteString(\"A;\")!\n" => ok out="A;"
+  "w.WriteString(\"B;\")!\nprint \"d2;\"\nprint 1 / 0\n" => runtime out="B;d2;" err="<repl:3>:3: division by zero at col 9"
+  "w.WriteString(\"lost;\")!\nprint 1 / 0\n" => runtime err="<repl:4>:2: division by zero at col 9"
+  "w.WriteString(\"E;\")!\n" => ok out="E;"
+  "w.WriteString(\"F;\")!\nexit 0\n" => exit out="F;" err="exit with code 0"
+  "w.WriteString(\"G;\")!\n" => ok out="G;"
+== E8 exit return break
+  "print \"a\\n\"\nreturn 3\ndef late(a: Int) -> Int: a\n" => exit out="a\n" err="exit with code 3"
+  "print late(1), \"\\n\"\n" => runtime err="<repl:2>:1: undefined identifier: late at col 11"
+  "break 1\n" => syntax err="<repl:3>:1: break outside of closure or loop at col 1"
+  "for:\n    break\n\n" => ok
+  "exit 2\n" => exit err="exit with code 2"
+  "print \"after\\n\"\n" => ok out="after\n"
+== E9 display
+  "x = (1, 1 / 0)\n" => ok
+  value: ()
+  peek x: <thunk>
+  "x[0]\n" => ok
+  value: 1
+  peek x: (1, <thunk>)
+  "x[1]\n" => ok
+  value: <thunk>
+  peek x: (1, <thunk>)
+  "def eff():\n    print \"EFF;\"\n    7\n" => ok
+  "v = eff()\n" => ok
+  peek v: <thunk>
+  "v\n" => ok out="EFF;"
+  "def zero(): print \"CALLED;\"\n" => ok
+  "zero\n" => ok out="CALLED;"
+  "struct Sh:\n    v: Int\n    def Inspect():\n        print \"INSPECT;\"\n        \"custom\"\n" => ok
+  "o = Sh(1 + 1)\n" => ok
+  "o\n" => ok
+  value: Sh(v: <thunk>)
+  peek o: Sh(v: <thunk>)
+  "def nat(n: Int) -> (Int, ...): (n, ...nat(n + 1))\nnat(0)[1]!\n" => runtime err="<repl:12>:1: maximum call depth exceeded (4096) at col 42"
+== E10 force
+  "def eff():\n    print \"EFF;\"\n    7\n" => ok
+  "v = eff()\n" => ok
+  "w = (v, v)\n" => ok
+  "print v!, \"\\n\"\n" => ok out="EFF;7\n"
+  "print w, \" \", force v, \"\\n\"\n" => ok out="(7, 7) 7\n"
+  "c = eff()\n" => ok
+  "c!\n" => ok out="EFF;"
+  "force c\n" => ok
+== E11 input
+  "line = gets()\n" => ok
+  peek line: <thunk>
+  "pair = (line, gets())\n" => ok
+  bytes consumed: 0
+  "line\n" => ok
+  bytes consumed: 11
+  "print line, \"|\", line, \"\\n\"\n" => ok out="alpha|alpha\n"
+  "print pair[1]\n" => ok out="beta"
+  "p = print \"P!\"\n" => ok
+  "p\n" => ok out="P!"
+  "p\n" => ok
+  "line = gets()\nprint line\n" => ok out="alpha"
+  plain reader: left for the host ""
+  "line = gets()\nprint line\n" => ok out="alpha"
+  bufio: left for the host "beta\n"
+== E12 failed thunk
+  "x = 1 / 0\n" => ok
+  "print x, \"\\n\"\n" => runtime err="<repl:1>:1: division by zero at col 7"
+  "print x, \"\\n\"\n" => runtime err="<repl:1>:1: division by zero at col 7"
+  peek x: <thunk>
+  "def bad() -> Int:\n    print \"EFF;\"\n    1 / 0\n" => ok
+  "y = bad()\n" => ok
+  "print y\n" => runtime out="EFF;" err="<repl:4>:3: division by zero at col 5"
+  "print y\n" => runtime out="EFF;" err="<repl:4>:3: division by zero at col 5"
+== E13 positions
+  (write lib.les: "module lib\n\ndef Div(a: Int) -> Int:\n    a / 0\n")
+  "import lib\ndef f(a: Int) -> Int:\n    a / 0\n" => ok
+  "t = (1, 2 / 0)\n" => ok
+  "struct S:\n    v: Int\n    def M() -> Int:\n        @v / 0\n" => ok
+  "pad = 1\nlazy = 10 / 0\n" => ok
+  "print f(1)\n" => runtime err="<repl:1>:3: division by zero at col 5"
+  "print t[1]\n" => runtime err="<repl:2>:1: division by zero at col 11"
+  "print S(1).M()\n" => runtime err="<repl:3>:4: division by zero at col 9"
+  "print lazy\n" => runtime err="<repl:4>:2: division by zero at col 11"
+  "print lib::Div(1)\n" => runtime err="<dir>/lib.les:4: division by zero at col 5"
+  "f(\"s\")\n" => type err="<repl:10>:1: type mismatch in argument 1: expected Int, got String at col 3"
+== E14 reimport and alias
+  (write mod.les: "module mod\nprint \"load-mod;\"\nVal: Int = 1\nstruct T:\n    a: Int\n")
+  (write renamed.les: "module other\nprint \"load-other;\"\nVal: Int = 7\n")
+  "import mod\n" => ok out="load-mod;"
+  "import mod\n" => ok
+  "import mod as m2\n" => ok
+  "v = mod::T(1)\ndef g(t: m2::T): t.a\n" => ok
+  "print g(v), m2::Val, \"\\n\"\n" => ok out="11\n"
+  "import renamed\n" => ok out="load-other;"
+  "import renamed as r2\nprint r2::Val\n" => ok out="7"
+== E14 retry after failure
+  "import missing\n" => type err="<repl:1>:1: module file not found: 'missing.les' or 'missing/module.les' at col 1"
+  (write missing.les: "module missing\nVal: Int = 5\n")
+  "import missing\nprint missing::Val\n" => ok out="5"
+  (write tbad.les: "module tbad\nx: Int = \"s\"\n")
+  "import tbad\n" => type err="type error in module 'tbad': <dir>/tbad.les:2: type mismatch for variable 'x': expected Int, got String at col 1"
+  (write tbad.les: "module tbad\nVal: Int = 3\n")
+  "import tbad\nprint tbad::Val\n" => ok out="3"
+  (write bad.les: "module bad\nprint \"load-bad;\"\nx = (1 / 0)!\nVal: Int = 1\n")
+  "import bad\n" => runtime out="load-bad;" err="<dir>/bad.les:3: division by zero at col 8"
+  "import bad\n" => runtime out="load-bad;" err="<dir>/bad.les:3: division by zero at col 8"
+  (write bad.les: "module bad\nprint \"load-fixed;\"\nVal: String = \"two\"\n")
+  "import bad\nprint bad::Val\n" => ok out="load-fixed;two"
+  "s: String = bad::Val\n" => ok
+== E14 rewritten file
+  (write re.les: "module re\nVal: Int = 1\n")
+  "import re\n" => ok
+  (write re.les: "module re\nVal: String = \"two\"\nExtra: Int = 2\n")
+  "import re\nimport re as re2\nprint re::Val, re2::Val\n" => ok out="11"
+  "print re::Extra\n" => type err="<repl:3>:1: undefined member 'Extra' in module 're' at col 7"
+== E14 import after the failing statement
+  (write later.les: "module later\nVal: Int = 1\n")
+  "z = 1 / 0\nprint z\nimport later\n" => runtime err="<repl:1>:1: division by zero at col 7"
+  (write later.les: "module later\nVal: String = \"three\"\n")
+  "import later\ns: String = later::Val\nprint s\n" => ok out="three"
+== E17 signal-loop
+loop: exit "" exit with code 130
+next: ok "42" <nil>
+process: ok
+== E17 signal-catch-earlier
+catch: ok "" <nil>
+loop: exit "" exit with code 130
+process: ok
+== E17 signal-idle
+process: signal: interrupt
+== E17 signal-blocked-read
+read: still blocked after one SIGINT
+process: exit status 130
+== E17 method-loop
+loop: exit "" exit with code 130
+next: ok "42" <nil>
+process: ok
+== E17 method-idle
+next: ok "ran" <nil>
+process: ok
+== E17 method-blocked-read
+read: still blocked after one Interrupt
+survived a second Interrupt
+process: ok

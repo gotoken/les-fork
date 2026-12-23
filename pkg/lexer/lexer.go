@@ -19,7 +19,18 @@ type Lexer struct {
 	parenDepth      int   // bracket/brace/paren depth disables newlines/indents
 	parenIndentBase []int // indentStack length recorded at each opening bracket/brace/paren
 	lastTokenType   TokenType
+
+	endedInContinuation bool // the input ended right after a '\'
+	endedIndented       bool // the input ended inside an indented block
 }
+
+// EndedInContinuation reports whether the input ended right after a '\'.
+// It is meaningful once TokenEOF has been returned.
+func (l *Lexer) EndedInContinuation() bool { return l.endedInContinuation }
+
+// EndedIndented reports whether an indented block was still open at the end of
+// the input. It is meaningful once TokenEOF has been returned.
+func (l *Lexer) EndedIndented() bool { return l.endedIndented }
 
 // NewLexer creates a new Lexer instance.
 func NewLexer(input string) *Lexer {
@@ -183,8 +194,10 @@ func (l *Lexer) nextTokenInternal() Token {
 			}
 			if l.pos < len(l.source) && l.source[l.pos] == '\n' {
 				l.advance() // consume '\n'
+				l.endedInContinuation = l.pos >= len(l.source)
 				continue
 			}
+			l.endedInContinuation = l.pos >= len(l.source)
 			return Token{
 				Type:    TokenError,
 				Literal: "unexpected character '\\': line continuation must be followed by newline (or trailing comment)",
@@ -509,6 +522,7 @@ func (l *Lexer) nextTokenInternal() Token {
 
 	// At EOF, unwind remaining indentation
 	if len(l.indentStack) > 1 {
+		l.endedIndented = true
 		l.indentStack = l.indentStack[:len(l.indentStack)-1]
 		return Token{
 			Type:    TokenDedent,

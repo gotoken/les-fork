@@ -74,6 +74,7 @@ type evalControl struct {
 	abortCode  atomic.Int32
 	abortCh    chan struct{}
 	abortOnce  bool
+	softAbort  bool // abort was requested by Interrupt; no OS signal seen yet
 	wakeCh     chan struct{}
 	caughtMask uint32
 	pending    []signalKind
@@ -95,6 +96,7 @@ func (c *evalControl) resetForRun() {
 		c.abortCh = make(chan struct{})
 		c.abortOnce = false
 	}
+	c.softAbort = false
 	c.caughtMask = 0
 	c.pending = nil
 }
@@ -164,12 +166,32 @@ func (c *evalControl) deliverSignal(kind signalKind) (emergency bool, code int) 
 		if prev == 0 {
 			prev = exitCode
 		}
+		if c.softAbort {
+			// The first signal after Interrupt is not a second signal.
+			c.softAbort = false
+			return false, prev
+		}
 		return true, prev
 	}
 	c.abortOnce = true
 	c.abortCode.Store(int32(exitCode))
 	close(c.abortCh)
 	return false, exitCode
+}
+
+// Interrupt asks the evaluation that is running to stop, as an uncaught SIGINT
+// does: it ends with an ExitError of code 130. It may be called from another
+// goroutine. A request made while nothing is running is discarded when the
+// next evaluation starts. Signal.Catch does not catch it.
+func (ev *Evaluator) Interrupt() {
+	c := ev.ctrl
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.abortOnce {
+		c.abortOnce, c.softAbort = true, true
+		c.abortCode.Store(int32(sigKindInterrupt.exitCode()))
+		close(c.abortCh)
+	}
 }
 
 // bindOpaqueInstanceMethods attaches identity ==, Inspect, and Type to an opaque module singleton/handle.

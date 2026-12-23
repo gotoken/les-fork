@@ -1,0 +1,13 @@
+module boxes
+struct Item:
+    val: Int
+struct Box[T]:
+    val: T
+    def Again() -> Box[T]:
+        Box(val: val)
+def Wrap[T](x: T) -> Box[T]:
+    Box(val: x)
+def Delay[T](x: T) -> () -> Box[T]:
+    ||: Box[T](val: x)
+def Check[T](x: T) -> Bool:
+    x is T

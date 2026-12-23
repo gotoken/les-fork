@@ -1,6 +1,7 @@
 package eval
 
 import (
+	"les/pkg/ast"
 	"les/pkg/elab"
 	"les/pkg/typerep"
 )
@@ -12,6 +13,9 @@ type evidenceScope struct {
 	info     *elab.Info
 	bindings typerep.Bindings
 	observer func(typeEvidenceEvent)
+	// names caches referencedNames for the AST of one session input, so that
+	// it is released with that input. nil means the process-wide cache.
+	names map[ast.Expr][]string
 }
 
 func (env *Environment) typeInfo() *elab.Info {

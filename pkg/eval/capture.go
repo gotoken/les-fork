@@ -38,7 +38,7 @@ func (env *Environment) captureEnv(expr ast.Expr) *Environment {
 	if env == nil || expr == nil {
 		return env
 	}
-	names := referencedNames(expr)
+	names := env.referencedNames(expr)
 	if len(names) == 0 {
 		return env
 	}
@@ -99,9 +99,26 @@ func referencedNames(expr ast.Expr) []string {
 	if cached, ok := referencedNamesCache.Load(expr); ok {
 		return cached.([]string)
 	}
+	names := collectNames(expr)
+	referencedNamesCache.Store(expr, names)
+	return names
+}
+
+func (env *Environment) referencedNames(expr ast.Expr) []string {
+	if env.evidence == nil || env.evidence.names == nil {
+		return referencedNames(expr)
+	}
+	names, ok := env.evidence.names[expr]
+	if !ok {
+		names = collectNames(expr)
+		env.evidence.names[expr] = names
+	}
+	return names
+}
+
+func collectNames(expr ast.Expr) []string {
 	c := &nameCollector{seen: make(map[string]bool)}
 	c.expr(expr)
-	referencedNamesCache.Store(expr, c.names)
 	return c.names
 }
 

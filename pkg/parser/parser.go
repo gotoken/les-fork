@@ -51,6 +51,9 @@ type Parser struct {
 	delimiterDepth      int
 	wrappedExprs        map[ast.Expr]bool
 	pipeBlockCalls      map[*ast.CallExpr]bool
+	errorPositions      []ast.Position // parallel to errors
+	errorMessages       []string       // parallel to errors, without location
+	lastSignificant     lexer.Token    // last token that is not layout or EOF
 }
 
 func NewParser(l *lexer.Lexer) *Parser {
@@ -74,6 +77,8 @@ func (p *Parser) peekPos() ast.Position {
 
 func (p *Parser) addError(line, col int, format string, args ...any) {
 	msg := fmt.Sprintf(format, args...)
+	p.errorPositions = append(p.errorPositions, ast.Position{Line: line, Col: col})
+	p.errorMessages = append(p.errorMessages, msg)
 	fn := p.filename
 	if fn == "" {
 		p.errors = append(p.errors, fmt.Sprintf("%d: %s at col %d", line, msg, col))
@@ -85,6 +90,11 @@ func (p *Parser) addError(line, col int, format string, args ...any) {
 func (p *Parser) nextToken() {
 	p.curToken = p.peekToken
 	p.peekToken = p.l.NextToken()
+	switch p.peekToken.Type {
+	case lexer.TokenNewline, lexer.TokenIndent, lexer.TokenDedent, lexer.TokenEOF:
+	default:
+		p.lastSignificant = p.peekToken
+	}
 }
 
 func (p *Parser) curTokenIs(t lexer.TokenType) bool {
