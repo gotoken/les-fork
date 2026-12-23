@@ -1,0 +1,36 @@
+package analysis
+
+import (
+	"reflect"
+	"testing"
+
+	"les/pkg/parser"
+	"les/pkg/types"
+)
+
+// The type checker writes the inferred type of an unannotated `do |y|`
+// parameter into the syntax tree when a &blk parameter receives the block.
+func TestBlockParameterMutation(t *testing.T) {
+	for _, c := range []struct {
+		name, src string
+		rewritten bool
+	}{
+		{"ampersand", "def ap(x: Int, &blk: (Int) -> Int) -> Int: blk(x)\nr = ap(1) do |y|:\n    y + 1\n", true},
+		{"ordinary parameter", "def ap(x: Int, blk: (Int) -> Int) -> Int: blk(x)\nr = ap(1) do |y|:\n    y + 1\n", false},
+		{"map", "r = [1, 2].Map() do |y|:\n    y + 1\n", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			a := parser.Parse(c.src, parser.Options{})
+			b := parser.Parse(c.src, parser.Options{})
+			if len(a.Errors) != 0 {
+				t.Fatal(a.Errors)
+			}
+			if err := types.NewInferencer().InferProgram(a.Program); err != nil {
+				t.Fatal(err)
+			}
+			if got := !reflect.DeepEqual(a.Program, b.Program); got != c.rewritten {
+				t.Fatalf("rewritten = %v, want %v", got, c.rewritten)
+			}
+		})
+	}
+}

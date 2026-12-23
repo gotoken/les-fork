@@ -62,6 +62,20 @@ func (fml *FileModuleLoader) Load(modPath string) (*ModuleType, error) {
 		return nil, fmt.Errorf("failed to read module file %s: %w", targetFile, err)
 	}
 
+	modVal, err := compileModule(modPath, targetFile, canonicalModulePath(targetFile), contentBytes, fml.legacyEvaluation, fml.Load)
+	if err != nil {
+		return nil, err
+	}
+
+	fml.cache[modPath] = modVal
+	return modVal, nil
+}
+
+// compileModule parses and type-checks one module source and returns its
+// exported symbols (identifiers starting with [A-Z]). identity distinguishes
+// the module file from every other module (see StructType.DeclModule). load
+// resolves the module's own imports.
+func compileModule(modPath, targetFile, identity string, contentBytes []byte, legacy bool, load func(string) (*ModuleType, error)) (*ModuleType, error) {
 	// Lex & Parse
 	l := lexer.NewLexer(string(contentBytes))
 	p := parser.NewParser(l)
@@ -79,11 +93,11 @@ func (fml *FileModuleLoader) Load(modPath string) (*ModuleType, error) {
 
 	// Type inference in dedicated module inferencer
 	modInf := NewInferencer()
-	if fml.legacyEvaluation {
+	if legacy {
 		modInf.UseLegacyEvaluation()
 	}
-	modInf.SetDeclarationSource(targetFile, modName, contentBytes)
-	modInf.SetModuleLoader(fml.Load)
+	modInf.setDeclarationIdentity(identity, modName, contentBytes)
+	modInf.SetModuleLoader(load)
 	if err := modInf.InferProgram(prog); err != nil {
 		return nil, fmt.Errorf("type error in module '%s': %w", modName, err)
 	}
@@ -103,14 +117,11 @@ func (fml *FileModuleLoader) Load(modPath string) (*ModuleType, error) {
 		}
 	}
 
-	modVal := &ModuleType{
+	return &ModuleType{
 		Name:    modName,
 		Exports: exports,
 		Types:   typesMap,
-	}
-
-	fml.cache[modPath] = modVal
-	return modVal, nil
+	}, nil
 }
 
 // canonicalModulePath returns the identity of a module file: its absolute
@@ -130,7 +141,11 @@ func canonicalModulePath(file string) string {
 // SetDeclarationSource sets the exact immutable module input for the next
 // inference. Independent loaders use the same canonical path and content.
 func (inf *Inferencer) SetDeclarationSource(file, moduleName string, content []byte) {
-	inf.declModule = canonicalModulePath(file)
+	inf.setDeclarationIdentity(canonicalModulePath(file), moduleName, content)
+}
+
+func (inf *Inferencer) setDeclarationIdentity(identity, moduleName string, content []byte) {
+	inf.declModule = identity
 	inf.declModuleName = moduleName
 	inf.unit = typeid.FileUnit(inf.declModule, content)
 	inf.declFilePending = true
