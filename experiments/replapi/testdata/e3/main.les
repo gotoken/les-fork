@@ -1,0 +1,38 @@
+import a
+import boxes
+struct Item:
+    n: Int
+x = a::Item(val: 1)
+y = Item(n: 3)
+print y is Item, " ", x is Item, " ", y is a::Item, " ", x is a::Item, "\n"
+box = boxes::Wrap(x)
+print box is boxes::Box[a::Item], " ", box is boxes::Box[Item], " ", box.Again() is boxes::Box[a::Item], "\n"
+print box is boxes::Box[Int], "\n"
+print x.Type(), " ", y.Type(), " ", box.Type(), "\n"
+struct L:
+    x: Int
+def f():
+    struct L:
+        x: Int
+    L(x: 1)
+print f() is L, "\n"
+def kind[T](v: T | Error) -> String:
+    match v:
+        case Error:
+            "error"
+        case T:
+            "value"
+print kind[Int](3), kind("s"), kind[Int](Error("e")), "\n"
+def chk[T](v: T) -> Bool: v is T
+print chk(1), chk[Int](2), "\n"
+def isT[T](v: Int | String) -> Bool: v is T
+print isT[String](1), isT[Int](1), "\n"
+struct Bx[T]:
+    v: T
+def isbx(b: Bx[Int] | Bx[String]): b is Bx[Int]
+print isbx(Bx("s")), isbx(Bx(1)), "\n"
+e: {String: Int} = {}
+print e is {String: String}, "\n"
+def g[T](d: T): Bx[T](d)
+z = g(y)
+print z is Bx[Item], " ", z is Bx[a::Item], " ", z.Type(), "\n"

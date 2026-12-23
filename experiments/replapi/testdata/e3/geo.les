@@ -1,0 +1,3 @@
+module geo
+struct Pt:
+    x: Int

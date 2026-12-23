@@ -1,0 +1,10 @@
+import geo
+struct Pt:
+    x: Int
+def kind(v: Pt | geo::Pt) -> String:
+    match v:
+        case Pt:
+            "main"
+        case geo::Pt:
+            "mod"
+print kind(geo::Pt(x: 1)), " ", kind(Pt(x: 2)), "\n"

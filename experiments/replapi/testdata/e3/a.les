@@ -1,0 +1,4 @@
+module a
+print "load a\n"
+struct Item:
+    val: Int
