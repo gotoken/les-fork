@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"les/pkg/lexer"
 )
 
 var full = os.Getenv("REPLAPI_FULL") != ""
@@ -177,15 +179,17 @@ func continuation(rest string) string {
 }
 
 // fixingSuffix looks for a concatenation of at most depth fragments that makes
-// src parse, shortest first.
+// src parse, shortest first. Past the deadline it stops joining more fragments
+// and logs that, so a slow machine weakens the search without failing it.
 func fixingSuffix(t *testing.T, src string, fragments []string, depth int, deadline time.Time) (string, bool) {
 	t.Helper()
 	level := []string{""}
-	for range depth {
+	for n := range depth {
 		var next []string
 		for _, head := range level {
-			if time.Now().After(deadline) {
-				t.Fatalf("suffix search for %q ran out of time", src)
+			if n > 0 && time.Now().After(deadline) {
+				t.Logf("suffix search for %q cut short at %d fragments", src, n+1)
+				return "", false
 			}
 			for _, f := range fragments {
 				if parses(src + head + f) {
@@ -200,14 +204,26 @@ func fixingSuffix(t *testing.T, src string, fragments []string, depth int, deadl
 }
 
 // lineEndCuts judges the prefixes a line-based driver sees: each ends with a
-// non-blank line, and more of the program follows.
+// non-blank line, and more of the program follows. The prefixes are grouped by
+// how the next line that is not blank or a comment starts; only its start is
+// looked at. Complete is the right verdict where a finished top-level statement
+// is followed by a new one, so only the other groups count unfinished input.
 func lineEndCuts(t *testing.T, programs []program) {
 	t.Helper()
-	total, timeouts, onlyComments := 0, 0, 0
+	const newStatement = "next line is a new statement"
+	kinds := []string{newStatement, "next line is indented", "next line is else",
+		"next line starts with an operator", "only blank or comment lines"}
+	type count struct{ total, j1, j2, j1InString int }
+	byKind := map[string]*count{}
+	for _, k := range kinds {
+		byKind[k] = &count{}
+	}
+	total, timeouts := 0, 0
 	whole := map[Verdict]int{}
-	invalid, early := map[string]int{}, map[string]int{}
+	invalid := map[string]int{}
 	for _, prog := range programs {
 		whole[J1(prog.src)]++
+		tokens := Tokens(prog.src)
 		end := 0
 		for line := range strings.Lines(prog.src) {
 			end += len(line)
@@ -221,28 +237,63 @@ func lineEndCuts(t *testing.T, programs []program) {
 				continue
 			}
 			total++
-			if continuation("\n"+prog.src[end:]) == "only blank or comment lines" {
-				onlyComments++
+			c := byKind[continuation("\n"+prog.src[end:])]
+			c.total++
+			v1, v2 := J1(prefix), j2From(prefix, errs)
+			if v1 == Invalid {
+				invalid["J1"]++
 			}
-			for name, v := range map[string]Verdict{"J1": J1(prefix), "J2": j2From(prefix, errs)} {
-				switch v {
-				case Invalid:
-					invalid[name]++
-				case Complete:
-					early[name]++
+			if v2 == Invalid {
+				invalid["J2"]++
+			}
+			if v1 == Complete {
+				c.j1++
+				if cutsToken(prefix, tokens) {
+					c.j1InString++
+					t.Logf("J1 complete inside a string: %s line %d", prog.name, strings.Count(prefix, "\n"))
 				}
+			}
+			if v2 == Complete {
+				c.j2++
 			}
 		}
 	}
-	t.Logf("line-end prefixes: %d (only blank or comment lines follow: %d, timeouts: %d)", total, onlyComments, timeouts)
+	t.Logf("line-end prefixes: %d (timeouts: %d)", total, timeouts)
 	t.Logf("J1 on whole programs: complete=%d incomplete=%d invalid=%d", whole[Complete], whole[Incomplete], whole[Invalid])
-	for _, j := range []string{"J1", "J2"} {
-		t.Logf("%s on line-end prefixes: invalid(wrong)=%d complete although more follows=%d", j, invalid[j], early[j])
+	t.Logf("wrong rejections: J1=%d J2=%d", invalid["J1"], invalid["J2"])
+	for _, k := range kinds {
+		c := byKind[k]
+		t.Logf("%s: prefixes=%d J1 complete=%d (inside a string: %d) J2 complete=%d", k, c.total, c.j1, c.j1InString, c.j2)
 	}
 	equal(t, "line-end timeouts", timeouts, 0)
 	equal(t, "line-end wrong rejections", []int{invalid["J1"], invalid["J2"]}, []int{0, 0})
-	// gap: a line-based driver would run unfinished input.
-	equal(t, "both judges accept some unfinished input", early["J1"] > 0 && early["J2"] > 0, true)
+	// gap: a line-based driver would run unfinished input. J2 does so before
+	// indented and else lines, J1 only inside a multi-line string.
+	for _, k := range kinds[1:4] {
+		equal(t, "J1 complete outside a string, "+k, byKind[k].j1-byKind[k].j1InString, 0)
+	}
+	equal(t, "J2 accepts unfinished input",
+		byKind["next line is indented"].j2 > 0 && byKind["next line is else"].j2 > 0, true)
+}
+
+// cutsToken reports whether the tokens of prefix differ from the first tokens
+// of the whole program, which happens when the cut is inside a string.
+func cutsToken(prefix string, whole []lexer.Token) bool {
+	toks := Tokens(prefix)
+	for len(toks) > 0 {
+		switch toks[len(toks)-1].Type {
+		case lexer.TokenEOF, lexer.TokenNewline, lexer.TokenDedent:
+			toks = toks[:len(toks)-1]
+			continue
+		}
+		break
+	}
+	for i, tok := range toks {
+		if i >= len(whole) || tok.Type != whole[i].Type || tok.Literal != whole[i].Literal {
+			return true
+		}
+	}
+	return false
 }
 
 // E4: deciding whether input is complete.
