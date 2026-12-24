@@ -76,6 +76,13 @@ m('targs-index-negated',V,'n: ^len(w.typeArgs)}','n: -len(w.typeArgs)}')
 m('targs-no-length',V,'		w.sb.WriteString(strconv.Itoa(len(ta)))\n		w.sb.WriteByte(\':\')\n','')
 m('targs-definition-key',V,'		for _, ta := range val.TypeArgs {\n			writeFramedDictField(&sb, ta)\n		}\n','')
 
+# the slices are those the traversal started with, and they are not copied
+m('reread-tuple-slice',V,'el := f.elems[0]\n','el := val.Elements[len(val.Elements)-len(f.elems)]\n')
+m('reread-field-order',V,'fName := f.fields[0]\n','fName := val.Def.FieldOrder[len(val.Def.FieldOrder)-len(f.fields)]\n')
+m('reread-tuple-header',V,'		if len(f.elems) > 0 {\n			el := f.elems[0]\n			f.elems = f.elems[1:]\n','		if i := len(f.elems); i > 0 {\n			el := val.Elements[0]\n			if i <= len(val.Elements) {\n				el = val.Elements[len(val.Elements)-i]\n			}\n			f.elems = f.elems[1:]\n')
+m('copy-elements',V,'f.elems = val.Elements\n','f.elems = append([]Value(nil), val.Elements...)\n')
+m('copy-field-names',V,'f.fields = val.Def.FieldOrder\n','f.fields = append([]string(nil), val.Def.FieldOrder...)\n')
+
 only=sys.argv[3:]
 for name,f,old,new,nth,count in M:
     if only and name not in only: continue

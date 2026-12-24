@@ -3,7 +3,7 @@
 Benchmark and property-based test harness used to compare dictionary keys
 before and after the fix for deep keys. It is not part of the fix. The code on
 this branch is that of the first fix, 910fa68. The version proposed for merging
-(8f0f1373595f015fc38ab5b7157c9bbb801c4808) is on a separate branch; see "Nested key construction" below.
+(714e32e2961212056a52631742b49ed085104aa5) is on a separate branch; see "Nested key construction" below.
 
 - `RESULTS.md`: environment, commands and results (in Japanese). In its
   commands, `before` is a copy of the base commit, `after` a copy of the fixed
@@ -57,8 +57,13 @@ three trees in `$W/base`, `$W/prev` and `$W/final`.
 `final` above (6f02da14915086b58446b233081255461fea8a1f) traverses containers
 recursively, so forcing an element that builds another key can overflow the Go
 stack. `RESULTS-reentry.md` (in Japanese) compares the base commit (`base`),
-that version (`old`) and the version proposed for merging (`new`, 8f0f1373595f015fc38ab5b7157c9bbb801c4808),
-which keeps the containers in a slice. The files are in `testdata/reentry`.
+that version (`old`) and `new`, which keeps the containers in a slice. The
+earlier sections were measured with a previous candidate,
+8f0f1373595f015fc38ab5b7157c9bbb801c4808. The last section covers the version
+now proposed for merging (714e32e2961212056a52631742b49ed085104aa5): it reads each slice as a `range` loop
+would, even if Go code replaces the slice while an element is forced. There,
+`iter` is the previous candidate and `fix` the proposed version. The files are
+in `testdata/reentry`.
 In the commands below, which start in this directory, `$W` holds one throwaway
 copy of each tree, `$W/base`, `$W/old` and `$W/new`, and `$W/bin` and `$W/prog`
 hold the binaries and programs.
@@ -83,8 +88,8 @@ hold the binaries and programs.
   `-test.run '^$' -test.bench <pattern> -test.benchtime <t>` and summarize the
   output with `testdata/onepass/sum.py`.
 - Comparison, sensitivity and mutation checks: as above on a copy of `new`, but
-  with `testdata/reentry/sens.py` and `testdata/reentry/mutate.py`. Of the 56
-  mutations, 55 make the tests fail; the remaining one is the equivalent
+  with `testdata/reentry/sens.py` and `testdata/reentry/mutate.py`. Of the 61
+  mutations, 60 make the tests fail; the remaining one is the equivalent
   `out.Grow` mutation described above.
 
 The probe and the scripts that run it limit virtual memory to 4 GB.
