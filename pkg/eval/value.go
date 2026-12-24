@@ -1330,7 +1330,7 @@ func (si *StructInstance) LookupMember(name string) (Value, error) {
 				if len(args) != 0 {
 					return nil, fmt.Errorf("Type() takes 0 arguments, got %d", len(args))
 				}
-				return StringValue(typeNameWithDepth(si, 0)), nil
+				return StringValue(typeNameWithDepth(si, 0, nil)), nil
 			},
 		}, nil
 	}

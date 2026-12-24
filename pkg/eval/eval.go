@@ -7,6 +7,7 @@ import (
 	"math"
 	"math/big"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -680,13 +681,39 @@ func (e *ExitError) Error() string {
 	return fmt.Sprintf("exit with code %d", e.Code)
 }
 
-func typeNameOf(val Value) string {
-	return typeNameWithDepth(val, 0)
+// typeArgsMemo holds the type arguments inferred while a type name is computed
+// for a caller that must not modify existing instances. A nil entry means that
+// they could not all be determined, or are still being inferred. With a nil
+// typeArgsMemo they are recorded on the instances instead.
+type typeArgsMemo map[*StructInstance][]string
+
+// typeArgs returns the type arguments of si, inferring them if it has none.
+func (memo typeArgsMemo) typeArgs(si *StructInstance) []string {
+	if len(si.TypeArgs) > 0 || si.Def == nil || len(si.Def.TypeParams) == 0 {
+		return si.TypeArgs
+	}
+	if memo == nil {
+		inferStructInstanceTypeArgs(si)
+		return si.TypeArgs
+	}
+	args, seen := memo[si]
+	if !seen {
+		memo[si] = nil // cuts cycles
+		if inferred, ok := inferredTypeArgs(si, memo); ok {
+			args = inferred
+			memo[si] = args
+		}
+	}
+	return args
 }
 
-func valueOrThunkTypeNameWithDepth(val Value, depth int) string {
+func typeNameOf(val Value) string {
+	return typeNameWithDepth(val, 0, nil)
+}
+
+func valueOrThunkTypeNameWithDepth(val Value, depth int, memo typeArgsMemo) string {
 	if evaluated, ok := PeekEvaluated(val); ok {
-		return typeNameWithDepth(evaluated, depth)
+		return typeNameWithDepth(evaluated, depth, memo)
 	}
 	if thunk, ok := val.(*Thunk); ok {
 		if thunk.InferredType != nil {
@@ -696,7 +723,7 @@ func valueOrThunkTypeNameWithDepth(val Value, depth int) string {
 		}
 		return "Unknown"
 	}
-	return typeNameWithDepth(Force(val), depth)
+	return typeNameWithDepth(Force(val), depth, memo)
 }
 
 func joinSortedTypeSet(typeSet map[string]bool) string {
@@ -708,7 +735,7 @@ func joinSortedTypeSet(typeSet map[string]bool) string {
 	return strings.Join(typesList, " | ")
 }
 
-func typeNameWithDepth(val Value, depth int) string {
+func typeNameWithDepth(val Value, depth int, memo typeArgsMemo) string {
 	if depth > 10 {
 		return "..."
 	}
@@ -738,7 +765,7 @@ func typeNameWithDepth(val Value, depth int) string {
 		}
 		parts := make([]string, len(v.Elements))
 		for i, el := range v.Elements {
-			parts[i] = valueOrThunkTypeNameWithDepth(el, depth+1)
+			parts[i] = valueOrThunkTypeNameWithDepth(el, depth+1, memo)
 		}
 		if v.IsVariadic {
 			return "(" + strings.Join(parts, ", ") + ", ...)"
@@ -754,14 +781,14 @@ func typeNameWithDepth(val Value, depth int) string {
 		v.ForEach(func(dk DictKey, actualKey Value, entryVal Value) bool {
 			var kType string
 			if actualKey != nil {
-				kType = valueOrThunkTypeNameWithDepth(actualKey, depth+1)
+				kType = valueOrThunkTypeNameWithDepth(actualKey, depth+1, memo)
 			}
 			if kType == "" {
 				kType = dk.Type
 			}
 			keyTypesSet[kType] = true
 
-			vType := valueOrThunkTypeNameWithDepth(entryVal, depth+1)
+			vType := valueOrThunkTypeNameWithDepth(entryVal, depth+1, memo)
 			valTypesSet[vType] = true
 			return true
 		})
@@ -770,11 +797,8 @@ func typeNameWithDepth(val Value, depth int) string {
 		valTypeStr := joinSortedTypeSet(valTypesSet)
 		return fmt.Sprintf("{%s: %s}", keyTypeStr, valTypeStr)
 	case *StructInstance:
-		if len(v.TypeArgs) == 0 && v.Def != nil && len(v.Def.TypeParams) > 0 {
-			inferStructInstanceTypeArgs(v)
-		}
-		if len(v.TypeArgs) > 0 {
-			return fmt.Sprintf("%s[%s]", v.Def.Name, strings.Join(v.TypeArgs, ", "))
+		if typeArgs := memo.typeArgs(v); len(typeArgs) > 0 {
+			return fmt.Sprintf("%s[%s]", v.Def.Name, strings.Join(typeArgs, ", "))
 		}
 		return v.Def.Name
 	case *StructDefValue:
@@ -907,16 +931,16 @@ func resolveTypeParamFromEnv(t types.Type, env *Environment, inf *types.Inferenc
 	return t
 }
 
-func safeFieldTypeName(val Value) string {
-	return safeFieldTypeNameWithDepth(val, 0)
+func safeFieldTypeName(val Value, memo typeArgsMemo) string {
+	return safeFieldTypeNameWithDepth(val, 0, memo)
 }
 
-func safeFieldTypeNameWithDepth(val Value, depth int) string {
+func safeFieldTypeNameWithDepth(val Value, depth int, memo typeArgsMemo) string {
 	if depth > 16 {
 		return ""
 	}
 	if evaluated, ok := PeekEvaluated(val); ok {
-		return typeNameWithDepth(evaluated, 0)
+		return typeNameWithDepth(evaluated, 0, memo)
 	}
 	if thunk, ok := val.(*Thunk); ok {
 		if thunk.InferredType != nil {
@@ -937,11 +961,11 @@ func safeFieldTypeNameWithDepth(val Value, depth int) string {
 		}
 		if thunk.Expr != nil {
 			if litVal, ok := evalLiteral(thunk.Expr); ok {
-				return typeNameWithDepth(litVal, 0)
+				return typeNameWithDepth(litVal, 0, memo)
 			}
 			if id, ok := thunk.Expr.(*ast.Identifier); ok && thunk.Env != nil {
 				if v, found := thunk.Env.Get(id.Name); found && v != nil && v != val {
-					if tName := safeFieldTypeNameWithDepth(v, depth+1); tName != "" && tName != "Unknown" {
+					if tName := safeFieldTypeNameWithDepth(v, depth+1, memo); tName != "" && tName != "Unknown" {
 						return tName
 					}
 				}
@@ -952,7 +976,7 @@ func safeFieldTypeNameWithDepth(val Value, depth int) string {
 						if evaluated, ok := PeekEvaluated(objVal); ok {
 							if si, ok := evaluated.(*StructInstance); ok {
 								if fv, ok := si.Fields[mem.Member]; ok {
-									if tName := safeFieldTypeNameWithDepth(fv, depth+1); tName != "" && tName != "Unknown" {
+									if tName := safeFieldTypeNameWithDepth(fv, depth+1, memo); tName != "" && tName != "Unknown" {
 										return tName
 									}
 								}
@@ -979,7 +1003,7 @@ func safeFieldTypeNameWithDepth(val Value, depth int) string {
 					parts := make([]string, len(tup.Elements))
 					for i, el := range tup.Elements {
 						if lv, ok := evalLiteral(el); ok {
-							parts[i] = typeNameWithDepth(lv, 0)
+							parts[i] = typeNameWithDepth(lv, 0, memo)
 						} else {
 							parts[i] = "Unknown"
 						}
@@ -1082,12 +1106,22 @@ func inferStructInstanceTypeArgs(inst *StructInstance) {
 	if len(inst.TypeArgs) > 0 {
 		return
 	}
+	if args, ok := inferredTypeArgs(inst, nil); ok {
+		inst.TypeArgs = args
+	}
+}
+
+// inferredTypeArgs infers type arguments from the fields of inst without
+// changing it. It reports whether every type argument was determined; those
+// that were not are "Unknown". See typeArgsMemo for the instances held by the
+// fields.
+func inferredTypeArgs(inst *StructInstance, memo typeArgsMemo) ([]string, bool) {
 	bindings := make(map[string]string)
 	if inst.Def.StructType != nil {
 		if st, ok := inst.Def.StructType.(*types.StructType); ok {
 			for fName, fType := range st.Fields {
 				if fVal, ok := inst.Fields[fName]; ok {
-					tName := safeFieldTypeName(fVal)
+					tName := safeFieldTypeName(fVal, memo)
 					if tName != "" && tName != "Unknown" {
 						matchTypeStringToField(fType, tName, bindings)
 					}
@@ -1101,7 +1135,7 @@ func inferStructInstanceTypeArgs(inst *StructInstance) {
 		}
 		for fName, fAnnot := range inst.Def.FieldTypes {
 			if fVal, ok := inst.Fields[fName]; ok {
-				tName := safeFieldTypeName(fVal)
+				tName := safeFieldTypeName(fVal, memo)
 				if tName != "" && tName != "Unknown" {
 					if parsedT, err := types.ParseTypeAnnotWithParams(fAnnot, inst.Def.TypeParams, selfType); err == nil {
 						matchTypeStringToField(parsedT, tName, bindings)
@@ -1123,11 +1157,89 @@ func inferStructInstanceTypeArgs(inst *StructInstance) {
 			bindings[tp.Name] = res[i]
 		} else {
 			allFound = false
-			break
+			res[i] = "Unknown"
+			bindings[tp.Name] = res[i]
 		}
 	}
-	if allFound {
-		inst.TypeArgs = res
+	return res, allFound
+}
+
+// bindEmbeddedTypeArgs adds to bindings the substitution for the type arguments
+// of the structs embedded in def. Type parameters without an argument are
+// "Unknown". The caller allocates the map so that it can stay on its stack.
+func bindEmbeddedTypeArgs(bindings map[string]string, def *StructDefValue, typeArgs []string) {
+	args := make([]string, len(def.TypeParams))
+	for i, tp := range def.TypeParams {
+		args[i] = "Unknown"
+		if i < len(typeArgs) {
+			args[i] = typeArgs[i]
+		}
+		bindings[tp.Name] = args[i]
+	}
+	bindings["Self"] = def.Name
+	if len(args) > 0 {
+		bindings["Self"] = fmt.Sprintf("%s[%s]", def.Name, strings.Join(args, ", "))
+	}
+}
+
+// hasUnknownTypeArg reports whether the type string contains "Unknown".
+func hasUnknownTypeArg(s string) bool {
+	return strings.Contains(s, "Unknown") && substituteTypeString(s, map[string]string{"Unknown": ""}) != s
+}
+
+// fillEmbeddedTypeArgs gives the undetermined type arguments of the structs
+// embedded in inst the ones that the declaration of inst specifies. Determined
+// type arguments belong to the embedded value and are kept. The embedded value
+// may be shared, so no existing instance is modified, not even to record what
+// is inferred here: inst gets a copy sharing the fields of the embedded value.
+func fillEmbeddedTypeArgs(inst *StructInstance) {
+	for _, embName := range inst.Def.EmbeddedNames {
+		lookupName, declared, isGen := parseGenericTypeAnnot(embName)
+		sub := inst.Embedded[lookupName]
+		if !isGen || sub == nil || sub.Def == nil || len(sub.Def.TypeParams) == 0 {
+			continue
+		}
+		typeArgs := sub.TypeArgs
+		if len(typeArgs) == 0 {
+			typeArgs, _ = inferredTypeArgs(sub, typeArgsMemo{})
+		} else if len(sub.typeArgsRep) == len(sub.Def.TypeParams) {
+			// Evidence exists only if the type checker determined every
+			// argument, even when one of them is a user type named Unknown.
+			continue
+		}
+		if !slices.ContainsFunc(typeArgs, hasUnknownTypeArg) {
+			continue
+		}
+		bindings := make(map[string]string)
+		bindEmbeddedTypeArgs(bindings, inst.Def, inst.TypeArgs)
+		for i, a := range declared {
+			declared[i] = substituteTypeString(a, bindings)
+		}
+		declaredArgs := typeParamBindings(sub.Def.TypeParams, declared, nil)
+		filled := slices.Clone(typeArgs)
+		for i, tp := range sub.Def.TypeParams {
+			if i >= len(filled) || !hasUnknownTypeArg(filled[i]) {
+				continue
+			}
+			// A partly known argument is only replaced by a fully known one.
+			if arg := declaredArgs[tp.Name]; filled[i] == "Unknown" || !hasUnknownTypeArg(arg) {
+				filled[i] = arg
+			}
+		}
+		if slices.Equal(filled, typeArgs) {
+			continue
+		}
+		specialized := *sub
+		specialized.TypeArgs = filled
+		specialized.typeArgsRep = nil // defensive: must not contradict TypeArgs
+		specialized.IsInitializing = false
+		inst.Embedded[lookupName] = &specialized
+		fName := lookupName[strings.LastIndex(lookupName, ":")+1:]
+		for _, name := range []string{lookupName, fName} {
+			if v, ok := PeekEvaluated(inst.Fields[name]); ok && v == Value(sub) {
+				inst.Fields[name] = &specialized
+			}
+		}
 	}
 }
 
@@ -3532,31 +3644,7 @@ func (env *Environment) instantiateStructWithEvidence(sDef *StructDefValue, args
 		if len(inst.TypeArgs) == 0 && len(sDef.TypeParams) > 0 {
 			inferStructInstanceTypeArgs(inst)
 		}
-		if len(inst.TypeArgs) > 0 && len(sDef.TypeParams) > 0 {
-			substMap := make(map[string]string)
-			selfName := sDef.Name
-			if len(inst.TypeArgs) > 0 {
-				selfName = fmt.Sprintf("%s[%s]", sDef.Name, strings.Join(inst.TypeArgs, ", "))
-			}
-			substMap["Self"] = selfName
-			for i, tp := range sDef.TypeParams {
-				if i < len(inst.TypeArgs) {
-					substMap[tp.Name] = inst.TypeArgs[i]
-				}
-			}
-			for _, embName := range sDef.EmbeddedNames {
-				if base, args, isGen := parseGenericTypeAnnot(embName); isGen {
-					lookupName := base
-					embTypeArgs := make([]string, len(args))
-					for i, a := range args {
-						embTypeArgs[i] = substituteTypeString(a, substMap)
-					}
-					if subInst, ok := inst.Embedded[lookupName]; ok && subInst != nil {
-						subInst.TypeArgs = embTypeArgs
-					}
-				}
-			}
-		}
+		fillEmbeddedTypeArgs(inst)
 		return inst, nil
 	}
 
@@ -3617,16 +3705,7 @@ func (env *Environment) instantiateStructWithEvidence(sDef *StructDefValue, args
 			lookupName = base
 			embTypeArgs = make([]string, len(args))
 			substMap := make(map[string]string)
-			selfName := sDef.Name
-			if len(sDef.TypeArgs) > 0 {
-				selfName = fmt.Sprintf("%s[%s]", sDef.Name, strings.Join(sDef.TypeArgs, ", "))
-			}
-			substMap["Self"] = selfName
-			for i, tp := range sDef.TypeParams {
-				if i < len(sDef.TypeArgs) {
-					substMap[tp.Name] = sDef.TypeArgs[i]
-				}
-			}
+			bindEmbeddedTypeArgs(substMap, sDef, sDef.TypeArgs)
 			for i, a := range args {
 				embTypeArgs[i] = substituteTypeString(a, substMap)
 			}
@@ -3735,32 +3814,7 @@ func (env *Environment) instantiateStructWithEvidence(sDef *StructDefValue, args
 	if len(inst.TypeArgs) == 0 && len(sDef.TypeParams) > 0 {
 		inferStructInstanceTypeArgs(inst)
 	}
-	// Re-specialize embedded generic structs if type args were inferred
-	if len(inst.TypeArgs) > 0 && len(sDef.TypeParams) > 0 {
-		substMap := make(map[string]string)
-		selfName := sDef.Name
-		if len(inst.TypeArgs) > 0 {
-			selfName = fmt.Sprintf("%s[%s]", sDef.Name, strings.Join(inst.TypeArgs, ", "))
-		}
-		substMap["Self"] = selfName
-		for i, tp := range sDef.TypeParams {
-			if i < len(inst.TypeArgs) {
-				substMap[tp.Name] = inst.TypeArgs[i]
-			}
-		}
-		for _, embName := range sDef.EmbeddedNames {
-			if base, args, isGen := parseGenericTypeAnnot(embName); isGen {
-				lookupName := base
-				embTypeArgs := make([]string, len(args))
-				for i, a := range args {
-					embTypeArgs[i] = substituteTypeString(a, substMap)
-				}
-				if subInst, ok := inst.Embedded[lookupName]; ok && subInst != nil {
-					subInst.TypeArgs = embTypeArgs
-				}
-			}
-		}
-	}
+	fillEmbeddedTypeArgs(inst)
 	return inst, nil
 }
 
@@ -3802,16 +3856,7 @@ func (env *Environment) instantiateStructWithInit(sDef *StructDefValue, initDef 
 			lookupName = base
 			embTypeArgs = make([]string, len(args))
 			substMap := make(map[string]string)
-			selfName := sDef.Name
-			if len(sDef.TypeArgs) > 0 {
-				selfName = fmt.Sprintf("%s[%s]", sDef.Name, strings.Join(sDef.TypeArgs, ", "))
-			}
-			substMap["Self"] = selfName
-			for i, tp := range sDef.TypeParams {
-				if i < len(sDef.TypeArgs) {
-					substMap[tp.Name] = sDef.TypeArgs[i]
-				}
-			}
+			bindEmbeddedTypeArgs(substMap, sDef, sDef.TypeArgs)
 			for i, a := range args {
 				embTypeArgs[i] = substituteTypeString(a, substMap)
 			}
@@ -4020,32 +4065,7 @@ func (env *Environment) instantiateStructWithInit(sDef *StructDefValue, initDef 
 	if len(inst.TypeArgs) == 0 && len(sDef.TypeParams) > 0 {
 		inferStructInstanceTypeArgs(inst)
 	}
-	// Re-specialize embedded generic structs if type args were inferred
-	if len(inst.TypeArgs) > 0 && len(sDef.TypeParams) > 0 {
-		substMap := make(map[string]string)
-		selfName := sDef.Name
-		if len(inst.TypeArgs) > 0 {
-			selfName = fmt.Sprintf("%s[%s]", sDef.Name, strings.Join(inst.TypeArgs, ", "))
-		}
-		substMap["Self"] = selfName
-		for i, tp := range sDef.TypeParams {
-			if i < len(inst.TypeArgs) {
-				substMap[tp.Name] = inst.TypeArgs[i]
-			}
-		}
-		for _, embName := range sDef.EmbeddedNames {
-			if base, args, isGen := parseGenericTypeAnnot(embName); isGen {
-				lookupName := base
-				embTypeArgs := make([]string, len(args))
-				for i, a := range args {
-					embTypeArgs[i] = substituteTypeString(a, substMap)
-				}
-				if subInst, ok := inst.Embedded[lookupName]; ok && subInst != nil {
-					subInst.TypeArgs = embTypeArgs
-				}
-			}
-		}
-	}
+	fillEmbeddedTypeArgs(inst)
 	return inst, nil
 }
 
