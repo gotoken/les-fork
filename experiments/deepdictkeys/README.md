@@ -2,8 +2,8 @@
 
 Benchmark and property-based test harness used to compare dictionary keys
 before and after the fix for deep keys. It is not part of the fix. The code on
-this branch is that of the first fix, 910fa68. The version proposed for merging,
-called `final` below (6f02da14915086b58446b233081255461fea8a1f), is on a separate branch.
+this branch is that of the first fix, 910fa68. The version proposed for merging
+(8f0f1373595f015fc38ab5b7157c9bbb801c4808) is on a separate branch; see "Nested key construction" below.
 
 - `RESULTS.md`: environment, commands and results (in Japanese). In its
   commands, `before` is a copy of the base commit, `after` a copy of the fixed
@@ -51,3 +51,40 @@ three trees in `$W/base`, `$W/prev` and `$W/final`.
   memory to 4 GB.
 - The property tests of `testdata/harness` (seed 20261223):
   `EXP_HASH_OUT=$W/p5.txt go test -run '^TestExp(P|Minimal)' -v ./pkg/eval`.
+
+## Nested key construction
+
+`final` above (6f02da14915086b58446b233081255461fea8a1f) traverses containers
+recursively, so forcing an element that builds another key can overflow the Go
+stack. `RESULTS-reentry.md` (in Japanese) compares the base commit (`base`),
+that version (`old`) and the version proposed for merging (`new`, 8f0f1373595f015fc38ab5b7157c9bbb801c4808),
+which keeps the containers in a slice. The files are in `testdata/reentry`.
+In the commands below, which start in this directory, `$W` holds one throwaway
+copy of each tree, `$W/base`, `$W/old` and `$W/new`, and `$W/bin` and `$W/prog`
+hold the binaries and programs.
+
+- Binaries: for each `<t>`, copy `testdata/reentry/zz_probe_test.go` and
+  `testdata/onepass/zz_bench_test.go` to `$W/<t>/pkg/eval`, add
+  `zz_only_test.go` as above with the name `<t>`, and in `$W/<t>` run
+  `go test -c -o ../bin/<t>.test ./pkg/eval`.
+- The `les` command with the Go stack limited to 8 MiB by
+  `debug.SetMaxStack` at startup:
+  `sh testdata/reentry/maxstack.sh $W/<t> $W/bin/les-<t>`.
+- The two inputs that build keys inside keys:
+  `sh testdata/reentry/review.sh $W/bin base old new`.
+- One input per process (in `$W/bin`, giving the path of the script):
+  `sh probe.sh <t> <go|les|file> <depth> <nest> <stack MiB>`, and the largest
+  nest that survives with `sh thr.sh <t> <kind> <depth> <stack MiB> <lo> <hi>`.
+- Programs that still end the process: `python3 -I testdata/reentry/programs.py
+  $W/prog`, then in `$W/bin`
+  `FILE=$W/prog/expr150.les sh probe.sh new file 0 4000 0` or
+  `FILE=$W/prog/shared150.les sh probe.sh new file 0 27 0`.
+- Benchmarks: run the three binaries in turn with
+  `-test.run '^$' -test.bench <pattern> -test.benchtime <t>` and summarize the
+  output with `testdata/onepass/sum.py`.
+- Comparison, sensitivity and mutation checks: as above on a copy of `new`, but
+  with `testdata/reentry/sens.py` and `testdata/reentry/mutate.py`. Of the 56
+  mutations, 55 make the tests fail; the remaining one is the equivalent
+  `out.Grow` mutation described above.
+
+The probe and the scripts that run it limit virtual memory to 4 GB.
