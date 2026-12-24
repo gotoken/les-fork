@@ -475,11 +475,11 @@ func (ev *Evaluator) registerBuiltins() {
 					return nil, fmt.Errorf("Dict entry %d must be a 2-element (key, value) tuple", i)
 				}
 				kVal := Force(pair.Elements[0])
-				dk, err := makeDictKey(kVal)
+				dk, err := makeKey(kVal)
 				if err != nil {
 					return nil, err
 				}
-				d = d.Set(dk, kVal, pair.Elements[1])
+				d = d.set(dk, kVal, pair.Elements[1])
 			}
 			return d, nil
 		},
@@ -754,7 +754,8 @@ func typeNameWithDepth(val Value, depth int) string {
 		keyTypesSet := make(map[string]bool)
 		valTypesSet := make(map[string]bool)
 
-		v.ForEach(func(dk DictKey, actualKey Value, entryVal Value) bool {
+		v.forEachEntry(func(e hamtEntry) bool {
+			dk, actualKey, entryVal := e.key, e.keyVal, e.val
 			var kType string
 			if actualKey != nil {
 				kType = valueOrThunkTypeNameWithDepth(actualKey, depth+1)
@@ -2741,7 +2742,7 @@ func (env *Environment) evalExpr(expr ast.Expr) (Value, error) {
 		d := NewEmptyDict()
 		for _, entry := range e.Entries {
 			kVal := env.forceExpr(entry.Key)
-			dk, err := makeDictKey(kVal)
+			dk, err := makeKey(kVal)
 			if err != nil {
 				return nil, err
 			}
@@ -2753,7 +2754,7 @@ func (env *Environment) evalExpr(expr ast.Expr) (Value, error) {
 			} else {
 				val = env.newThunk(entry.Value)
 			}
-			d = d.Set(dk, kVal, val)
+			d = d.set(dk, kVal, val)
 		}
 		return d, nil
 
@@ -3132,11 +3133,11 @@ func (env *Environment) evalIndexOnValue(targetVal Value, idxExpr ast.Expr, type
 		}
 		return NewIntValue(int64(data[idx])), nil
 	case *DictValue:
-		dk, err := makeDictKey(idxVal)
+		dk, err := makeKey(idxVal)
 		if err != nil {
 			return nil, err
 		}
-		if v, ok := t.Get(dk); ok {
+		if v, ok := t.get(dk); ok {
 			return v, nil
 		}
 		return nil, fmt.Errorf("key not found in dict: %s", idxVal.String())
@@ -4167,8 +4168,9 @@ func evalBinaryWithVisited(op string, left, right Value, visitedPairs map[eqPair
 
 			allEq := true
 			var eqErr error
-			ld.ForEach(func(dk DictKey, _ Value, lv Value) bool {
-				rv, exists := rd.Get(dk)
+			ld.forEachEntry(func(e hamtEntry) bool {
+				lv := e.val
+				rv, exists := rd.get(e.ik())
 				if !exists {
 					allEq = false
 					return false
@@ -5070,7 +5072,8 @@ func lookupBuiltinMember(val Value, member string, optEnv ...*Environment) (Valu
 			defer delete(visitedTypes, val)
 			var kList []types.Type
 			var vList []types.Type
-			val.ForEach(func(_ DictKey, origKey Value, v Value) bool {
+			val.forEachEntry(func(e hamtEntry) bool {
+				origKey, v := e.keyVal, e.val
 				if origKey != nil {
 					kList = append(kList, typeOfValWithDepth(origKey, depth+1))
 				}
@@ -5596,11 +5599,11 @@ func lookupBuiltinMember(val Value, member string, optEnv ...*Environment) (Valu
 						return nil, fmt.Errorf("[] takes 1 argument, got %d", len(args))
 					}
 					idxVal := Force(args[0])
-					dk, err := makeDictKey(idxVal)
+					dk, err := makeKey(idxVal)
 					if err != nil {
 						return nil, err
 					}
-					if v, ok := t.Get(dk); ok {
+					if v, ok := t.get(dk); ok {
 						return Force(v), nil
 					}
 					return nil, fmt.Errorf("key not found in dict: %s", idxVal.String())
@@ -6068,7 +6071,7 @@ func lookupBuiltinMember(val Value, member string, optEnv ...*Environment) (Valu
 			return fnVal, nil
 		}
 	case *DictValue:
-		if fnVal, ok := lookupDictMethod(v, member, typeOfVal(val)); ok {
+		if fnVal, ok := lookupDictMethod(v, member, dictReceiverType(typeOfVal, val)); ok {
 			return fnVal, nil
 		}
 	case *TupleValue:
@@ -6387,10 +6390,11 @@ func checkValueMatchesTypeObserved(val Value, typeAnnot string, observed func(Va
 			}
 
 			allMatch := true
-			dVal.ForEach(func(dk DictKey, actualKey Value, v Value) bool {
+			dVal.forEachEntry(func(e hamtEntry) bool {
+				actualKey, v := e.keyVal, e.val
 				kVal := actualKey
 				if kVal == nil {
-					kVal = StringValue(dk.Key)
+					kVal = StringValue(e.publicKey().Key)
 				}
 				if !checkValueMatchesTypeObserved(kVal, keyAnnot, observed, optEnv...) {
 					allMatch = false
@@ -7293,4 +7297,13 @@ func (env *Environment) attachApplicationEvidence(e ast.Expr, v Value, err error
 		}
 	}
 	return v, err
+}
+
+// dictReceiverType is the type shown for a dict method. Finding it walks every
+// entry; dictNoSig leaves it unknown.
+func dictReceiverType(typeOfVal func(Value) types.Type, v Value) types.Type {
+	if dictNoSig {
+		return &types.DictType{Key: types.TypeUnknown, Value: types.TypeUnknown}
+	}
+	return typeOfVal(v)
 }

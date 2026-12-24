@@ -1,0 +1,49 @@
+A variant of the hash memo used only for measurement: a fixed table of 256
+entries per node instead of a list copied on every new entry. It is not safe
+for use from more than one goroutine and is not part of the experiment.
+
+--- a/pkg/eval/dict_key_node.go
++++ b/pkg/eval/dict_key_node.go
+@@ -20,6 +20,8 @@
+ 	mul    uint64   // fnvPrime to the power len(Key)
+ 	height int      // levels of nested containers, this one included
+ 	hashes atomic.Pointer[[]lowHash]
++	tab *[256]uint64
++	has [4]uint64
+ 	source Value // set only for dictKeyCompareByValue
+ }
+ 
+@@ -65,13 +67,8 @@
+ // h*mul + c, where c depends only on the low byte of h and is memoized.
+ func (n *keyNode) apply(h uint64) uint64 {
+ 	low := byte(h)
+-	old := n.hashes.Load()
+-	if old != nil {
+-		for _, m := range *old {
+-			if m.low == low {
+-				return h*n.mul + m.c
+-			}
+-		}
++	if n.has[low>>6]>>(low&63)&1 == 1 {
++		return h*n.mul + n.tab[low]
+ 	}
+ 	x := h
+ 	for _, p := range n.parts {
+@@ -80,12 +77,11 @@
+ 			x = p.node.apply(x)
+ 		}
+ 	}
+-	var next []lowHash
+-	if old = n.hashes.Load(); old != nil {
+-		next = append(next, *old...)
+-	}
+-	next = append(next, lowHash{low, x - h*n.mul})
+-	n.hashes.Store(&next)
++	if n.tab == nil {
++		n.tab = new([256]uint64)
++	}
++	n.tab[low] = x - h*n.mul
++	n.has[low>>6] |= 1 << (low & 63)
+ 	return x
+ }
+ 

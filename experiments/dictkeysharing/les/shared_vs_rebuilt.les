@@ -1,0 +1,8 @@
+# Sharing must not be observable through a dict.
+def twice(n, v): n == 0 ? v : twice(n - 1, (v, v)!)
+def tree(n, v): n == 0 ? v : (tree(n - 1, v)!, tree(n - 1, v)!)
+a = twice(8, 1)
+b = tree(8, 1)
+c = tree(8, 2)
+d = {a: "found"}
+print d.Has(b), " ", d.Has(c), " ", {a: 1, b: 2}.Len(), " ", a == b, "\n"

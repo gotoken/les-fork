@@ -1,0 +1,10 @@
+# Opaque handles are keys by identity, also inside a long tuple.
+import rand
+a = rand::Seed(1)
+b = rand::Seed(1)
+d = {a: 1}
+print d.Has(a), " ", d.Has(b), "\n"
+def twice(n, s): n == 0 ? s : twice(n - 1, (s + s)!)
+long = twice(9, "x")!
+e = {(a, long): 1}
+print e.Has((a, long)), " ", e.Has((b, long)), "\n"

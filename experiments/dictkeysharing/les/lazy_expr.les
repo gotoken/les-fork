@@ -1,0 +1,68 @@
+# The same graphs as memo_expr.les with no dictionary: each node holds its value
+# as an unforced expression (no `!`), so call-by-need alone reuses the results
+# of shared nodes. Nodes built separately share nothing.
+# usage: lazy_expr.les SHAPE N [trace]    trace prints "." per evaluated node
+import time
+M = 1000000007
+shape = Args[0]
+n = Args[1].Int()
+tracing = Args.Len() > 2
+
+def seen(v):
+    if tracing:
+        print "."
+    v
+def node(op, l, r): (op, l, r, seen(op == "+" ? (l[3] + r[3]) % M : (l[3] * r[3]) % M))
+def num(v): ("num", v, 0, seen(v))
+
+def build_double(i, e):
+    if i == 0:
+        return e
+    build_double(i - 1, node("+", e, e)!)
+def build_fib(i, a, b):
+    if i == 0:
+        return b
+    build_fib(i - 1, b, node("+", b, a)!)
+def build_horner(i, e, x):
+    if i == 0:
+        return e
+    p = node("*", e, x)!
+    c = num(i)!
+    build_horner(i - 1, node("+", p, c)!, x)
+def small_term(k):
+    a = num(k)!
+    b = node("*", a, a)!
+    c = node("+", b, a)!
+    node("*", c, c)!
+def small_terms(k, acc: (...)):
+    if k == 8:
+        return acc
+    small_terms(k + 1, (...acc, small_term(k + 1)!)!)
+def build(unused):
+    leaf = num(1)!
+    if shape == "double":
+        return build_double(n, leaf)
+    if shape == "fib":
+        return build_fib(n, leaf, num(1)!)
+    if shape == "horner":
+        return build_horner(n, leaf, num(3)!)
+    small_terms(0, ())
+def sum_small(ts, i, sum):
+    if i == n:
+        return sum
+    sum_small(ts, i + 1, ((sum + ts[i % 8][3]) % M)!)
+def run(e): shape == "small" ? sum_small(e, 0, 0) : e[3]
+
+t0 = time::MonotonicNano()!
+e1 = force build(0)
+t1 = time::MonotonicNano()!
+v1 = force run(e1)
+t2 = time::MonotonicNano()!
+v2 = force run(e1)
+t3 = time::MonotonicNano()!
+e2 = force build(1)
+t4 = time::MonotonicNano()!
+v3 = force run(e2)
+t5 = time::MonotonicNano()!
+print "values ", v1, " ", v2, " ", v3, "\n"
+print "us build=" + ((t1 - t0) / 1000).Inspect() + " first=" + ((t2 - t1) / 1000).Inspect() + " again=" + ((t3 - t2) / 1000).Inspect() + " rebuild=" + ((t4 - t3) / 1000).Inspect() + " rebuilt=" + ((t5 - t4) / 1000).Inspect() + "\n"

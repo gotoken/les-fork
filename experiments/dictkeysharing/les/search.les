@@ -1,0 +1,47 @@
+# Breadth-first search whose states are dicts: the water jug puzzle.
+# usage: search.les CAPA CAPB GOAL MODE   MODE: dict (state is the key) | tuple | string
+#   The goal is an amount in the first jug.
+import time
+ca = Args[0].Int()
+cb = Args[1].Int()
+goal = Args[2].Int()
+mode = Args[3]
+def key(s):
+    if mode == "dict":
+        return s
+    if mode == "tuple":
+        return (s["a"]!, s["b"]!)
+    s["a"].Inspect() + "," + s["b"].Inspect()
+def lower(x, y): x < y ? x : y
+def moves(s):
+    a = s["a"]
+    b = s["b"]
+    p = lower(a, cb - b)!
+    q = lower(b, ca - a)!
+    (s.Set("a", ca), s.Set("b", cb), s.Set("a", 0), s.Set("b", 0), s.Set("a", (a - p)!).Set("b", (b + p)!), s.Set("a", (a + q)!).Set("b", (b - q)!))
+def expand(ms, i, seen, next):
+    if i == ms.Len():
+        return (seen, next)
+    s = ms[i]!
+    k = key(s)!
+    if seen.Has(k):
+        return expand(ms, i + 1, seen, next)
+    expand(ms, i + 1, seen.Set(k, true)!, (next << s)!)
+def level(front, i, seen, next):
+    if i == front.Len():
+        return (seen, next)
+    (sn, nx) = expand(moves(front[i]!), 0, seen, next)!
+    level(front, i + 1, sn, nx)
+def bfs(front, seen, d):
+    if front.Any(|s|: s["a"] == goal):
+        return (d, seen.Len())
+    if front.Len() == 0:
+        return (-1, seen.Len())
+    (sn, nx) = level(front, 0, seen, ())!
+    bfs(nx, sn, (d + 1)!)
+s0 = {"a": 0, "b": 0}
+t0 = time::MonotonicNano()!
+(d, visited) = force bfs((s0,), {key(s0): true}, 0)
+t1 = time::MonotonicNano()!
+print "steps ", d, " visited ", visited, "\n"
+print "us run=" + ((t1 - t0) / 1000).Inspect() + "\n"

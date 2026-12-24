@@ -1,0 +1,35 @@
+# Longest common subsequence over persistent lists that share their tails.
+# usage: lcs.les N MODE    MODE: none | tree (both lists are the key) | id (two lengths)
+import time
+n = Args[0].Int()
+mode = Args[1]
+# A list is (head, tail, length); the length is 0 in tree mode so the key is content only.
+def cons(x, xs, len): (x, xs, (mode == "id" ? len : 0)!)
+def make(i, mul, xs):
+    if i == n:
+        return xs
+    make(i + 1, mul, cons(((i * mul + i / 3) % 4)!, xs, (i + 1)!)!)
+def lcs(a, b, m, c, h):
+    if a[0] == -1 || b[0] == -1:
+        return (0, m, c, h)
+    k = (mode == "id" ? (a[2]!, b[2]!) : (a, b))!
+    if mode != "none":
+        got = m.Get(k)
+        if got != nil:
+            return (got, m, c, (h + 1)!)
+    if a[0] == b[0]:
+        (v, m1, c1, h1) = lcs(a[1], b[1], m, c, h)!
+        r = (v + 1)!
+        return (r, (mode == "none" ? m1 : m1.Set(k, r))!, (c1 + 1)!, h1)
+    (x, m1, c1, h1) = lcs(a[1], b, m, c, h)!
+    (y, m2, c2, h2) = lcs(a, b[1], m1, c1, h1)!
+    r = (x < y ? y : x)!
+    (r, (mode == "none" ? m2 : m2.Set(k, r))!, (c2 + 1)!, h2)
+nil_list = (-1, 0, 0)
+a = force make(0, 7, nil_list)
+b = force make(0, 5, nil_list)
+t0 = time::MonotonicNano()!
+(v, m, c, h) = force lcs(a, b, {}, 0, 0)
+t1 = time::MonotonicNano()!
+print "lcs ", v, " evals=", c, " hits=", h, " entries=", m.Len(), "\n"
+print "us run=" + ((t1 - t0) / 1000).Inspect() + "\n"

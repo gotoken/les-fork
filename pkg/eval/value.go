@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unicode/utf8"
 
 	"les/pkg/ast"
@@ -465,9 +466,9 @@ func inspectValueWithContext(v Value, visited map[any]bool, depth int) string {
 				kStr = inspectValueWithContext(e.keyVal, visited, depth+1)
 			} else {
 				if e.key.Type == "String" {
-					kStr = inspectString(e.key.Key)
+					kStr = inspectString(e.publicKey().Key)
 				} else {
-					kStr = e.key.Key
+					kStr = e.publicKey().Key
 				}
 			}
 			vStr := inspectValueWithContext(e.val, visited, depth+1)
@@ -528,6 +529,7 @@ func inspectValueWithContext(v Value, visited map[any]bool, depth int) string {
 type TupleValue struct {
 	Elements   []Value
 	IsVariadic bool
+	keyNode    atomic.Pointer[keyNode] // memoized key, for dictKeyCached
 }
 
 func (t *TupleValue) Inspect() string {
@@ -687,6 +689,9 @@ func makeDictKeyWithVisited(v Value, visited map[any]bool, depth int) (DictKey, 
 		}
 		visited[val] = true
 		defer delete(visited, val)
+		if dictStatsOn {
+			dictStats.visits++
+		}
 
 		var sb strings.Builder
 		if val.IsVariadic {
@@ -716,6 +721,9 @@ func makeDictKeyWithVisited(v Value, visited map[any]bool, depth int) (DictKey, 
 		}
 		visited[val] = true
 		defer delete(visited, val)
+		if dictStatsOn {
+			dictStats.visits++
+		}
 
 		entries := val.SortedEntries()
 		var sb strings.Builder
@@ -724,7 +732,7 @@ func makeDictKeyWithVisited(v Value, visited map[any]bool, depth int) (DictKey, 
 		for _, e := range entries {
 			// Dict keys were built when inserted; copying them restarts their depth count.
 			writeFramedDictField(&sb, e.key.Type)
-			writeFramedDictField(&sb, e.key.Key)
+			writeFramedDictField(&sb, e.publicKey().Key)
 			valKey, err := makeDictKeyWithVisited(e.val, visited, depth+1)
 			if err != nil {
 				return DictKey{}, err
@@ -756,6 +764,9 @@ func makeDictKeyWithVisited(v Value, visited map[any]bool, depth int) (DictKey, 
 			inferStructInstanceTypeArgs(val)
 		}
 
+		if dictStatsOn {
+			dictStats.visits++
+		}
 		var sb strings.Builder
 		sb.WriteString("val:")
 		writeStructDefKey(&sb, val.Def, val.TypeArgs)
@@ -792,8 +803,9 @@ func makeDictKeyWithVisited(v Value, visited map[any]bool, depth int) (DictKey, 
 
 // DictValue holds an immutable persistent key-value mapping backed by a 32-way HAMT.
 type DictValue struct {
-	root hamtNode
-	size int
+	root    hamtNode
+	size    int
+	keyNode atomic.Pointer[keyNode] // memoized key, for dictKeyCached
 }
 
 // NewDictValue constructs a persistent HAMT-backed DictValue from entries and optional keyValues.
@@ -860,9 +872,9 @@ func (d *DictValue) stringWithVisited(visited map[any]bool, depth int) string {
 			}
 		} else {
 			if e.key.Type == "String" {
-				kStr = fmt.Sprintf("%q", e.key.Key)
+				kStr = fmt.Sprintf("%q", e.publicKey().Key)
 			} else {
-				kStr = e.key.Key
+				kStr = e.publicKey().Key
 			}
 		}
 		v := Force(e.val)
@@ -965,6 +977,7 @@ type StructInstance struct {
 	Fields         map[string]Value
 	Embedded       map[string]*StructInstance
 	IsInitializing bool
+	keyNode        atomic.Pointer[keyNode] // memoized key, for dictKeyCached
 }
 
 // typeRep returns optional observed identity, not a runtime type check.
@@ -1472,6 +1485,9 @@ func thunkRuntimePanic(thunk *Thunk, err error) string {
 
 // Force drives evaluation of Thunk until a concrete non-Thunk value is reached.
 func Force(v Value) Value {
+	if dictStatsOn && dictStats.inHAMT > 0 {
+		panic("Force called during a dictionary tree operation")
+	}
 	for {
 		thunk, ok := v.(*Thunk)
 		if !ok {

@@ -1,0 +1,16 @@
+# Lazy binding vs the dict operation itself.
+def t(tag, v):
+    print "[", tag, "]"
+    v
+d = {t("k", 1): t("v", 1)}
+print "1 first binding: nothing yet\n"
+d2 = force {t("fk", 1): t("fv", 1)}
+print " 2 force on the literal: key only\n"
+acc = {(9, 9): 0}
+i = 0
+for i < 3:
+    acc = acc.Set((t("key", i), 0), t("val", i))
+    print " set done\n"
+    i = i + 1
+print "3 rebinding forces the update, values stay lazy; Len=", acc.Len(), "\n"
+print acc[(1, 0)], "\n"

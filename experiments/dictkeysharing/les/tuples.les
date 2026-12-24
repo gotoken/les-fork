@@ -1,0 +1,28 @@
+# Allocates many containers that are never used as dictionary keys.
+# usage: tuples.les KIND N    KIND: tuple | struct | dict
+import time
+kind = Args[0]
+n = Args[1].Int()
+struct Cell:
+    x: Int = 0
+    y: Int = 0
+def cell(i):
+    if kind == "tuple":
+        return (i, i)
+    if kind == "struct":
+        return Cell(x: i, y: i)
+    {0: i}
+def make(i, xs):
+    if i == 1000:
+        return xs
+    make(i + 1, (cell(i)!, xs)!)
+# Recursion depth is limited, so the list is built in chunks of 1000 cells.
+def chunks(j, xs):
+    if j == n / 1000:
+        return (j, xs)
+    chunks(j + 1, (force make(0, xs))!)
+t0 = time::MonotonicNano()!
+(done, xs) = force chunks(0, (-1, 0))
+t1 = time::MonotonicNano()!
+print "cells ", done * 1000, "\n"
+print "us run=" + ((t1 - t0) / 1000).Inspect() + "\n"

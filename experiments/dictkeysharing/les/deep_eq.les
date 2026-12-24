@@ -1,0 +1,8 @@
+# Equal keys and `==` disagree beyond the comparison limit of `==`.
+def nest(n, x): 
+    if n == 0:
+        return x
+    (nest(n - 1, x),)
+a = nest(150, 1)
+b = nest(150, 2)
+print a == b, " ", {a: 1}.Has(b), "\n"

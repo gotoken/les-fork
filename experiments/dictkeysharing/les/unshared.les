@@ -1,0 +1,22 @@
+# The same content built with and without internal sharing.
+# usage: unshared.les N    (the unshared tree has 2^N leaves)
+import time
+n = Args[0].Int()
+def twice(n, v): n == 0 ? v : twice(n - 1, (v, v)!)
+def tree(n, v): n == 0 ? v : (tree(n - 1, v)!, tree(n - 1, v)!)
+a = force twice(n, 1)
+b = force tree(n, 1)
+c = force twice(n, 1)
+x = force tree(n, 2)
+t0 = time::MonotonicNano()!
+d = force {a: "found"}
+t1 = time::MonotonicNano()!
+h1 = force d.Has(a)
+t2 = time::MonotonicNano()!
+h2 = force d.Has(c)
+t3 = time::MonotonicNano()!
+h3 = force d.Has(b)
+t4 = time::MonotonicNano()!
+h4 = force d.Has(x)
+print h1, " ", h2, " ", h3, " ", h4, "\n"
+print "us insert=" + ((t1 - t0) / 1000).Inspect() + " same=" + ((t2 - t1) / 1000).Inspect() + " rebuilt=" + ((t3 - t2) / 1000).Inspect() + " unshared=" + ((t4 - t3) / 1000).Inspect() + "\n"

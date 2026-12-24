@@ -1,0 +1,17 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"runtime"
+)
+
+func reportMem(keep ...any) {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	total := m.TotalAlloc
+	runtime.GC()
+	runtime.ReadMemStats(&m)
+	fmt.Fprintf(os.Stderr, "DKSTATS totalAlloc=%d heapAfterGC=%d\n", total, m.HeapAlloc)
+	runtime.KeepAlive(keep)
+}

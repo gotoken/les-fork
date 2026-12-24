@@ -1,0 +1,15 @@
+# self is mutable while init runs, so a key taken inside init is a snapshot.
+struct P:
+    x: Int = 0
+    seen: Bool = false
+    n: Int = 0
+    def init(a: Int):
+        self.x = a
+        d = {self: "in init"}
+        print "same state: ", d.Has(self), "\n"
+        self.x = a + 1
+        print "after self.x=: ", d.Has(self), "\n"
+        self.x = a
+        print "restored: ", d.Has(self), "\n"
+p = P(1)
+print p.x, "\n"

@@ -1,0 +1,7 @@
+nan = 0.0 / 0.0
+print "nan==nan ", nan == nan, "  key ", {nan: 1}.Has(nan), {nan: 1, nan: 2}.Len(), "\n"
+print "0==-0 ", 0.0 == -0.0, "  key ", {0.0: 1}.Has(-0.0), "\n"
+print "(nan,)==(nan,) ", (nan,) == (0.0 / 0.0,), "  key ", {(nan,): 1}.Has((0.0 / 0.0,)), "\n"
+print "keys after overwrite 0.0 by -0.0: ", {0.0: 1}.Set(-0.0, 2).Keys(), "\n"
+f = |x|: x
+print "f==f key ", {f: 1}.Has(f), "\n"

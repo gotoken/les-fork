@@ -1,0 +1,8 @@
+def t(tag, v):
+    print "[", tag, "]"
+    v
+f = |x|: t("body", x + 1)
+g = |x|: t("body", x + 1)
+d = {f: "f", (f, 1): "pair"}
+print d.Has(f), d.Has(g), d.Has((f, 1)), d.Has((g, 1)), "\n"
+print d[f], " ", d.Len(), "\n"
