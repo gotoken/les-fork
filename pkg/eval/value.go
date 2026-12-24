@@ -582,10 +582,44 @@ type DictKey struct {
 	Key  string // Representation preserving the value within that type
 }
 
-// MakeDictKey converts a runtime Value into a typed DictKey.
+// maxDictKeyDepth is the maximum number of nested containers (tuples, dicts and
+// struct instances) in a dictionary key, counting the outermost one. It bounds
+// the traversal, which lazy values could otherwise continue forever. It is
+// independent of the display limit maxInspectDepth: a deeper key is rejected
+// rather than truncated, because truncation would make distinct keys collide.
+const maxDictKeyDepth = 4096
+
+// ErrDictKeyTooDeep is the error for a dictionary key with more than 4096
+// levels of nested tuples, dicts and struct instances. Test for it with
+// errors.Is.
+var ErrDictKeyTooDeep = fmt.Errorf("dictionary key nesting depth exceeded (%d)", maxDictKeyDepth)
+
+// MakeDictKey converts a runtime Value into a typed DictKey. It is like
+// TryMakeDictKey, but panics with ErrDictKeyTooDeep if v is nested too deeply.
 func MakeDictKey(v Value) DictKey {
-	visited := make(map[any]bool)
-	return makeDictKeyWithVisited(v, visited, 0)
+	dk, err := TryMakeDictKey(v)
+	if err != nil {
+		panic(err)
+	}
+	return dk
+}
+
+// TryMakeDictKey converts a runtime Value into a typed DictKey. It returns
+// ErrDictKeyTooDeep if v is nested too deeply to be a key.
+//
+// Lazy elements of v are forced. As with Force, a failure in one of them is a
+// panic, not an error result.
+func TryMakeDictKey(v Value) (DictKey, error) {
+	v = Force(v)
+	typ := dictKeyContainerType(v)
+	if typ == "" {
+		return dictKeyOfLeaf(v), nil
+	}
+	var w dictKeyWriter
+	if err := w.writeContainer(v); err != nil {
+		return DictKey{}, err
+	}
+	return DictKey{Type: typ, Key: w.key()}, nil
 }
 
 func writeFramedDictField(sb *strings.Builder, s string) {
@@ -594,6 +628,8 @@ func writeFramedDictField(sb *strings.Builder, s string) {
 	sb.WriteString(s)
 }
 
+// writeStructDefKey writes the definition of a struct and the number of its type
+// arguments. The caller writes the arguments themselves after it.
 func writeStructDefKey(sb *strings.Builder, def *StructDefValue, typeArgs []string) {
 	defOrigin := def
 	if defOrigin.Origin != nil {
@@ -602,13 +638,227 @@ func writeStructDefKey(sb *strings.Builder, def *StructDefValue, typeArgs []stri
 	writeFramedDictField(sb, fmt.Sprintf("%p", defOrigin))
 	sb.WriteString(strconv.Itoa(len(typeArgs)))
 	sb.WriteByte(':')
+}
+
+// dictKeyContainerType returns the DictKey type of a forced tuple, dict or
+// struct instance, and "" for any other value.
+func dictKeyContainerType(v Value) string {
+	switch val := v.(type) {
+	case *TupleValue:
+		if val != nil {
+			return "Tuple"
+		}
+	case *DictValue:
+		if val != nil {
+			return "Dict"
+		}
+	case *StructInstance:
+		if val != nil {
+			return "Struct"
+		}
+	}
+	return ""
+}
+
+// dictKeyWriter writes the key of a container in one traversal. Every nested
+// type and payload is framed by its byte length, but the length of a nested
+// container is known only after its contents. Its prefix is left out of sb and
+// recorded in prefixes; key puts the prefixes in place in one final copy. A
+// parent thus never copies the finished key of a child, which would make the
+// cost of a deep key quadratic.
+type dictKeyWriter struct {
+	sb       strings.Builder
+	prefixes []dictKeyPrefix
+	typeArgs []string // long type arguments left out of sb
+	omitted  int      // total length of the text left out, without unfinished prefixes
+}
+
+// dictKeyPrefix is text that belongs at offset at of sb: the length prefix "n:",
+// or typeArgs[^n] if n is negative.
+type dictKeyPrefix struct{ at, n int }
+
+// writeTypeArgs writes framed type arguments. Long ones are left for key to
+// copy, so that they take no room in sb if the key turns out to be too deep:
+// each level of a nested generic struct repeats the type of all levels below it.
+func (w *dictKeyWriter) writeTypeArgs(typeArgs []string) {
 	for _, ta := range typeArgs {
-		writeFramedDictField(sb, ta)
+		if len(ta) < 64 {
+			writeFramedDictField(&w.sb, ta)
+			continue
+		}
+		w.sb.WriteString(strconv.Itoa(len(ta)))
+		w.sb.WriteByte(':')
+		w.prefixes = append(w.prefixes, dictKeyPrefix{at: w.sb.Len(), n: ^len(w.typeArgs)})
+		w.typeArgs = append(w.typeArgs, ta)
+		w.omitted += len(ta)
 	}
 }
 
-func makeDictKeyWithVisited(v Value, visited map[any]bool, depth int) DictKey {
-	v = Force(v)
+// dictKeyFrame is a container whose payload is being written.
+type dictKeyFrame struct {
+	container Value
+	entries   []hamtEntry // sorted entries, if container is a dict
+	next, n   int         // index of the next element, and their number
+	prefix    int         // index of the payload's length in prefixes
+}
+
+// writeContainer writes the payload of the container root. It keeps the
+// containers around the current position in a slice instead of recursing:
+// forcing an element can build another key, and with a Go frame for each level
+// of every unfinished key, that could overflow the Go stack.
+func (w *dictKeyWriter) writeContainer(root Value) error {
+	var buf [16]dictKeyFrame // spares shallow keys an allocation
+	stack := append(buf[:0], w.begin(root))
+	visited := map[any]bool{root: true} // the containers in stack
+	for len(stack) > 0 {
+		f := &stack[len(stack)-1]
+		el, ok := w.nextElement(f)
+		if !ok {
+			delete(visited, f.container)
+			stack = stack[:len(stack)-1]
+			if len(stack) > 0 {
+				w.endPayload(f.prefix)
+			}
+			continue
+		}
+
+		v := Force(el)
+		typ := dictKeyContainerType(v)
+		if typ == "" {
+			dk := dictKeyOfLeaf(v)
+			writeFramedDictField(&w.sb, dk.Type)
+			writeFramedDictField(&w.sb, dk.Key)
+			continue
+		}
+		writeFramedDictField(&w.sb, typ)
+		prefix := w.startPayload()
+		if visited[v] {
+			if typ == "Dict" {
+				w.sb.WriteString("{...}")
+			} else {
+				w.sb.WriteString("(...)")
+			}
+			w.endPayload(prefix)
+			continue
+		}
+		if len(stack) >= maxDictKeyDepth {
+			return ErrDictKeyTooDeep
+		}
+		visited[v] = true
+		child := w.begin(v)
+		child.prefix = prefix
+		stack = append(stack, child)
+	}
+	return nil
+}
+
+// startPayload records that the length of a payload belongs at the current
+// position, and returns its index in prefixes. Until endPayload sets the length,
+// the record holds the length so far, without unfinished prefixes.
+func (w *dictKeyWriter) startPayload() int {
+	w.prefixes = append(w.prefixes, dictKeyPrefix{at: w.sb.Len(), n: w.sb.Len() + w.omitted})
+	return len(w.prefixes) - 1
+}
+
+func (w *dictKeyWriter) endPayload(prefix int) {
+	n := w.sb.Len() + w.omitted - w.prefixes[prefix].n
+	w.prefixes[prefix].n = n
+	for w.omitted += len("0:"); n >= 10; n /= 10 {
+		w.omitted++
+	}
+}
+
+// begin writes the part of a container's payload that precedes its elements.
+func (w *dictKeyWriter) begin(v Value) dictKeyFrame {
+	f := dictKeyFrame{container: v}
+	switch val := v.(type) {
+	case *TupleValue:
+		if val.IsVariadic {
+			w.sb.WriteByte('1')
+		} else {
+			w.sb.WriteByte('0')
+		}
+		f.n = len(val.Elements)
+	case *DictValue:
+		f.entries = val.SortedEntries()
+		f.n = len(f.entries)
+		w.sb.WriteString(strconv.Itoa(f.n))
+		w.sb.WriteByte(':')
+	case *StructInstance:
+		// Opaque handles (e.g. signal constants, term streams/states, rand, bufio) attach
+		// instance-specific methods without declared fields and rely on pointer identity.
+		if val.Def == nil || (len(val.Def.FieldOrder) == 0 && len(val.Def.EmbeddedNames) == 0 && len(val.Fields) > 0) {
+			w.sb.WriteString(fmt.Sprintf("ptr:%p", val))
+			return f
+		}
+
+		if len(val.TypeArgs) == 0 && len(val.Def.TypeParams) > 0 {
+			inferStructInstanceTypeArgs(val)
+		}
+
+		w.sb.WriteString("val:")
+		writeStructDefKey(&w.sb, val.Def, val.TypeArgs)
+		w.writeTypeArgs(val.TypeArgs)
+		f.n = len(val.Def.FieldOrder)
+		w.sb.WriteString(strconv.Itoa(f.n))
+		w.sb.WriteByte(':')
+	}
+	return f
+}
+
+// nextElement writes what precedes the next element of f and returns the
+// element, not yet forced. It returns false after the last one.
+func (w *dictKeyWriter) nextElement(f *dictKeyFrame) (Value, bool) {
+	for f.next < f.n {
+		i := f.next
+		f.next++
+		switch val := f.container.(type) {
+		case *TupleValue:
+			return val.Elements[i], true
+		case *DictValue:
+			// Dict keys were built when inserted; copying them restarts their depth count.
+			writeFramedDictField(&w.sb, f.entries[i].key.Type)
+			writeFramedDictField(&w.sb, f.entries[i].key.Key)
+			return f.entries[i].val, true
+		case *StructInstance:
+			fName := val.Def.FieldOrder[i]
+			writeFramedDictField(&w.sb, fName)
+			if fVal, ok := val.Fields[fName]; ok && fVal != nil {
+				w.sb.WriteByte('1')
+				return fVal, true
+			}
+			w.sb.WriteByte('0')
+		}
+	}
+	return nil, false
+}
+
+// key returns the payload with all length prefixes in place.
+func (w *dictKeyWriter) key() string {
+	payload := w.sb.String()
+	if len(w.prefixes) == 0 {
+		return payload
+	}
+	var out strings.Builder
+	out.Grow(len(payload) + w.omitted)
+	pos := 0
+	for _, p := range w.prefixes {
+		out.WriteString(payload[pos:p.at])
+		if p.n < 0 {
+			out.WriteString(w.typeArgs[^p.n])
+		} else {
+			out.WriteString(strconv.Itoa(p.n))
+			out.WriteByte(':')
+		}
+		pos = p.at
+	}
+	out.WriteString(payload[pos:])
+	return out.String()
+}
+
+// dictKeyOfLeaf returns the key of a forced value for which
+// dictKeyContainerType returns "".
+func dictKeyOfLeaf(v Value) DictKey {
 	if v == nil {
 		return DictKey{Type: "Nil", Key: "nil"}
 	}
@@ -655,94 +905,17 @@ func makeDictKeyWithVisited(v Value, visited map[any]bool, depth int) DictKey {
 			sb.WriteString(fmt.Sprintf("[%d,%d]", sp[0], sp[1]))
 		}
 		return DictKey{Type: "Match", Key: sb.String()}
-	case *TupleValue:
-		if val == nil {
-			return DictKey{Type: "Nil", Key: "nil"}
-		}
-		if visited[val] || depth > maxInspectDepth {
-			return DictKey{Type: "Tuple", Key: "(...)"}
-		}
-		visited[val] = true
-		defer delete(visited, val)
-
-		var sb strings.Builder
-		if val.IsVariadic {
-			sb.WriteByte('1')
-		} else {
-			sb.WriteByte('0')
-		}
-		// Frame each type and payload by byte length, including nested tuple keys.
-		for _, el := range val.Elements {
-			elemKey := makeDictKeyWithVisited(el, visited, depth+1)
-			writeFramedDictField(&sb, elemKey.Type)
-			writeFramedDictField(&sb, elemKey.Key)
-		}
-		return DictKey{Type: "Tuple", Key: sb.String()}
-	case *DictValue:
-		if val == nil {
-			return DictKey{Type: "Nil", Key: "nil"}
-		}
-		if visited[val] || depth > maxInspectDepth {
-			return DictKey{Type: "Dict", Key: "{...}"}
-		}
-		visited[val] = true
-		defer delete(visited, val)
-
-		entries := val.SortedEntries()
-		var sb strings.Builder
-		sb.WriteString(strconv.Itoa(len(entries)))
-		sb.WriteByte(':')
-		for _, e := range entries {
-			writeFramedDictField(&sb, e.key.Type)
-			writeFramedDictField(&sb, e.key.Key)
-			valKey := makeDictKeyWithVisited(e.val, visited, depth+1)
-			writeFramedDictField(&sb, valKey.Type)
-			writeFramedDictField(&sb, valKey.Key)
-		}
-		return DictKey{Type: "Dict", Key: sb.String()}
-	case *StructInstance:
-		if val == nil {
-			return DictKey{Type: "Nil", Key: "nil"}
-		}
-		if visited[val] || depth > maxInspectDepth {
-			return DictKey{Type: "Struct", Key: "(...)"}
-		}
-		visited[val] = true
-		defer delete(visited, val)
-
-		// Opaque handles (e.g. signal constants, term streams/states, rand, bufio) attach
-		// instance-specific methods without declared fields and rely on pointer identity.
-		if val.Def == nil || (len(val.Def.FieldOrder) == 0 && len(val.Def.EmbeddedNames) == 0 && len(val.Fields) > 0) {
-			return DictKey{Type: "Struct", Key: fmt.Sprintf("ptr:%p", val)}
-		}
-
-		if len(val.TypeArgs) == 0 && len(val.Def.TypeParams) > 0 {
-			inferStructInstanceTypeArgs(val)
-		}
-
-		var sb strings.Builder
-		sb.WriteString("val:")
-		writeStructDefKey(&sb, val.Def, val.TypeArgs)
-		sb.WriteString(strconv.Itoa(len(val.Def.FieldOrder)))
-		sb.WriteByte(':')
-		for _, fName := range val.Def.FieldOrder {
-			writeFramedDictField(&sb, fName)
-			if fVal, ok := val.Fields[fName]; ok && fVal != nil {
-				sb.WriteByte('1')
-				fKey := makeDictKeyWithVisited(fVal, visited, depth+1)
-				writeFramedDictField(&sb, fKey.Type)
-				writeFramedDictField(&sb, fKey.Key)
-			} else {
-				sb.WriteByte('0')
-			}
-		}
-		return DictKey{Type: "Struct", Key: sb.String()}
+	case *TupleValue, *DictValue, *StructInstance:
+		return DictKey{Type: "Nil", Key: "nil"} // only a nil pointer is a leaf
 	case *StructDefValue:
 		if val == nil {
 			return DictKey{Type: "Nil", Key: "nil"}
 		}
 		var sb strings.Builder
 		writeStructDefKey(&sb, val, val.TypeArgs)
+		for _, ta := range val.TypeArgs {
+			writeFramedDictField(&sb, ta)
+		}
 		return DictKey{Type: fmt.Sprintf("%T", val), Key: sb.String()}
 	case *Closure, *BuiltinFunc, *ModuleValue, *InterfaceDefValue:
 		return DictKey{Type: fmt.Sprintf("%T", val), Key: fmt.Sprintf("%p", val)}
