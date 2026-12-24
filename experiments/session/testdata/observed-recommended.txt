@@ -134,11 +134,11 @@
   "x = 1 / 0\n" => ok
   "print x, \"\\n\"\n" => runtime err="<repl:1>:1: division by zero at col 7"
   "print x, \"\\n\"\n" => runtime err="<repl:1>:1: division by zero at col 7"
-  peek x: <thunk>
+  peek x: <error: <repl:1>:1: division by zero at col 7>
   "def bad() -> Int:\n    print \"EFF;\"\n    1 / 0\n" => ok
   "y = bad()\n" => ok
   "print y\n" => runtime out="EFF;" err="<repl:4>:3: division by zero at col 5"
-  "print y\n" => runtime out="EFF;" err="<repl:4>:3: division by zero at col 5"
+  "print y\n" => runtime err="<repl:4>:3: division by zero at col 5"
 == E13 positions
   (write lib.les: "module lib\n\ndef Div(a: Int) -> Int:\n    a / 0\n")
   "import lib\ndef f(a: Int) -> Int:\n    a / 0\n" => ok

@@ -875,6 +875,8 @@ type ModuleValue struct {
 	Name    string
 	Exports map[string]Value
 	Types   map[string]Value
+
+	checked *types.CheckedModule // the version that was run, if it was checked
 }
 
 func (m *ModuleValue) String() string { return fmt.Sprintf("<module %s>", m.Name) }
@@ -1425,7 +1427,8 @@ func thunkRuntimePanic(thunk *Thunk, err error) string {
 		pos = thunk.Expr.Pos()
 	}
 	fn := ""
-	if thunk.Env != nil {
+	// An I/O thunk has an environment but no position to go with its file name.
+	if thunk.Expr != nil && thunk.Env != nil {
 		fn = thunk.Env.Filename
 	}
 	return fmt.Sprintf("runtime error in thunk: %v", FormatRuntimeError(fn, pos, err))
@@ -1453,7 +1456,7 @@ func Force(v Value) Value {
 }
 
 // forceThunk evaluates an unevaluated thunk once. If evaluation panics, the
-// thunk is left according to thunkFailureMode.
+// thunk is left according to the FailedThunk policy of the evaluator.
 func forceThunk(thunk *Thunk) Value {
 	thunk.Evaluating = true
 	defer abandonThunk(thunk)
@@ -1483,35 +1486,48 @@ func abandonThunk(thunk *Thunk) {
 		return
 	}
 	thunk.Evaluating = false
-	switch thunkFailureMode {
-	case thunkKeepsMark:
+	policy := FailedThunkKeepsMark
+	if env := thunk.Env; env != nil && env.ctrl != nil {
+		policy = env.ctrl.failedThunk
+	}
+	switch policy {
+	case FailedThunkKeepsMark:
 		thunk.Evaluating = true
-	case thunkRemembers:
+	case FailedThunkRemembers:
 		r := recover()
-		// Only runtime errors are remembered; exit, interrupts and
-		// return/break/continue signals leave the thunk retryable.
+		// Only runtime errors are remembered. exit, interrupts,
+		// return/break/continue signals and panics of the interpreter itself
+		// leave the thunk as it was.
 		if reason, ok := r.(string); ok {
 			thunk.Value = &thunkError{reason: reason}
+			thunk.Env, thunk.Producer = nil, nil
 		}
-		panic(r)
+		if r != nil {
+			panic(r)
+		}
 	}
 }
 
-type thunkFailurePolicy uint8
+// FailedThunk selects what a thunk whose evaluation failed does when it is
+// demanded again.
+type FailedThunk uint8
 
 const (
-	thunkRetries   thunkFailurePolicy = iota // a failed thunk is evaluated again
-	thunkRemembers                           // a failed thunk fails again with the same message
-	thunkKeepsMark                           // previous behavior: reported as a cycle
+	FailedThunkKeepsMark FailedThunk = iota // reported as a cycle, as before
+	FailedThunkRemembers                    // fails again with the same message
+	FailedThunkRetries                      // evaluated again
 )
 
-// thunkFailureMode is switched only by tests.
-var thunkFailureMode = thunkRetries
+// SetFailedThunk selects what failed thunks do. The default is
+// FailedThunkKeepsMark.
+func (ev *Evaluator) SetFailedThunk(p FailedThunk) { ev.ctrl.failedThunk = p }
 
 // thunkError is stored in Thunk.Value of an unevaluated thunk that failed.
 type thunkError struct{ reason string }
 
-func (e *thunkError) String() string { return "<error: " + e.reason + ">" }
+func (e *thunkError) String() string {
+	return "<error: " + strings.TrimPrefix(e.reason, "runtime error in thunk: ") + ">"
+}
 
 // Environment stores bindings in current scope.
 type Environment struct {

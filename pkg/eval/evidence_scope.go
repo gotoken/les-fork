@@ -16,6 +16,8 @@ type evidenceScope struct {
 	// names caches referencedNames for the AST of one session input, so that
 	// it is released with that input. nil means the process-wide cache.
 	names map[ast.Expr][]string
+	// source locates the expressions of one input or module in its text, or nil.
+	source *sourceText
 }
 
 func (env *Environment) typeInfo() *elab.Info {

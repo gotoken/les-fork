@@ -22,6 +22,22 @@ import (
 	"les/pkg/types"
 )
 
+// FailedThunk selects what a value whose evaluation failed does when it is
+// demanded again.
+type FailedThunk uint8
+
+const (
+	FailedThunkRemembers FailedThunk = iota // fails again with the same message
+	FailedThunkKeepsMark                    // reported as a cycle, as the command line interpreter does
+	FailedThunkRetries                      // evaluated again
+)
+
+var thunkPolicies = [...]eval.FailedThunk{
+	FailedThunkRemembers: eval.FailedThunkRemembers,
+	FailedThunkKeepsMark: eval.FailedThunkKeepsMark,
+	FailedThunkRetries:   eval.FailedThunkRetries,
+}
+
 // Config selects where a session reads and writes. A nil stream means the same
 // default as the command line interpreter.
 type Config struct {
@@ -29,7 +45,13 @@ type Config struct {
 	Stdin          io.Reader
 	Stdout, Stderr io.Writer
 
-	Failed eval.FailedStatement // what a statement that fails leaves behind
+	Failed      eval.FailedStatement // what a statement that fails leaves behind
+	FailedThunk FailedThunk
+
+	// A module is run in the version that the importing code was checked with,
+	// from the content that was checked. With RereadModules its file is read
+	// again instead, and a changed file is an error.
+	RereadModules bool
 
 	// RunIncomplete runs inputs whose status is Incomplete but that have no
 	// syntax error, such as "if true:", as the command line interpreter does.
@@ -70,6 +92,10 @@ type Session struct {
 	executed int               // its statements that completed
 
 	runIncomplete bool
+
+	stop     uint64            // number of the current stop
+	observed []eval.Value      // values referred to at this stop
+	refs     map[string]uint64 // name to the id of its Ref
 }
 
 // New returns an empty session.
@@ -83,6 +109,7 @@ func New(c Config) *Session {
 		modules: eval.NewFileModuleLoader(c.BaseDir),
 
 		runIncomplete: c.RunIncomplete,
+		stop:          stops.Add(1),
 	}
 	if c.Stdin != nil {
 		s.ev.SetInput(c.Stdin)
@@ -95,6 +122,12 @@ func New(c Config) *Session {
 	}
 	s.ev.SetFileModuleLoader(s.modules)
 	s.ev.SetFailedStatement(c.Failed)
+	s.ev.SetFailedThunk(thunkPolicies[c.FailedThunk])
+	if c.RereadModules {
+		s.ev.SetImportCheck(eval.ImportRereads)
+	} else {
+		s.ev.SetImportCheck(eval.ImportKeeps)
+	}
 	return s
 }
 
@@ -111,7 +144,8 @@ func (s *Session) derive() *types.Inferencer {
 	return inf
 }
 
-// Eval checks and runs one input.
+// Eval checks and runs one input. If the input passes checking, every Ref
+// obtained so far becomes stale before the input runs.
 func (s *Session) Eval(f *parser.File) Outcome {
 	if f == nil || f.Program == nil || len(f.Diagnostics) > 0 ||
 		f.Status() == parser.Incomplete && !s.runIncomplete {
@@ -119,7 +153,10 @@ func (s *Session) Eval(f *parser.File) Outcome {
 	}
 	// A module must be checked against the version that is evaluated, so the
 	// checker forgets the modules that were not evaluated.
-	defer s.checked.Retain(s.modules.Loaded)
+	defer func() {
+		s.checked.Retain(s.modules.Loaded)
+		s.checked.Pin(s.modules.Versions())
+	}()
 
 	inf := s.derive()
 	// As in the command line interpreter, a file name identifies declarations.
@@ -129,7 +166,11 @@ func (s *Session) Eval(f *parser.File) Outcome {
 	if err := inf.InferProgram(f.Program); err != nil {
 		return Outcome{Stage: Type, Err: err}
 	}
-	res, err := s.ev.EvalNext(f.Program, inf)
+	// What is observed while the input runs, from code that it calls, is stale
+	// too when it has ended, in whatever way.
+	s.newStop()
+	defer s.newStop()
+	res, err := s.ev.EvalNextFile(f, inf)
 	if s.last != nil {
 		s.last.Compact()
 	}
@@ -146,7 +187,9 @@ func (s *Session) Eval(f *parser.File) Outcome {
 	return o
 }
 
-// Lookup returns the value of a top-level binding without forcing it.
+// Lookup returns the value of a top-level binding without forcing it. Hosts use
+// Observe instead: the value returned here does not become invalid at the next
+// stop.
 func (s *Session) Lookup(name string) (eval.Value, bool) { return s.ev.Lookup(name) }
 
 // Interrupt stops the input that is running, which then ends with Stage Exit

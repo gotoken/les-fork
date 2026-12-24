@@ -34,6 +34,7 @@ func newTestSession(t testing.TB, dir string) *testSession {
 	s.ev.SetOutput(&s.out)
 	s.ev.SetErrorOutput(&s.out)
 	s.ev.SetFileModuleLoader(NewFileModuleLoader(dir))
+	s.ev.SetFailedThunk(FailedThunkRetries)
 	return s
 }
 
@@ -99,12 +100,6 @@ func (s *testSession) wantErr(src, part string) {
 	if err == nil || !strings.Contains(err.Error(), part) {
 		s.t.Errorf("input %q: err %v; want containing %q", src, err, part)
 	}
-}
-
-func withThunkPolicy(t testing.TB, p thunkFailurePolicy) {
-	old := thunkFailureMode
-	thunkFailureMode = p
-	t.Cleanup(func() { thunkFailureMode = old })
 }
 
 func TestSessionDefinitionsAndOrigins(t *testing.T) {
@@ -239,17 +234,17 @@ func TestSessionFailedInputsDoNotLeakIntoGenericCache(t *testing.T) {
 func TestThunkFailurePolicies(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
-		policy        thunkFailurePolicy
+		policy        FailedThunk
 		second, third string // error of the second force; output after the fix
 		effects       int    // times the side effect ran in two forces
 	}{
-		{"previous", thunkKeepsMark, "blackhole", "blackhole", 1},
-		{"retry", thunkRetries, "undefined identifier: later", "41", 2},
-		{"remember", thunkRemembers, "undefined identifier: later", "undefined identifier: later", 1},
+		{"previous", FailedThunkKeepsMark, "blackhole", "blackhole", 1},
+		{"retry", FailedThunkRetries, "undefined identifier: later", "41", 2},
+		{"remember", FailedThunkRemembers, "undefined identifier: later", "undefined identifier: later", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			withThunkPolicy(t, tc.policy)
 			s := newTestSession(t, t.TempDir())
+			s.ev.SetFailedThunk(tc.policy)
 			s.want("def noisy(): Int:\n    print(\"effect\")\n    return later()\nx = (noisy(), 0)\n", "")
 			var printed string
 			var errs []string
@@ -277,12 +272,12 @@ func TestThunkFailurePolicies(t *testing.T) {
 
 func TestThunkFailureSideEffects(t *testing.T) {
 	for _, tc := range []struct {
-		policy thunkFailurePolicy
+		policy FailedThunk
 		want   int
-	}{{thunkKeepsMark, 1}, {thunkRetries, 2}, {thunkRemembers, 1}} {
-		withThunkPolicy(t, tc.policy)
+	}{{FailedThunkKeepsMark, 1}, {FailedThunkRetries, 2}, {FailedThunkRemembers, 1}} {
 		path := filepath.Join(t.TempDir(), "log")
 		s := newTestSession(t, t.TempDir())
+		s.ev.SetFailedThunk(tc.policy)
 		s.want(fmt.Sprintf("import fs\ndef effect(): Int:\n    fs::WriteFile(%q + fs::Exists(%q).Inspect(), \"x\")\n    return 1 / 0\nx = (effect(), 0)\n", path, path+"false"), "")
 		s.eval("v = x[0]!\n")
 		s.eval("v = x[0]!\n")
@@ -296,9 +291,12 @@ func TestThunkFailureSideEffects(t *testing.T) {
 // A thunk runs at the call depth of the scope that wrote it, not of the caller,
 // so forcing it deep in a recursion does not make it fail.
 func TestThunkDepthIsNotTheCallersDepth(t *testing.T) {
-	s := newTestSession(t, t.TempDir())
-	s.want(fmt.Sprintf("def two(n: Int): Int:\n    if n == 0:\n        return 0\n    return two(n - 1)\nx = (two(10), 0)\ndef deep(n: Int): Int:\n    if n == 0:\n        return x[0]!\n    return deep(n - 1)\nlimit = %d\n", maxCallDepth-5), "")
-	s.want("v = deep(limit)\n", "")
+	for _, p := range []FailedThunk{FailedThunkRetries, FailedThunkRemembers, FailedThunkKeepsMark} {
+		s := newTestSession(t, t.TempDir())
+		s.ev.SetFailedThunk(p)
+		s.want(fmt.Sprintf("def two(n: Int): Int:\n    if n == 0:\n        return 0\n    return two(n - 1)\nx = (two(10), 0)\ndef deep(n: Int): Int:\n    if n == 0:\n        return x[0]!\n    return deep(n - 1)\nlimit = %d\n", maxCallDepth-5), "")
+		s.want("v = deep(limit)\n", "")
+	}
 }
 
 func TestPeekString(t *testing.T) {
@@ -351,10 +349,10 @@ func TestPeekString(t *testing.T) {
 		t.Errorf("thunk cycle: %s", got)
 	}
 
-	withThunkPolicy(t, thunkRemembers)
+	s.ev.SetFailedThunk(FailedThunkRemembers)
 	s.want("e = (1 / 0, 0)\n", "")
 	s.eval("w = e[0]!\n")
-	if got := peek("e\n", PeekOptions{}); !strings.Contains(got, "<error: runtime error in thunk:") {
+	if got := peek("e\n", PeekOptions{}); !strings.Contains(got, "(<error: <repl:12>:1: division by zero at col 8>, 0)") {
 		t.Errorf("failed thunk: %s", got)
 	}
 }

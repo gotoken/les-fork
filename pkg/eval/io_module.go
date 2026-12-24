@@ -161,7 +161,7 @@ func (ev *Evaluator) initIOModule() {
 			if numBytes == 0 {
 				return BytesValue(""), nil
 			}
-			return NewActionThunk(func() (Value, error) {
+			return ev.newOpThunk(opStdinRead, func() (Value, error) {
 				r := ev.globalEnv.GetStdinReader()
 				allocSize := numBytes
 				if allocSize > 64*1024 {

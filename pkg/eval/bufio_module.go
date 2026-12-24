@@ -425,7 +425,7 @@ func (ev *Evaluator) makeBufioReaderInstance(getReader func() *bufio.Reader, def
 				return BytesValue(""), nil
 			}
 
-			return NewActionThunk(func() (Value, error) {
+			return ev.newOpThunk(opReaderRead, func() (Value, error) {
 				br := getReader()
 				// Cap allocation to avoid huge allocations
 				allocSize := numBytes
@@ -459,7 +459,7 @@ func (ev *Evaluator) makeBufioReaderInstance(getReader func() *bufio.Reader, def
 			if len(args) != 0 {
 				return nil, fmt.Errorf("ReadLine expects 0 arguments, got %d", len(args))
 			}
-			return NewActionThunk(func() (Value, error) {
+			return ev.newOpThunk(opReaderReadLine, func() (Value, error) {
 				br := getReader()
 				line, err := br.ReadString('\n')
 				if err != nil && err != io.EOF && err != io.ErrNoProgress {
@@ -502,7 +502,7 @@ func (ev *Evaluator) makeBufioReaderInstance(getReader func() *bufio.Reader, def
 			}
 			delimStr := string(sv)
 
-			return NewActionThunk(func() (Value, error) {
+			return ev.newOpThunk(opReaderReadString, func() (Value, error) {
 				br := getReader()
 				// A5: Support arbitrary multi-character delimiter
 				delimBytes := []byte(delimStr)
@@ -547,7 +547,7 @@ func (ev *Evaluator) makeBufioReaderInstance(getReader func() *bufio.Reader, def
 			if len(args) != 0 {
 				return nil, fmt.Errorf("ReadByte expects 0 arguments, got %d", len(args))
 			}
-			return NewActionThunk(func() (Value, error) {
+			return ev.newOpThunk(opReaderReadByte, func() (Value, error) {
 				br := getReader()
 				b, err := br.ReadByte()
 				if err == io.EOF || err == io.ErrNoProgress {
@@ -571,7 +571,7 @@ func (ev *Evaluator) makeBufioReaderInstance(getReader func() *bufio.Reader, def
 			if len(args) != 0 {
 				return nil, fmt.Errorf("ReadRune expects 0 arguments, got %d", len(args))
 			}
-			return NewActionThunk(func() (Value, error) {
+			return ev.newOpThunk(opReaderReadRune, func() (Value, error) {
 				br := getReader()
 				r, size, err := br.ReadRune()
 				if err == io.EOF || err == io.ErrNoProgress {
@@ -614,7 +614,7 @@ func (ev *Evaluator) makeBufioReaderInstance(getReader func() *bufio.Reader, def
 				return BytesValue(""), nil
 			}
 
-			return NewActionThunk(func() (Value, error) {
+			return ev.newOpThunk(opReaderPeek, func() (Value, error) {
 				br := getReader()
 				data, err := br.Peek(numBytes)
 				if err != nil && err != io.EOF && err != io.ErrNoProgress && len(data) == 0 {

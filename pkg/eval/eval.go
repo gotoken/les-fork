@@ -44,6 +44,7 @@ type Evaluator struct {
 	disableEmergencyOSExit bool
 	session                *evalSession // non-nil once EvalNext has been used
 	failedStatement        FailedStatement
+	importCheck            ImportCheck
 }
 
 func NewEvaluator() *Evaluator {
@@ -362,7 +363,7 @@ func (ev *Evaluator) registerBuiltins() {
 			if err != nil {
 				return nil, err
 			}
-			return NewActionThunk(func() (Value, error) {
+			return ev.newOpThunk(opGets, func() (Value, error) {
 				v := Force(rawThunk)
 				if checkValueMatchesType(v, "Error", ev.globalEnv) {
 					if si, ok := v.(*StructInstance); ok {
@@ -2474,12 +2475,25 @@ func (env *Environment) evalStmt(stmt ast.Stmt) (Value, error) {
 
 	case *ast.ImportStmt:
 		alias := s.Alias
+		// In a session the module must be the version this code was checked with.
+		var want *types.CheckedModule
+		if env.ctrl.checkedLoad != nil {
+			if inf, ok := env.Inferencer.(*types.Inferencer); ok && inf != nil {
+				want = inf.CheckedImport(s.Path)
+			}
+		}
+		// Only the scopes of session inputs have a name cache.
+		inModule := env.evidence == nil || env.evidence.names == nil
 		if existingMod, ok := env.GetModule(s.Path); ok {
+			if err := existingMod.checkVersion(want, env.Filename, inModule); err != nil {
+				return nil, err
+			}
 			if alias != "" && alias != existingMod.Name {
 				aliasedMod := &ModuleValue{
 					Name:    alias,
 					Exports: existingMod.Exports,
 					Types:   existingMod.Types,
+					checked: existingMod.checked,
 				}
 				env.RegisterModule(aliasedMod)
 			}
@@ -2488,7 +2502,16 @@ func (env *Environment) evalStmt(stmt ast.Stmt) (Value, error) {
 		if env.Loader == nil {
 			return nil, fmt.Errorf("module loader not configured")
 		}
-		modVal, err := env.Loader(s.Path)
+		var modVal *ModuleValue
+		var err error
+		if want != nil {
+			modVal, err = env.ctrl.checkedLoad(s.Path, want, env.Filename, inModule)
+		} else {
+			modVal, err = env.Loader(s.Path)
+		}
+		if _, ok := err.(*moduleVersionError); ok {
+			return nil, err
+		}
 		if err != nil {
 			return nil, fmt.Errorf("failed to import module '%s': %w", s.Path, err)
 		}
@@ -2498,12 +2521,12 @@ func (env *Environment) evalStmt(stmt ast.Stmt) (Value, error) {
 		}
 		// Register module with alias name
 		// Register module with alias name without mutating cached modVal
-		env.RegisterModule(&ModuleValue{Name: alias, Exports: modVal.Exports, Types: modVal.Types})
+		env.RegisterModule(modVal.named(alias))
 		if s.Path != alias {
-			env.RegisterModule(&ModuleValue{Name: s.Path, Exports: modVal.Exports, Types: modVal.Types})
+			env.RegisterModule(modVal.named(s.Path))
 		}
 		if canonicalName != "" && canonicalName != alias && canonicalName != s.Path {
-			env.RegisterModule(&ModuleValue{Name: canonicalName, Exports: modVal.Exports, Types: modVal.Types})
+			env.RegisterModule(modVal.named(canonicalName))
 		}
 		return nil, nil
 

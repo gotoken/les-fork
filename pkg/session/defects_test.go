@@ -167,30 +167,9 @@ func TestPeekStringIsBounded(t *testing.T) {
 	}
 }
 
-// Gap: an import in a function body runs after checking, so a rewritten module
-// is checked in one version and run in another.
-func TestImportInFunctionDiverges(t *testing.T) {
-	dir := t.TempDir()
-	write := func(src string) {
-		if err := os.WriteFile(filepath.Join(dir, "lz.les"), []byte(src), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	write("def Val(): Int:\n    return 1\n")
-	h := newHarness(t, dir)
-	h.want("def f(): Int:\n    import lz\n    return lz::Val()\n", OK, "", "")
-	write("def Val(): String:\n    return \"str\"\n")
-	h.want("n: Int = f()\n", OK, "", "")
-	h.want("n\n", OK, "", "")
-	h.want("print(n + 1)\n", Runtime, "", "unsupported binary operation str + 1")
-}
-
 // A runtime error that a user Writer turns into an Error value lets the program
-// go on to force the same thunk again. The command line reports a blackhole the
-// second time and does not repeat the effect; a session runs it again.
-func TestFailedThunkForcedTwice(t *testing.T) {
-	h := newHarness(t, t.TempDir())
-	o, out := h.eval(`import bufio
+// go on to force the same thunk again.
+const failedTwiceProgram = `import bufio
 def eff(): Int:
     print "EFF;"
     1 / 0
@@ -207,9 +186,27 @@ r = w.Flush()!
 w2 = bufio::Writer(W())
 _ = w2.WriteString("abc")!
 print w2.Flush()!
-`)
-	if o.Stage != OK || strings.Count(out, "EFF;") != 2 || strings.Contains(out, "blackhole") {
-		t.Errorf("stage %d, output %q", o.Stage, out)
+`
+
+func TestFailedThunkForcedTwice(t *testing.T) {
+	for _, c := range []struct {
+		name            string
+		policy          FailedThunk
+		effects, cycles int
+	}{
+		{"keeps mark", FailedThunkKeepsMark, 1, 1},
+		{"remembers", FailedThunkRemembers, 1, 0},
+		{"retries", FailedThunkRetries, 2, 0},
+	} {
+		var out strings.Builder
+		s := New(Config{Stdin: strings.NewReader(""), Stdout: &out, Stderr: &out, FailedThunk: c.policy})
+		// Print the first failure as well as the second.
+		o := s.Eval(parser.ParseFile("<test>", strings.Replace(failedTwiceProgram, "r = w.Flush()!", "print w.Flush()!", 1)))
+		zero := 2 - c.cycles
+		if o.Stage != OK || strings.Count(out.String(), "EFF;") != c.effects || strings.Count(out.String(), "blackhole") != c.cycles || strings.Count(out.String(), "division by zero") != zero {
+			t.Errorf("%s: stage %d, %v, output %q", c.name, o.Stage, o.Err, out.String())
+		}
+		t.Logf("%s: %q", c.name, out.String())
 	}
 }
 

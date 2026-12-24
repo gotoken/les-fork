@@ -79,6 +79,10 @@ type evalControl struct {
 	caughtMask uint32
 	pending    []signalKind
 	errorDef   *StructDefValue
+
+	// Not signal matters; every environment reaches them here.
+	failedThunk FailedThunk
+	checkedLoad func(path string, want *types.CheckedModule, importer string, inModule bool) (*ModuleValue, error)
 }
 
 func newEvalControl() *evalControl {

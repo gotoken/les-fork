@@ -1,6 +1,7 @@
 package types
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -17,6 +18,8 @@ type FileModuleLoader struct {
 	legacyEvaluation bool
 	cache            map[string]*ModuleType
 	loading          map[string]bool // circular import detection
+	pinned           map[string]*CheckedModule
+	observe          func(path string) // used by tests: a module is checked
 }
 
 func NewFileModuleLoader(baseDir string) *FileModuleLoader {
@@ -35,6 +38,10 @@ func (fml *FileModuleLoader) Load(modPath string) (*ModuleType, error) {
 	if mod, ok := fml.cache[modPath]; ok {
 		return mod, nil
 	}
+	if v := fml.pinned[modPath]; v != nil && v.module != nil {
+		fml.cache[modPath] = v.module
+		return v.module, nil
+	}
 
 	if fml.loading[modPath] {
 		return nil, fmt.Errorf("circular import detected for module '%s'", modPath)
@@ -44,22 +51,9 @@ func (fml *FileModuleLoader) Load(modPath string) (*ModuleType, error) {
 		delete(fml.loading, modPath)
 	}()
 
-	// Resolve file path
-	targetFile := filepath.Join(fml.baseDir, modPath+".les")
-	if _, err := os.Stat(targetFile); os.IsNotExist(err) {
-		// Try directory module: modPath/module.les or modPath/main.les
-		targetFile = filepath.Join(fml.baseDir, modPath, "module.les")
-		if _, err2 := os.Stat(targetFile); os.IsNotExist(err2) {
-			targetFile = filepath.Join(fml.baseDir, modPath, "main.les")
-			if _, err3 := os.Stat(targetFile); os.IsNotExist(err3) {
-				return nil, fmt.Errorf("module file not found: '%s.les' or '%s/module.les'", modPath, modPath)
-			}
-		}
-	}
-
-	contentBytes, err := os.ReadFile(targetFile)
+	targetFile, contentBytes, err := readModule(fml.baseDir, modPath)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read module file %s: %w", targetFile, err)
+		return nil, err
 	}
 
 	// Lex & Parse
@@ -75,6 +69,10 @@ func (fml *FileModuleLoader) Load(modPath string) (*ModuleType, error) {
 	modName := prog.ModuleName
 	if modName == "" {
 		modName = filepath.Base(modPath)
+	}
+
+	if fml.observe != nil {
+		fml.observe(modPath)
 	}
 
 	// Type inference in dedicated module inferencer
@@ -107,7 +105,10 @@ func (fml *FileModuleLoader) Load(modPath string) (*ModuleType, error) {
 		Name:    modName,
 		Exports: exports,
 		Types:   typesMap,
+		checked: &CheckedModule{Path: modPath, File: targetFile, Content: contentBytes, Sum: sha256.Sum256(contentBytes), Imports: modInf.imports},
 	}
+	modVal.checked.module = modVal
+	modVal.checked.seal()
 
 	fml.cache[modPath] = modVal
 	return modVal, nil
@@ -134,4 +135,27 @@ func (inf *Inferencer) SetDeclarationSource(file, moduleName string, content []b
 	inf.declModuleName = moduleName
 	inf.unit = typeid.FileUnit(inf.declModule, content)
 	inf.declFilePending = true
+}
+
+// readModule finds and reads the file of the module at modPath.
+func readModule(baseDir, modPath string) (string, []byte, error) {
+	// Resolve file path
+	targetFile := filepath.Join(baseDir, modPath+".les")
+	if _, err := os.Stat(targetFile); os.IsNotExist(err) {
+		// Try directory module: modPath/module.les or modPath/main.les
+		targetFile = filepath.Join(baseDir, modPath, "module.les")
+		if _, err2 := os.Stat(targetFile); os.IsNotExist(err2) {
+			targetFile = filepath.Join(baseDir, modPath, "main.les")
+			if _, err3 := os.Stat(targetFile); os.IsNotExist(err3) {
+				return "", nil, fmt.Errorf("module file not found: '%s.les' or '%s/module.les'", modPath, modPath)
+			}
+		}
+	}
+
+	contentBytes, err := os.ReadFile(targetFile)
+	if err != nil {
+		return "", nil, fmt.Errorf("failed to read module file %s: %w", targetFile, err)
+	}
+
+	return targetFile, contentBytes, nil
 }

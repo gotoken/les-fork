@@ -54,6 +54,9 @@ type Parser struct {
 	errorPositions      []ast.Position // parallel to errors
 	errorMessages       []string       // parallel to errors, without location
 	lastSignificant     lexer.Token    // last token that is not layout or EOF
+
+	rt     *rangeTracker // non-nil when source ranges are collected
+	curIdx int           // index of curToken in the lexer's token record
 }
 
 func NewParser(l *lexer.Lexer) *Parser {
@@ -90,6 +93,7 @@ func (p *Parser) addError(line, col int, format string, args ...any) {
 func (p *Parser) nextToken() {
 	p.curToken = p.peekToken
 	p.peekToken = p.l.NextToken()
+	p.curIdx++
 	switch p.peekToken.Type {
 	case lexer.TokenNewline, lexer.TokenIndent, lexer.TokenDedent, lexer.TokenEOF:
 	default:
@@ -130,8 +134,10 @@ func (p *Parser) ParseProgram() *ast.Program {
 
 	// Check optional file-level module declaration
 	if p.curTokenIs(lexer.TokenModule) {
+		modStart := p.curIdx
 		modStmt := p.parseModuleDecl()
 		if modStmt != nil {
+			p.markNode(modStmt, modStart)
 			prog.ModuleName = modStmt.Name
 			prog.Body = append(prog.Body, modStmt)
 		}
@@ -158,6 +164,15 @@ func (p *Parser) parseStmt() ast.Stmt {
 	if p.curTokenIs(lexer.TokenEOF) {
 		return nil
 	}
+	start := p.curIdx
+	res := p.parseStmtInner()
+	if p.rt != nil && res != nil && !isNilNode(res) {
+		p.markNode(res, start)
+	}
+	return res
+}
+
+func (p *Parser) parseStmtInner() ast.Stmt {
 	var res ast.Stmt
 	switch p.curToken.Type {
 	case lexer.TokenModule:
@@ -317,6 +332,7 @@ func (p *Parser) parseStructDef() *ast.StructDef {
 
 	p.skipNewlines()
 	for !p.curTokenIs(lexer.TokenDedent) && !p.curTokenIs(lexer.TokenEOF) {
+		memberStart := p.curIdx
 		if p.curTokenIs(lexer.TokenDef) {
 			m := p.parseFuncDef()
 			if m != nil {
@@ -398,14 +414,16 @@ func (p *Parser) parseStructDef() *ast.StructDef {
 			if opName != "" && p.expectPeek(lexer.TokenLParen) {
 				params, blockParam := p.parseFuncParams()
 				returnType, body := p.parseFuncReturnTypeAndBody()
-				methods = append(methods, &ast.FuncDef{
+				opDef := &ast.FuncDef{
 					Position:   opPos,
 					Name:       opName,
 					Params:     params,
 					BlockParam: blockParam,
 					ReturnType: strings.TrimSpace(returnType),
 					Body:       body,
-				})
+				}
+				p.markNode(opDef, memberStart)
+				methods = append(methods, opDef)
 			}
 		} else {
 			p.nextToken()
@@ -554,6 +572,15 @@ func (p *Parser) parseInterfaceDef() *ast.InterfaceDef {
 }
 
 func (p *Parser) parseFuncDef() *ast.FuncDef {
+	start := p.curIdx
+	fd := p.parseFuncDefInner()
+	if fd != nil {
+		p.markNode(fd, start)
+	}
+	return fd
+}
+
+func (p *Parser) parseFuncDefInner() *ast.FuncDef {
 	// def name(params): body
 	pos := p.curPos()
 	p.nextToken() // consume 'def'
@@ -1282,6 +1309,7 @@ func isDestructuringIdent(s string) bool {
 
 func (p *Parser) parseTuplePattern() (*ast.TuplePattern, string) {
 	pos := p.curPos()
+	start := p.curIdx
 	p.nextToken() // consume '('
 	var rawParts []string
 	rawParts = append(rawParts, "(")
@@ -1330,11 +1358,15 @@ func (p *Parser) parseTuplePattern() (*ast.TuplePattern, string) {
 		p.nextToken() // consume ')'
 	}
 
-	return &ast.TuplePattern{
+	tp := &ast.TuplePattern{
 		Position: pos,
 		Elements: elems,
 		RestName: restName,
-	}, strings.Join(rawParts, "")
+	}
+	if p.rt != nil {
+		p.markNodeTo(tp, start, p.prevRealIdx())
+	}
+	return tp, strings.Join(rawParts, "")
 }
 
 func (p *Parser) isMemberAssignOnCurrentLine() bool {
@@ -1470,6 +1502,7 @@ func (p *Parser) parseUnpackDeclWithParen() *ast.UnpackDecl {
 
 func (p *Parser) parseUnpackDeclWithoutParen() *ast.UnpackDecl {
 	pos := p.curPos()
+	start := p.curIdx
 	var elems []string
 	var restName string
 	for {
@@ -1500,6 +1533,14 @@ func (p *Parser) parseUnpackDeclWithoutParen() *ast.UnpackDecl {
 			break
 		}
 	}
+	pat := &ast.TuplePattern{
+		Position: pos,
+		Elements: elems,
+		RestName: restName,
+	}
+	if p.rt != nil {
+		p.markNodeTo(pat, start, p.prevRealIdx())
+	}
 	if p.curTokenIs(lexer.TokenAssign) {
 		p.nextToken() // consume '='
 	}
@@ -1508,12 +1549,8 @@ func (p *Parser) parseUnpackDeclWithoutParen() *ast.UnpackDecl {
 	p.finishExprStmt(prevErrors, val)
 	return &ast.UnpackDecl{
 		Position: pos,
-		Pattern: &ast.TuplePattern{
-			Position: pos,
-			Elements: elems,
-			RestName: restName,
-		},
-		Value: val,
+		Pattern:  pat,
+		Value:    val,
 	}
 }
 
@@ -1708,6 +1745,7 @@ func (p *Parser) parseExpr(precedence int) ast.Expr {
 	isStmtStart := p.atStatementStart
 	p.atStatementStart = false // only top-level statement expression starts here
 
+	exprStart := p.curIdx
 	prefix := p.parsePrefix()
 	if prefix == nil {
 		return nil
@@ -1735,6 +1773,7 @@ func (p *Parser) parseExpr(precedence int) ast.Expr {
 				Block:        block,
 				ParenOmitted: true,
 			}
+			p.markNode(prefix, exprStart)
 		}
 	}
 
@@ -1792,8 +1831,10 @@ func (p *Parser) parseExpr(precedence int) ast.Expr {
 						ParenOmitted: true,
 					},
 				}
+				p.markNode(prefix.(*ast.OptionalChainExpr).Expr, exprStart)
 			}
 		}
+		p.markNode(prefix, exprStart)
 	}
 
 	return prefix
@@ -1863,6 +1904,15 @@ func (p *Parser) parseCallArgumentsWithoutParens() []ast.Expr {
 }
 
 func (p *Parser) parsePrefix() ast.Expr {
+	start := p.curIdx
+	e := p.parsePrefixInner()
+	if p.rt != nil && e != nil && !isNilNode(e) {
+		p.markNode(e, start)
+	}
+	return e
+}
+
+func (p *Parser) parsePrefixInner() ast.Expr {
 	pos := p.curPos()
 	switch p.curToken.Type {
 	case lexer.TokenAt:
@@ -2079,6 +2129,7 @@ func (p *Parser) parseLambdaExpr() *ast.LambdaExpr {
 func (p *Parser) parseTupleItem(closing lexer.TokenType) (ast.Expr, bool) {
 	if p.curTokenIs(lexer.TokenDot) {
 		pos := p.curPos()
+		start := p.curIdx
 		dotCount := 0
 		for p.curTokenIs(lexer.TokenDot) {
 			dotCount++
@@ -2104,7 +2155,9 @@ func (p *Parser) parseTupleItem(closing lexer.TokenType) (ast.Expr, bool) {
 			p.addError(pos.Line, pos.Col, "expected '...' for tuple spread")
 		}
 		inner := p.parseExpr(PREC_LOWEST)
-		return &ast.SpreadExpr{Position: pos, Expr: inner}, false
+		sp := &ast.SpreadExpr{Position: pos, Expr: inner}
+		p.markNode(sp, start)
+		return sp, false
 	}
 	return p.parseExpr(PREC_LOWEST), false
 }
@@ -2174,6 +2227,7 @@ func (p *Parser) parseGroupOrTuple() ast.Expr {
 	p.delimiterDepth++
 	defer func() { p.delimiterDepth-- }()
 	pos := p.curPos()
+	open := p.curIdx
 	// ( ) -> empty tuple
 	if p.peekTokenIs(lexer.TokenRParen) {
 		p.nextToken() // consume ')'
@@ -2218,6 +2272,7 @@ func (p *Parser) parseGroupOrTuple() ast.Expr {
 	// Single element without comma: (expr) -> grouped expression
 	p.expectDelimitedClose(first, lexer.TokenRParen, ")")
 	p.markWrappedInParens(first)
+	p.markParen(first, open)
 	return first
 }
 
@@ -2376,6 +2431,19 @@ func rewrapOptionalChain(node, base ast.Expr, chain *ast.OptionalChainExpr, pos 
 }
 
 func (p *Parser) parseInfix(left ast.Expr) ast.Expr {
+	start := p.curIdx
+	e := p.parseInfixInner(left)
+	if p.rt != nil && e != nil && !isNilNode(e) && e != left {
+		if oc, ok := e.(*ast.OptionalChainExpr); ok {
+			// The chain wraps the postfix step that was just parsed.
+			p.markNode(oc.Expr, start)
+		}
+		p.markNode(e, start)
+	}
+	return e
+}
+
+func (p *Parser) parseInfixInner(left ast.Expr) ast.Expr {
 	pos := p.curPos()
 	switch p.curToken.Type {
 	case lexer.TokenColonColon:
@@ -2889,6 +2957,15 @@ func (p *Parser) parseElseExpr(left ast.Expr) ast.Expr {
 }
 
 func (p *Parser) parseElseInlineStmt() ast.Stmt {
+	start := p.curIdx
+	stmt := p.parseElseInlineStmtInner()
+	if p.rt != nil && stmt != nil {
+		p.markNode(stmt, start)
+	}
+	return stmt
+}
+
+func (p *Parser) parseElseInlineStmtInner() ast.Stmt {
 	pos := p.curPos()
 	switch p.curToken.Type {
 	case lexer.TokenReturn:
@@ -2925,15 +3002,18 @@ func (p *Parser) parseElseInlineStmt() ast.Stmt {
 func (p *Parser) parseCallArgumentItem() ast.Expr {
 	if p.curTokenIs(lexer.TokenIdent) && p.peekTokenIs(lexer.TokenColon) {
 		pos := p.curPos()
+		start := p.curIdx
 		name := p.curToken.Literal
 		p.nextToken() // consume ident
 		p.nextToken() // consume ':'
 		val := p.parseExpr(PREC_LOWEST)
-		return &ast.NamedArgExpr{
+		na := &ast.NamedArgExpr{
 			Position: pos,
 			Name:     name,
 			Value:    val,
 		}
+		p.markNode(na, start)
+		return na
 	}
 	return p.parseExpr(PREC_LOWEST)
 }
@@ -2966,6 +3046,13 @@ func (p *Parser) parseCallArguments() []ast.Expr {
 }
 
 func (p *Parser) parseBlockLiteral() *ast.BlockLiteral {
+	start := p.curIdx
+	b := p.parseBlockLiteralInner()
+	p.markNode(b, start)
+	return b
+}
+
+func (p *Parser) parseBlockLiteralInner() *ast.BlockLiteral {
 	pos := p.curPos()
 	p.inClosureDepth++
 	defer func() { p.inClosureDepth-- }()

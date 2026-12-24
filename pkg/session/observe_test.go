@@ -53,7 +53,7 @@ func TestObserveWithoutForcing(t *testing.T) {
 	if o := run("x[1]!\n", Runtime); !strings.Contains(o.Err.Error(), "<repl:1>:1: division by zero") {
 		t.Error(o.Err)
 	}
-	peek("x", "(1, <thunk>)")
+	peek("x", "(1, <error: <repl:1>:1: division by zero at col 11>)")
 
 	run("d = {\"k\": 1 + 2}\n", OK)
 	peek("d", "<thunk>")

@@ -2162,6 +2162,8 @@ type ModuleType struct {
 	Name    string
 	Exports map[string]Type // values/functions/constructors accessible via mod::Member
 	Types   map[string]Type // types accessible via mod::Type in type annotations
+
+	checked *CheckedModule // nil for built-in modules
 }
 
 func (m *ModuleType) String() string { return "Module<" + m.Name + ">" }

@@ -519,6 +519,7 @@ type Inferencer struct {
 	modules           map[string]*ModuleType
 	registeredModules map[string]bool
 	moduleLoader      func(path string) (*ModuleType, error)
+	imports           map[string]*CheckedModule // versions checked for import paths
 	ExprTypes    map[ast.Expr]Type
 	StmtTypes    map[ast.Stmt]Type
 	// CallTypeArgs holds the type arguments inferred for calls of generic
@@ -2869,6 +2870,7 @@ func (inf *Inferencer) inferOtherStmt(stmt ast.Stmt) error {
 	case *ast.ImportStmt:
 		if inf.registeredModules[s.Path] {
 			mod := inf.modules[s.Path]
+			inf.recordImport(s.Path, mod)
 			if s.Alias != "" && mod != nil {
 				inf.setModule(s.Alias, mod)
 			}
@@ -2887,6 +2889,7 @@ func (inf *Inferencer) inferOtherStmt(stmt ast.Stmt) error {
 			if err != nil {
 				return err
 			}
+			inf.recordImport(s.Path, mod)
 			if s.Alias != "" {
 				inf.setModule(s.Alias, mod)
 			}

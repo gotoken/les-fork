@@ -23,6 +23,7 @@ func (inf *Inferencer) Next() *Inferencer {
 		modules:           maps.Clone(inf.modules),
 		registeredModules: maps.Clone(inf.registeredModules),
 		moduleLoader:      inf.moduleLoader,
+		imports:           maps.Clone(inf.imports),
 		ExprTypes:         make(map[ast.Expr]Type),
 		StmtTypes:         make(map[ast.Stmt]Type),
 		CallTypeArgs:      make(map[ast.Expr][]Type),
@@ -67,7 +68,7 @@ func (inf *Inferencer) NextAfter(n int) *Inferencer {
 	}
 	undo := inf.journal.undo
 	for i := len(undo) - 1; i >= inf.journal.marks[n]; i-- {
-		undo[i](next.scope, next.modules)
+		undo[i](next)
 	}
 	return next
 }
@@ -88,14 +89,15 @@ func (inf *Inferencer) Compact() {
 
 // sessionJournal records how to revert top-level changes, in order.
 type sessionJournal struct {
-	undo  []func(*Scope, map[string]*ModuleType)
-	marks []int // len(undo) at the start of each top-level statement
+	undo  []func(*Inferencer) // applied to the successor
+	marks []int               // len(undo) at the start of each top-level statement
 }
 
 func (j *sessionJournal) saveBinding(s *Scope, name string) {
 	typ, bound := s.bindings[name]
 	declared, isType := s.declared[name], s.typeNames[name]
-	j.undo = append(j.undo, func(sc *Scope, _ map[string]*ModuleType) {
+	j.undo = append(j.undo, func(n *Inferencer) {
+		sc := n.scope
 		if bound {
 			sc.bindings[name] = typ
 		} else {
@@ -115,11 +117,11 @@ func (j *sessionJournal) saveBinding(s *Scope, name string) {
 func (inf *Inferencer) setModule(name string, mod *ModuleType) {
 	if inf.journal != nil {
 		old, ok := inf.modules[name]
-		inf.journal.undo = append(inf.journal.undo, func(_ *Scope, m map[string]*ModuleType) {
+		inf.journal.undo = append(inf.journal.undo, func(n *Inferencer) {
 			if ok {
-				m[name] = old
+				n.modules[name] = old
 			} else {
-				delete(m, name)
+				delete(n.modules, name)
 			}
 		})
 	}

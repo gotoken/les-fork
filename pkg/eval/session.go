@@ -7,6 +7,7 @@ import (
 
 	"les/pkg/ast"
 	"les/pkg/elab"
+	"les/pkg/parser"
 	"les/pkg/types"
 )
 
@@ -117,6 +118,16 @@ func (c *statementChanges) undo(top *Environment, policy FailedStatement) {
 // Bindings and modules are shared by all inputs. File name, inference snapshot
 // and type evidence belong to the input, so closures and thunks keep their own.
 func (ev *Evaluator) EvalNext(prog *ast.Program, inf *types.Inferencer) (EvalResult, error) {
+	return ev.evalNext(prog, inf, nil)
+}
+
+// EvalNextFile is EvalNext for f.Program. Thunks made by f can be described if
+// f has ranges.
+func (ev *Evaluator) EvalNextFile(f *parser.File, inf *types.Inferencer) (EvalResult, error) {
+	return ev.evalNext(f.Program, inf, f)
+}
+
+func (ev *Evaluator) evalNext(prog *ast.Program, inf *types.Inferencer, f *parser.File) (EvalResult, error) {
 	if !inf.CheckedProgram(prog) {
 		return EvalResult{}, fmt.Errorf("checked evaluation requires a successful inference snapshot of this program with type evidence enabled")
 	}
@@ -131,8 +142,16 @@ func (ev *Evaluator) EvalNext(prog *ast.Program, inf *types.Inferencer) (EvalRes
 	ev.SetInferencer(inf)
 	ev.setElaboration(cat.Elaborate(inf))
 	ev.globalEnv.evidence.names = make(map[ast.Expr][]string)
+	ev.globalEnv.evidence.source = newSourceText(f)
 	if ev.fileModuleLoader != nil {
 		ev.fileModuleLoader.setTypeCatalog(cat)
+		if f != nil && f.Ranges != nil {
+			ev.fileModuleLoader.ranges = true
+		}
+		if ev.importCheck != ImportUnchecked {
+			ev.fileModuleLoader.reread = ev.importCheck == ImportRereads
+			ev.ctrl.checkedLoad = ev.fileModuleLoader.load
+		}
 	}
 
 	g := ev.globalEnv
@@ -186,6 +205,17 @@ func (env *Environment) defaultScope(def *Environment) *Environment {
 func (ev *Evaluator) Lookup(name string) (Value, bool) {
 	v, ok := ev.globalEnv.store[name]
 	return v, ok
+}
+
+// Versions returns the versions of the modules that have been evaluated.
+func (fml *FileModuleLoader) Versions() map[string]*types.CheckedModule {
+	m := make(map[string]*types.CheckedModule)
+	for path, mod := range fml.cache {
+		if mod.checked != nil {
+			m[path] = mod.checked
+		}
+	}
+	return m
 }
 
 // Loaded reports whether the module at path has been evaluated.
