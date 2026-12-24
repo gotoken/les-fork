@@ -35,6 +35,13 @@ jobs:
       - name: Run test suite
         run: go test -v -count=1 ./...
 
+      - name: Build for js/wasm
+        if: matrix.os == 'ubuntu-latest'
+        env:
+          GOOS: js
+          GOARCH: wasm
+        run: go build ./...
+
       - name: Verify CLI version output
         run: go run ./cmd/les -v
 
