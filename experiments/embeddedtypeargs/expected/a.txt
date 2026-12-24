@@ -1,0 +1,111 @@
+=== 01_issue.les (exit 0)
+true Inner[Int]
+s
+true Inner[Int]
+=== 02_nodict.les (exit 0)
+true
+Inner[Int] true false T/not T
+s
+Inner[Int] true false T/not T
+Outer[Int | String] Inner[Int | String]
+false false true
+match Union
+T/T promoted:T/T Inner[Int | String] 1 true
+=== 03_share.les (exit 0)
+s Inner[Int | String] Inner[Int]
+2.5 Inner[Int | Float]
+after b: Inner[Int | String] Inner[Int]
+3 Inner[Int]
+after c: Inner[Int | String] Inner[Int | Float] Inner[Int]
+=== 04_copy.les (exit 0)
+2 Outer[Int] Inner[Int]
+3 Outer[Int] Inner[Int]
+a: Outer[Int] Inner[Int] i: Inner[Int]
+2 Outer[Int] Inner[Int] j: Inner[Int]
+=== 05_init.les (exit 0)
+s Outer[Int | String] Inner[Int | String]
+true Inner[Int]
+s Auto[String] Inner[String] true false
+s Plain[String] Inner[String] true false
+=== 06_init_leak.les (exit 0)
+Inner[String] | Inner[String] | Inner[String]
+=== 07_initializing.les (exit 0)
+Type Warning: 07_initializing.les:7: Unknown type of variable 'w' at col 9
+during init: Inner[Int | String] 1
+after write: 2 Inner[Int]
+2 Inner[Int]
+=== 08_multi.les (exit 0)
+2 Outer[Int]
+s Top[Int | String] Outer[Int | String] Inner[Int] m: Outer[Int] Inner[Int] i: Inner[Int]
+s Top[String] Outer[String] Inner[String]
+=== 10_unknown.les (exit 0)
+Inner
+s Outer[String] Inner[String] u: Inner
+Inner[Unknown]
+2 Outer[Int] Inner[Int] m: Inner[Unknown] false
+s Outer[Int | String] Inner[Int | String] n: Inner[Int]
+=== 11_union_extract.les (exit 0)
+s
+Inner[Int | String] false true
+Union
+=== 12_static_reject.les (exit 1)
+Type Error: 12_static_reject.les:21: type mismatch in argument 1: expected Inner[Int], got Inner[Int | String] at col 12
+=== 13_method_unsound.les (exit 0)
+s
+Box[Int | String] String false false
+Inner[Int | String] String
+Box[Int | String] true true Inner[Int | String]
+(Int) -> Box[Int] | (Int) -> Box[Int]
+=== 14_eq_dict.les (exit 0)
+s
+2 union int | o.Inner -> union i -> int
+2 x
+=== 15_struct_eq.les (exit 1)
+s
+Runtime Error: 15_struct_eq.les:16: unsupported binary operation Inner(v: 1) == Inner(v: 1) at col 15
+=== 16_two_slots.les (exit 0)
+s Inner[Int | String] Inner[Int]
+s Inner[Int | String] Inner[Int] 1
+=== 17_thunk.les (exit 0)
+built
+Inner[Int]
+typed
+eval v
+1 1 1 1
+eval v2
+s 3 3
+=== 18_first_error.les (exit 1)
+Inner[Int]
+type ok
+eval v
+Runtime Error: 18_first_error.les:8: key not found in dict: v at col 5
+=== 20_nested.les (exit 0)
+s Mid[Int] Inner[Int] | Mid[Int | String] Inner[Int] Inner[Int]
+Outer[Int] Mid[Int] Inner[Int]
+Outer[String] Mid[String] Inner[String]
+=== 21_static_vs_runtime_probe.les (exit 1)
+Type Error: 21_static_vs_runtime_probe.les:9: type mismatch in argument 1: expected Inner[Int], got Inner[Int | String] at col 24
+=== 22_copy_update_explicit.les (exit 1)
+Type Error: 22_copy_update_explicit.les:7: type mismatch in argument 1 of struct 'Plain' constructor: expected Int | String, got Plain[Int] at col 25
+=== 23_copy_update_mutation.les (exit 0)
+2 Outer[Int] Inner[Int]
+s Outer[Int | String] Inner[Int | String] | a: Outer[Int] Inner[Int]
+=== 24_constraint.les (exit 0)
+s Inner[Int | String] Inner[Int]
+=== 25_phantom.les (exit 0)
+s Inner[String] true false | Inner false
+=== 26_plain_field_covariance.les (exit 0)
+s Holder[Int | String] Inner[Int]
+Inner[Int] Box[Int] String
+Inner[Int] Box[Int] String
+=== 27_constraint_bypass.les (exit 0)
+s C[Int | String] C[Int]
+s C[String]
+=== 28_generic_self_field_init.les (exit 1)
+Type Error: 28_generic_self_field_init.les:6: struct 'Node' has no field 'saved' at col 9
+=== 09_module/main.les (exit 0)
+s Outer[Int | String] Inner[Int | String] i: Inner[Int] true
+true false false 1
+u Inner[Int | String]
+=== 19_module_nominal/main.les (exit 0)
+Inner[P | lib::P] false false | true false

@@ -1,0 +1,7 @@
+module lib
+
+struct P:
+    a: Int
+
+struct Inner[T]:
+    n: Int

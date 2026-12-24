@@ -1,0 +1,8 @@
+struct Node[T]:
+    v: T
+    saved: Node[T]
+    def init(v: T):
+        self.v = v
+        self.saved = self
+n = Node(1)
+print n.v, "\n"

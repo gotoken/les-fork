@@ -1,0 +1,9 @@
+struct Inner[T]:
+    v: T
+struct Outer[T]:
+    Inner[T]
+    w: T
+i = Inner(v: 1)
+o = Outer(Inner: i, w: "s")
+d = {i: "x"}
+print o.w, " ", d.Has(o.Inner), "\n"

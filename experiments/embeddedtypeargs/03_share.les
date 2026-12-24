@@ -1,0 +1,25 @@
+struct Inner[T]:
+    v: T
+    def Is(x: Int | String) -> String:
+        match x:
+            case T:
+                "T"
+            case _:
+                "not T"
+    def Check() -> Bool:
+        v is T
+    def Name() -> String:
+        @Type()
+struct Outer[T]:
+    Inner[T]
+    w: T
+
+i = Inner(v: 1)
+a = Outer(Inner: i, w: "s")
+print a.w, " ", a.Inner.Type(), " ", i.Type(), "\n"
+b = Outer(Inner: i, w: 2.5)
+print b.w, " ", b.Inner.Type(), "\n"
+print "after b: ", a.Inner.Type(), " ", i.Type(), "\n"
+c = Outer(Inner: i, w: 3)
+print c.w, " ", c.Inner.Type(), "\n"
+print "after c: ", a.Inner.Type(), " ", b.Inner.Type(), " ", i.Type(), "\n"

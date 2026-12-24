@@ -1,0 +1,13 @@
+struct Inner[T]:
+    v: T
+struct Outer[T]:
+    Inner[T]
+    seen: String
+    early: Inner[T]
+    w: T
+    def init(w: T):
+        self.seen = self.Inner.Type()
+        self.early = self.Inner
+        self.w = w
+o = Outer("s")
+print o.seen, " | ", o.early.Type(), " | ", o.Inner.Type(), "\n"

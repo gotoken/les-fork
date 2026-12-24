@@ -1,0 +1,18 @@
+struct Inner[T]:
+    v: T
+    def Get() -> T:
+        v
+struct Outer[T]:
+    Inner[T]
+    w: T
+def note(s: String, x: Int) -> Int:
+    print "eval ", s, "\n"
+    x
+i = Inner(v: note("v", 1))
+o = Outer(Inner: i, w: note("w", 2))
+print "built\n"
+print o.Inner.Type(), "\n"
+print "typed\n"
+print i.v, " ", o.Inner.v, " ", o.v, " ", o.Get(), "\n"
+p = Outer(Inner: Inner(v: note("v2", 3)), w: "s")
+print p.w, " ", p.v, " ", p.Inner.v, "\n"

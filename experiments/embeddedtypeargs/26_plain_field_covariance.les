@@ -1,0 +1,18 @@
+# No embedding: an ordinary generic field and a covariant parameter.
+struct Box[T]:
+    v: T
+struct Inner[T]:
+    v: T
+    def Wrap(x: T) -> Box[T]:
+        Box[T](v: x)
+struct Holder[T]:
+    item: Inner[T]
+    w: T
+def widen(x: Inner[Int | String]) -> String:
+    b = x.Wrap("s")
+    x.Type() + " " + b.Type() + " " + b.v.Type()
+i = Inner(v: 1)
+h = Holder(item: i, w: "s")
+print h.w, " ", h.Type(), " ", h.item.Type(), "\n"
+print widen(i), "\n"
+print widen(h.item), "\n"

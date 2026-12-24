@@ -1,0 +1,17 @@
+struct Inner[T]:
+    v: T
+struct Outer[T: Int]:
+    w: T
+struct Plain[T]:
+    Inner[T]
+    w: T
+struct C[T: Int]:
+    v: T
+struct D[T]:
+    C[T]
+    w: T
+i = C(v: 1)
+o = D(C: i, w: "s")
+print o.w, " ", o.C.Type(), " ", i.Type(), "\n"
+e = D(w: "s")
+print e.w, " ", e.C.Type(), "\n"

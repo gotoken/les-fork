@@ -1,0 +1,11 @@
+import "lib"
+struct Outer[T]:
+    lib::Inner[T]
+    w: T
+i = lib::Inner(v: 1)
+d = {i: "x"}
+o = Outer(Inner: i, w: "s")
+print o.w, " ", o.Type(), " ", o.Inner.Type(), " i: ", i.Type(), " ", d.Has(i), "\n"
+print i is lib::Inner[Int], " ", o.Inner is lib::Inner[Int], " ", o.Inner is lib::Inner[String], " ", o.v, "\n"
+b = Outer(o, w: "u")
+print b.w, " ", b.Inner.Type(), "\n"

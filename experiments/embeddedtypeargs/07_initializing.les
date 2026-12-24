@@ -1,0 +1,19 @@
+struct Inner[T]:
+    v: T
+    u: Int = 0
+    def init(v: T):
+        self.v = v
+        self.u = 1
+        w = wrap[Int | String](self, "s")
+        print "during init: ", w.Type(), " ", w.u, "\n"
+        self.u = 2
+        print "after write: ", w.u, " ", self.Type(), "\n"
+struct Outer[T]:
+    Inner[T]
+    w: T
+def wrap[U](x: Inner[U], y: U):
+    o = Outer(Inner: x, w: y)
+    o.w
+    o.Inner
+i = Inner(1)
+print i.u, " ", i.Type(), "\n"

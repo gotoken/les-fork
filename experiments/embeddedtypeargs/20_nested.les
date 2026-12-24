@@ -1,0 +1,16 @@
+struct Inner[T]:
+    v: T
+struct Mid[T]:
+    Inner[T]
+    m: T
+struct Outer[T]:
+    Mid[T]
+    w: T
+a = Mid(m: 1, Inner: Inner(v: 1))
+o = Outer(Mid: a, w: "s")
+print o.w, " ", a.Type(), " ", a.Inner.Type(), " | ", o.Mid.Type(), " ", o.Mid.Inner.Type(), " ", o.Inner.Type(), "\n"
+def f[U](x: U) -> String:
+    q = Outer(w: x)
+    q.Type() + " " + q.Mid.Type() + " " + q.Mid.Inner.Type()
+print f(1), "\n"
+print f("s"), "\n"

@@ -1,0 +1,22 @@
+struct Inner[T]:
+    v: T
+    def Is(x: T) -> String:
+        match x:
+            case T:
+                "T"
+            case _:
+                "not T"
+struct Outer[T]:
+    Inner[T]
+    w: T
+
+i = Inner(v: 1)
+o = Outer(Inner: i, w: "s")
+print o.w, "\n"
+k = Inner[Int | String](v: 1)
+j = Inner(v: 1)
+d = {k: "union", j: "int"}
+print d.Len(), " ", d[k], " ", d[j], " | o.Inner -> ", d.Get(o.Inner, "none"), " i -> ", d.Get(i, "none"), "\n"
+d2 = {i: "x"}
+d3 = d2.Set(o.Inner, "y")
+print d3.Len(), " ", d3[i], "\n"

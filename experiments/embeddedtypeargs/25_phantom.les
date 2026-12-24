@@ -1,0 +1,8 @@
+struct Inner[T]:
+    n: Int
+struct Outer[T]:
+    Inner[T]
+    w: T
+u = Inner(n: 1)
+a = Outer(Inner: u, w: "s")
+print a.w, " ", a.Inner.Type(), " ", a.Inner is Inner[String], " ", a.Inner is Inner[Int], " | ", u.Type(), " ", u is Inner[Int], "\n"

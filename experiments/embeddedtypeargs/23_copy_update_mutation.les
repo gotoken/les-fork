@@ -1,0 +1,13 @@
+struct Inner[T]:
+    v: T
+struct Outer[T]:
+    Inner[T]
+    w: T
+struct Holder[T]:
+    o: Outer[T]
+def widen(a: Outer[Int | String]) -> Outer[Int | String]:
+    Outer(a, w: "s")
+a = Outer(Inner: Inner(v: 1), w: 2)
+print a.w, " ", a.Type(), " ", a.Inner.Type(), "\n"
+b = widen(a)
+print b.w, " ", b.Type(), " ", b.Inner.Type(), " | a: ", a.Type(), " ", a.Inner.Type(), "\n"

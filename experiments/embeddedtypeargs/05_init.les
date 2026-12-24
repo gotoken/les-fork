@@ -1,0 +1,25 @@
+struct Inner[T]:
+    v: T
+struct Outer[T]:
+    Inner[T]
+    w: T
+    def init(x: Inner[T], w: T):
+        self.Inner = x
+        self.w = w
+struct Auto[T]:
+    Inner[T]
+    w: T
+    def init(w: T):
+        self.w = w
+struct Plain[T]:
+    Inner[T]
+    w: T
+i = Inner(v: 1)
+d = {i: "x"}
+o = Outer(i, "s")
+print o.w, " ", o.Type(), " ", o.Inner.Type(), "\n"
+print d.Has(i), " ", i.Type(), "\n"
+a = Auto("s")
+print a.w, " ", a.Type(), " ", a.Inner.Type(), " ", a.Inner is Inner[String], " ", a.Inner is Inner[Int], "\n"
+p = Plain(w: "s")
+print p.w, " ", p.Type(), " ", p.Inner.Type(), " ", p.Inner is Inner[String], " ", p.Inner is Inner[Int], "\n"

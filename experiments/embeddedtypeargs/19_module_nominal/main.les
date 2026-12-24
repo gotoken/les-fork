@@ -1,0 +1,9 @@
+import "lib"
+struct P:
+    b: Int
+struct Outer[T]:
+    lib::Inner[T]
+    w: T
+i = lib::Inner[lib::P](n: 1)
+o = Outer[P | lib::P](Inner: i, w: P(b: 1))
+print o.Inner.Type(), " ", o.Inner is lib::Inner[lib::P], " ", o.Inner is lib::Inner[P], " | ", i is lib::Inner[lib::P], " ", i is lib::Inner[P], "\n"

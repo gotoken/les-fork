@@ -3552,7 +3552,7 @@ func (env *Environment) instantiateStructWithEvidence(sDef *StructDefValue, args
 						embTypeArgs[i] = substituteTypeString(a, substMap)
 					}
 					if subInst, ok := inst.Embedded[lookupName]; ok && subInst != nil {
-						subInst.TypeArgs = embTypeArgs
+						respecializeEmbedded(inst, lookupName, embName, subInst, embTypeArgs, nil)
 					}
 				}
 			}
@@ -3563,6 +3563,8 @@ func (env *Environment) instantiateStructWithEvidence(sDef *StructDefValue, args
 	if initDef, hasInit := sDef.Methods["init"]; hasInit {
 		return env.instantiateStructWithInit(sDef, initDef, args, reps)
 	}
+
+	fresh := make(map[*StructInstance]bool) // experiment: auto-generated embeds
 
 	// Positional index for non-named arguments
 	posIdx := 0
@@ -3716,6 +3718,7 @@ func (env *Environment) instantiateStructWithEvidence(sDef *StructDefValue, args
 			}
 			subInst, err := targetEnv.instantiateStruct(targetDef, []ast.Expr{})
 			if err == nil {
+				fresh[subInst] = true
 				embedded[lookupName] = subInst
 				fields[lookupName] = subInst
 				if _, exists := fields[fName]; !exists {
@@ -3756,7 +3759,7 @@ func (env *Environment) instantiateStructWithEvidence(sDef *StructDefValue, args
 					embTypeArgs[i] = substituteTypeString(a, substMap)
 				}
 				if subInst, ok := inst.Embedded[lookupName]; ok && subInst != nil {
-					subInst.TypeArgs = embTypeArgs
+					respecializeEmbedded(inst, lookupName, embName, subInst, embTypeArgs, fresh)
 				}
 			}
 		}
@@ -3793,6 +3796,8 @@ func (env *Environment) instantiateStructWithInit(sDef *StructDefValue, initDef 
 			fields[fName] = &TupleValue{Elements: []Value{}}
 		}
 	}
+
+	fresh := make(map[*StructInstance]bool) // experiment: auto-generated embeds
 
 	// 2. Auto-instantiate embedded struct instances if defined in environment
 	for _, embName := range sDef.EmbeddedNames {
@@ -3855,6 +3860,7 @@ func (env *Environment) instantiateStructWithInit(sDef *StructDefValue, initDef 
 				}
 				subInst, err := targetEnv.instantiateStruct(targetDef, []ast.Expr{})
 				if err == nil {
+					fresh[subInst] = true
 					embedded[lookupName] = subInst
 					fields[lookupName] = subInst
 					fName := lookupName
@@ -4041,7 +4047,7 @@ func (env *Environment) instantiateStructWithInit(sDef *StructDefValue, initDef 
 					embTypeArgs[i] = substituteTypeString(a, substMap)
 				}
 				if subInst, ok := inst.Embedded[lookupName]; ok && subInst != nil {
-					subInst.TypeArgs = embTypeArgs
+					respecializeEmbedded(inst, lookupName, embName, subInst, embTypeArgs, fresh)
 				}
 			}
 		}

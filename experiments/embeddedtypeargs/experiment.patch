@@ -1,0 +1,207 @@
+diff --git a/pkg/eval/eval.go b/pkg/eval/eval.go
+index d0f7a32..5577171 100644
+--- a/pkg/eval/eval.go
++++ b/pkg/eval/eval.go
+@@ -3552,7 +3552,7 @@ func (env *Environment) instantiateStructWithEvidence(sDef *StructDefValue, args
+ 						embTypeArgs[i] = substituteTypeString(a, substMap)
+ 					}
+ 					if subInst, ok := inst.Embedded[lookupName]; ok && subInst != nil {
+-						subInst.TypeArgs = embTypeArgs
++						respecializeEmbedded(inst, lookupName, embName, subInst, embTypeArgs, nil)
+ 					}
+ 				}
+ 			}
+@@ -3564,6 +3564,8 @@ func (env *Environment) instantiateStructWithEvidence(sDef *StructDefValue, args
+ 		return env.instantiateStructWithInit(sDef, initDef, args, reps)
+ 	}
+ 
++	fresh := make(map[*StructInstance]bool) // experiment: auto-generated embeds
++
+ 	// Positional index for non-named arguments
+ 	posIdx := 0
+ 
+@@ -3716,6 +3718,7 @@ func (env *Environment) instantiateStructWithEvidence(sDef *StructDefValue, args
+ 			}
+ 			subInst, err := targetEnv.instantiateStruct(targetDef, []ast.Expr{})
+ 			if err == nil {
++				fresh[subInst] = true
+ 				embedded[lookupName] = subInst
+ 				fields[lookupName] = subInst
+ 				if _, exists := fields[fName]; !exists {
+@@ -3756,7 +3759,7 @@ func (env *Environment) instantiateStructWithEvidence(sDef *StructDefValue, args
+ 					embTypeArgs[i] = substituteTypeString(a, substMap)
+ 				}
+ 				if subInst, ok := inst.Embedded[lookupName]; ok && subInst != nil {
+-					subInst.TypeArgs = embTypeArgs
++					respecializeEmbedded(inst, lookupName, embName, subInst, embTypeArgs, fresh)
+ 				}
+ 			}
+ 		}
+@@ -3794,6 +3797,8 @@ func (env *Environment) instantiateStructWithInit(sDef *StructDefValue, initDef
+ 		}
+ 	}
+ 
++	fresh := make(map[*StructInstance]bool) // experiment: auto-generated embeds
++
+ 	// 2. Auto-instantiate embedded struct instances if defined in environment
+ 	for _, embName := range sDef.EmbeddedNames {
+ 		lookupName := embName
+@@ -3855,6 +3860,7 @@ func (env *Environment) instantiateStructWithInit(sDef *StructDefValue, initDef
+ 				}
+ 				subInst, err := targetEnv.instantiateStruct(targetDef, []ast.Expr{})
+ 				if err == nil {
++					fresh[subInst] = true
+ 					embedded[lookupName] = subInst
+ 					fields[lookupName] = subInst
+ 					fName := lookupName
+@@ -4041,7 +4047,7 @@ func (env *Environment) instantiateStructWithInit(sDef *StructDefValue, initDef
+ 					embTypeArgs[i] = substituteTypeString(a, substMap)
+ 				}
+ 				if subInst, ok := inst.Embedded[lookupName]; ok && subInst != nil {
+-					subInst.TypeArgs = embTypeArgs
++					respecializeEmbedded(inst, lookupName, embName, subInst, embTypeArgs, fresh)
+ 				}
+ 			}
+ 		}
+diff --git a/pkg/eval/embed_experiment.go b/pkg/eval/embed_experiment.go
+new file mode 100644
+index 0000000..64c8e29
+--- /dev/null
++++ b/pkg/eval/embed_experiment.go
+@@ -0,0 +1,58 @@
++package eval
++
++import (
++	"os"
++	"slices"
++	"strings"
++)
++
++// EmbedMode selects how a generic embedded instance is re-specialized.
++// Experiment only; not for submission.
++//
++//	""        baseline: overwrite TypeArgs in place
++//	"a"       clone a non-fresh instance when TypeArgs differ; drop typeArgsRep
++//	"akeep"   like "a" but keep the original typeArgsRep on the clone
++//	"b"       keep the concrete TypeArgs of a non-fresh instance; fill only missing
++//	          or Unknown ones from the outer struct, on a clone
++//	"bstrict" never touch a non-fresh instance
++var EmbedMode = os.Getenv("LES_EMBED_MODE")
++
++func respecializeEmbedded(inst *StructInstance, lookupName, embName string, sub *StructInstance, args []string, fresh map[*StructInstance]bool) {
++	if EmbedMode == "" || fresh[sub] {
++		sub.TypeArgs = args
++		return
++	}
++	if EmbedMode == "bstrict" {
++		return
++	}
++	if EmbedMode == "b" && len(sub.TypeArgs) == len(args) {
++		merged := slices.Clone(sub.TypeArgs)
++		for i, a := range merged {
++			if a == "Unknown" {
++				merged[i] = args[i]
++			}
++		}
++		args = merged
++	}
++	if slices.Equal(sub.TypeArgs, args) {
++		return
++	}
++	clone := *sub // Fields and Embedded maps are shared, so thunks are shared
++	clone.TypeArgs = args
++	clone.IsInitializing = false
++	if EmbedMode != "akeep" {
++		clone.typeArgsRep = nil
++	}
++	fName := lookupName
++	if i := strings.LastIndex(fName, "::"); i >= 0 {
++		fName = fName[i+2:]
++	}
++	inst.Embedded[lookupName] = &clone
++	for _, k := range []string{lookupName, embName, fName} {
++		if v, ok := inst.Fields[k]; ok {
++			if ev, done := PeekEvaluated(v); done && ev == Value(sub) {
++				inst.Fields[k] = &clone
++			}
++		}
++	}
++}
+diff --git a/pkg/eval/embed_experiment_test.go b/pkg/eval/embed_experiment_test.go
+new file mode 100644
+index 0000000..4b55a71
+--- /dev/null
++++ b/pkg/eval/embed_experiment_test.go
+@@ -0,0 +1,72 @@
++package eval
++
++import (
++	"os"
++	"path/filepath"
++	"testing"
++
++	"les/pkg/lexer"
++	"les/pkg/parser"
++)
++
++// Experiment only: after re-specialization, the short name, the qualified name
++// and Embedded must reach the same instance.
++func TestEmbedExperimentAliases(t *testing.T) {
++	const src = `
++import "lib"
++struct Outer[T]:
++    lib::Inner[T]
++    w: T
++struct Init[T]:
++    lib::Inner[T]
++    w: T
++    def init(x: lib::Inner[T], w: T):
++        self.Inner = x
++        self.w = w
++i = lib::Inner(v: 1)
++plain = Outer(Inner: i, w: "s")
++viaInit = Init(i, "s")
++auto = Outer(w: "s")
++base = Outer(w: 1)
++copied = Outer(base, w: 2)
++replaced = Outer(base, Inner: i)
++`
++	const lib = `
++module lib
++
++struct Inner[T]:
++    v: T
++`
++	dir := t.TempDir()
++	if err := os.WriteFile(filepath.Join(dir, "lib.les"), []byte(lib), 0o644); err != nil {
++		t.Fatal(err)
++	}
++	defer func(old string) { EmbedMode = old }(EmbedMode)
++	for _, mode := range []string{"", "a", "akeep", "b", "bstrict"} {
++		EmbedMode = mode
++		ev := NewEvaluator()
++		ev.SetFileModuleLoader(NewFileModuleLoader(dir))
++		if _, err := ev.EvalProgram(parser.NewParser(lexer.NewLexer(src)).ParseProgram()); err != nil {
++			t.Fatalf("mode %q: %v", mode, err)
++		}
++		get := func(name string) *StructInstance {
++			v, ok := ev.globalEnv.Get(name)
++			if !ok {
++				t.Fatalf("mode %q: missing %s", mode, name)
++			}
++			return Force(v).(*StructInstance)
++		}
++		orig := get("i")
++		for _, name := range []string{"plain", "viaInit", "auto", "base", "copied", "replaced"} {
++			o := get(name)
++			emb := o.Embedded["lib::Inner"]
++			for _, k := range []string{"Inner", "lib::Inner"} {
++				got, _ := Force(o.Fields[k]).(*StructInstance)
++				if got != emb {
++					t.Errorf("mode %q %s: Fields[%q]=%p, Embedded=%p", mode, name, k, got, emb)
++				}
++			}
++			t.Logf("mode %q %s: Embedded.TypeArgs=%v sameAsI=%v i.TypeArgs=%v", mode, name, emb.TypeArgs, emb == orig, orig.TypeArgs)
++		}
++	}
++}

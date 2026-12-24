@@ -1,0 +1,13 @@
+struct Inner[T]:
+    v: T
+    def init(v: T):
+        self.v = v
+        w = wrap(self, "s")
+        print w.Type(), "\n"
+struct Outer[T]:
+    Inner[T]
+    w: T
+def wrap[U](x: Inner[U], y: U):
+    Outer(Inner: x, w: y)
+i = Inner(1)
+print i.Type(), "\n"

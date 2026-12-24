@@ -1,0 +1,25 @@
+struct Box[T]:
+    v: T
+struct Inner[T]:
+    v: T
+    def Wrap(x: T) -> Box[T]:
+        Box[T](v: x)
+    def Make(x: T) -> Inner[T]:
+        Inner[T](v: x)
+    def IsT(x: T) -> Bool:
+        x is T
+    def Self2() -> Self:
+        Inner(v: v)
+struct Outer[T]:
+    Inner[T]
+    w: T
+i = Inner(v: 1)
+o = Outer(Inner: i, w: "s")
+print o.w, "\n"
+b = o.Inner.Wrap("s")
+print b.Type(), " ", b.v.Type(), " ", b is Box[Int], " ", b is Box[String], "\n"
+m = o.Inner.Make("s")
+print m.Type(), " ", m.v.Type(), "\n"
+p = o.Wrap("s")
+print p.Type(), " ", o.Inner.IsT("s"), " ", o.IsT("s"), " ", o.Self2().Type(), "\n"
+print o.Inner.Wrap.Type(), " | ", i.Wrap.Type(), "\n"

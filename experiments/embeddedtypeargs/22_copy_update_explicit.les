@@ -1,0 +1,8 @@
+struct Plain[T]:
+    a: T
+    b: Int
+p = Plain[Int](a: 1, b: 1)
+q = Plain[Int](p, b: 2)
+print q.a, "\n"
+r = Plain[Int | String](p, b: 3)
+print r.a, "\n"

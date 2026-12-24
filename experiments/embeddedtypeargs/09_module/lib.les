@@ -1,0 +1,4 @@
+module lib
+
+struct Inner[T]:
+    v: T

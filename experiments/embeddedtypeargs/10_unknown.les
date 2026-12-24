@@ -1,0 +1,18 @@
+struct Inner[T]:
+    n: Int
+struct Outer[T]:
+    Inner[T]
+    w: T
+u = Inner(n: 1)
+print u.Type(), "\n"
+a = Outer(Inner: u, w: "s")
+print a.w, " ", a.Type(), " ", a.Inner.Type(), " u: ", u.Type(), "\n"
+def mk[T](x: T | Error) -> Inner[T]:
+    Inner[T](n: 1)
+m = mk(Error("e"))
+print m.Type(), "\n"
+b = Outer(Inner: m, w: 2)
+print b.w, " ", b.Type(), " ", b.Inner.Type(), " m: ", m.Type(), " ", m is Inner[String], "\n"
+n = Inner[Int](n: 1)
+c = Outer[Int | String](Inner: n, w: "s")
+print c.w, " ", c.Type(), " ", c.Inner.Type(), " n: ", n.Type(), "\n"

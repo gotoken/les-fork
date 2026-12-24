@@ -1,0 +1,14 @@
+struct Inner[T]:
+    v: T
+struct Outer[T]:
+    Inner[T]
+    w: T
+def boom(s: String) -> Int:
+    print "eval ", s, "\n"
+    {"ok": 1}[s]
+i = Inner(v: boom("v"))
+o = Outer(Inner: i, w: boom("w"))
+print o.Inner.Type(), "\n"
+print "type ok\n"
+print o.v, "\n"
+print o.w, "\n"

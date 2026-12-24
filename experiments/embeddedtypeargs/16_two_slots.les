@@ -1,0 +1,19 @@
+struct Inner[T]:
+    v: T
+struct Outer[T]:
+    Inner[T]
+    other: Inner[T]
+    w: T
+struct Keep[T]:
+    Inner[T]
+    early: Inner[T]
+    w: T
+    def init(x: Inner[T], w: T):
+        self.Inner = x
+        self.early = self.Inner
+        self.w = w
+i = Inner(v: 1)
+o = Outer(Inner: i, other: i, w: "s")
+print o.w, " ", o.Inner.Type(), " ", o.other.Type(), "\n"
+k = Keep(i, "s")
+print k.w, " ", k.Inner.Type(), " ", k.early.Type(), " ", k.v, "\n"

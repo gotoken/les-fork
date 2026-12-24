@@ -1,0 +1,16 @@
+struct Inner[T]:
+    v: T
+    def Is(x: T) -> String:
+        match x:
+            case T:
+                "T"
+            case _:
+                "not T"
+struct Outer[T]:
+    Inner[T]
+    w: T
+
+i = Inner(v: 1)
+o = Outer(Inner: i, w: "s")
+print o.w, "\n"
+print o.Inner == i, "\n"
