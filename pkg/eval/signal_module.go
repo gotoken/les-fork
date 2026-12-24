@@ -7,7 +7,6 @@ import (
 	"os/signal"
 	"sync"
 	"sync/atomic"
-	"syscall"
 
 	"les/pkg/ast"
 	"les/pkg/types"
@@ -54,19 +53,6 @@ func (k signalKind) name() string {
 }
 
 const allSignalsMask uint32 = (1 << 0) | (1 << 1) | (1 << 2)
-
-func signalKindFromOS(sig os.Signal) (signalKind, bool) {
-	switch sig {
-	case os.Interrupt, syscall.SIGINT:
-		return sigKindInterrupt, true
-	case syscall.SIGTERM:
-		return sigKindTerminate, true
-	case syscall.SIGHUP:
-		return sigKindHangup, true
-	default:
-		return 0, false
-	}
-}
 
 // evalControl coordinates interrupt abort vs caught signal wakeups across an Evaluator.
 type evalControl struct {
@@ -220,7 +206,7 @@ func (ev *Evaluator) startSignalWatcher() func() {
 	sigCh := make(chan os.Signal, 4)
 	stopCh := make(chan struct{})
 	doneCh := make(chan struct{})
-	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	signal.Notify(sigCh, watchedSignals...)
 	go func() {
 		defer close(doneCh)
 		for {
