@@ -856,7 +856,10 @@ func lookupDictMethod(dv *DictValue, member string, receiverType types.Type) (Va
 			if len(args) != 1 {
 				return nil, fmt.Errorf("Has takes 1 argument, got %d", len(args))
 			}
-			dk := MakeDictKey(Force(args[0]))
+			dk, err := TryMakeDictKey(Force(args[0]))
+			if err != nil {
+				return nil, err
+			}
 			return BoolValue(dv.Has(dk)), nil
 		}), true
 	case "Get":
@@ -864,7 +867,10 @@ func lookupDictMethod(dv *DictValue, member string, receiverType types.Type) (Va
 			if len(args) < 1 || len(args) > 2 {
 				return nil, fmt.Errorf("Get takes 1 or 2 arguments, got %d", len(args))
 			}
-			dk := MakeDictKey(Force(args[0]))
+			dk, err := TryMakeDictKey(Force(args[0]))
+			if err != nil {
+				return nil, err
+			}
 			if v, ok := dv.Get(dk); ok {
 				return Force(v), nil
 			}
@@ -879,7 +885,10 @@ func lookupDictMethod(dv *DictValue, member string, receiverType types.Type) (Va
 				return nil, fmt.Errorf("Set takes 2 arguments, got %d", len(args))
 			}
 			kVal := Force(args[0])
-			dk := MakeDictKey(kVal)
+			dk, err := TryMakeDictKey(kVal)
+			if err != nil {
+				return nil, err
+			}
 			return dv.Set(dk, kVal, args[1]), nil
 		}), true
 	case "Delete":
@@ -887,7 +896,10 @@ func lookupDictMethod(dv *DictValue, member string, receiverType types.Type) (Va
 			if len(args) != 1 {
 				return nil, fmt.Errorf("Delete takes 1 argument, got %d", len(args))
 			}
-			dk := MakeDictKey(Force(args[0]))
+			dk, err := TryMakeDictKey(Force(args[0]))
+			if err != nil {
+				return nil, err
+			}
 			return dv.Delete(dk), nil
 		}), true
 	case "Merge":
