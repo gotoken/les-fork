@@ -1378,6 +1378,8 @@ func substituteInterfaceDef(iface *InterfaceDefValue, typeArgs []string, initial
 		TypeArgs:   fullArgs,
 		Embedded:   newEmbedded,
 		Methods:    make(map[string]ast.MethodSig),
+		env:        iface.env,
+		pos:        iface.pos,
 	}
 	for mName, sig := range iface.Methods {
 		newSig := sig
@@ -1627,6 +1629,12 @@ func (ev *Evaluator) evalProgram(prog *ast.Program) (val Value, err error) {
 		}
 		if ev.builtinsEnv != nil {
 			ev.builtinsEnv.Filename = prog.Filename
+		}
+	}
+	// Positions of an earlier program do not compare with those of this one.
+	for _, mod := range ev.globalEnv.modules {
+		if mod.before != nil || mod.since.Line != 0 {
+			mod.since, mod.before = ast.Position{}, nil
 		}
 	}
 	if ev.inferencer == nil {
@@ -2189,6 +2197,7 @@ func (env *Environment) evalStmt(stmt ast.Stmt) (Value, error) {
 
 	case *ast.StructDef:
 		sDef := &StructDefValue{
+			pos:             s.Position,
 			declRep:         env.typeInfo().Identity(s),
 			registry:        env.typeInfo().Registry(),
 			typeParamsRep:   env.typeInfo().Params(s.TypeParams),
@@ -2263,6 +2272,8 @@ func (env *Environment) evalStmt(stmt ast.Stmt) (Value, error) {
 			TypeParams: s.TypeParams,
 			Embedded:   s.Embedded,
 			Methods:    make(map[string]ast.MethodSig),
+			env:        env,
+			pos:        s.Position,
 		}
 		for _, m := range s.Methods {
 			iDef.Methods[m.Name] = m
@@ -2457,37 +2468,22 @@ func (env *Environment) evalStmt(stmt ast.Stmt) (Value, error) {
 		return nil, nil
 
 	case *ast.ImportStmt:
-		alias := s.Alias
-		if existingMod, ok := env.GetModule(s.Path); ok {
-			if alias != "" && alias != existingMod.Name {
-				aliasedMod := &ModuleValue{
-					Name:    alias,
-					Exports: existingMod.Exports,
-					Types:   existingMod.Types,
-				}
-				env.RegisterModule(aliasedMod)
+		mod, ok := env.loadedModule(s.Path)
+		if !ok {
+			if env.Loader == nil {
+				return nil, fmt.Errorf("module loader not configured")
 			}
-			return nil, nil
+			var err error
+			if mod, err = env.Loader(s.Path); err != nil {
+				return nil, fmt.Errorf("failed to import module '%s': %w", s.Path, err)
+			}
+			env.setLoadedModule(s.Path, mod)
 		}
-		if env.Loader == nil {
-			return nil, fmt.Errorf("module loader not configured")
+		if s.Alias != "" {
+			env.bindModule(s.Alias, mod, s.Position, true)
 		}
-		modVal, err := env.Loader(s.Path)
-		if err != nil {
-			return nil, fmt.Errorf("failed to import module '%s': %w", s.Path, err)
-		}
-		canonicalName := modVal.Name
-		if alias == "" {
-			alias = modVal.Name
-		}
-		// Register module with alias name
-		// Register module with alias name without mutating cached modVal
-		env.RegisterModule(&ModuleValue{Name: alias, Exports: modVal.Exports, Types: modVal.Types})
-		if s.Path != alias {
-			env.RegisterModule(&ModuleValue{Name: s.Path, Exports: modVal.Exports, Types: modVal.Types})
-		}
-		if canonicalName != "" && canonicalName != alias && canonicalName != s.Path {
-			env.RegisterModule(&ModuleValue{Name: canonicalName, Exports: modVal.Exports, Types: modVal.Types})
+		if !s.HasAs && mod.Name != s.Alias {
+			env.bindModule(mod.Name, mod, s.Position, false)
 		}
 		return nil, nil
 
@@ -2891,7 +2887,7 @@ func (env *Environment) evalExpr(expr ast.Expr) (Value, error) {
 		return env.evalExpr(e.Value)
 
 	case *ast.ModuleAccessExpr:
-		mod, ok := env.GetModule(e.Module)
+		mod, ok := env.moduleAt(e.Module, e.Position)
 		if !ok {
 			return nil, fmt.Errorf("module '%s' not found or not imported", e.Module)
 		}
@@ -3645,7 +3641,7 @@ func (env *Environment) instantiateStructWithEvidence(sDef *StructDefValue, args
 		var ok bool
 		if strings.Contains(lookupName, "::") {
 			parts := strings.SplitN(lookupName, "::", 2)
-			if mod, modOk := searchEnv.GetModule(parts[0]); modOk {
+			if mod, modOk := searchEnv.moduleAt(parts[0], sDef.pos); modOk {
 				embDefVal, ok = mod.Exports[parts[1]]
 			} else if mod, modOk := env.GetModule(parts[0]); modOk {
 				embDefVal, ok = mod.Exports[parts[1]]
@@ -3824,7 +3820,7 @@ func (env *Environment) instantiateStructWithInit(sDef *StructDefValue, initDef 
 		var ok bool
 		if strings.Contains(lookupName, "::") {
 			parts := strings.SplitN(lookupName, "::", 2)
-			if mod, modOk := searchEnv.GetModule(parts[0]); modOk {
+			if mod, modOk := searchEnv.moduleAt(parts[0], sDef.pos); modOk {
 				embDefVal, ok = mod.Exports[parts[1]]
 			} else if mod, modOk := env.GetModule(parts[0]); modOk {
 				embDefVal, ok = mod.Exports[parts[1]]
@@ -6876,6 +6872,8 @@ func valueImplementsInterfaceValue(val Value, iface *InterfaceDefValue, env *Env
 			TypeArgs:   newTypeArgs,
 			Embedded:   newEmbedded,
 			Methods:    newMethods,
+			env:        iface.env,
+			pos:        iface.pos,
 		}
 	}
 	// Validate constraints for resolved type arguments
@@ -7189,8 +7187,13 @@ func valueImplementsInterfaceValue(val Value, iface *InterfaceDefValue, env *Env
 			return nil
 		}
 		if env != nil {
+			// Names in a declaration refer to its own scope, not the caller's.
+			declEnv := env
+			if iface.env != nil {
+				declEnv = iface.env
+			}
 			// If iface belongs to a specific module, resolve embedded interface from that owning module first
-			if iface.ModuleName != "" {
+			if iface.env == nil && iface.ModuleName != "" {
 				if mod, found := env.GetModule(iface.ModuleName); found {
 					if expVal, exists := mod.Exports[lookupName]; exists {
 						embDef = asIface(expVal)
@@ -7199,20 +7202,20 @@ func valueImplementsInterfaceValue(val Value, iface *InterfaceDefValue, env *Env
 			}
 			if embDef == nil && strings.Contains(lookupName, "::") {
 				parts := strings.SplitN(lookupName, "::", 2)
-				if mod, found := env.GetModule(parts[0]); found {
+				if mod, found := declEnv.moduleAt(parts[0], iface.pos); found {
 					if expVal, exists := mod.Exports[parts[1]]; exists {
 						embDef = asIface(expVal)
 					}
 				}
 			}
 			if embDef == nil {
-				if embVal, found := env.Get(lookupName); found {
+				if embVal, found := declEnv.Get(lookupName); found {
 					embDef = asIface(embVal)
 				}
 			}
 			if embDef == nil {
 				// Try finding in imported modules across environment hierarchy
-				for cur := env; cur != nil; cur = cur.parent {
+				for cur := declEnv; cur != nil; cur = cur.parent {
 					for _, mod := range cur.modules {
 						if expVal, exists := mod.Exports[lookupName]; exists {
 							if ed := asIface(expVal); ed != nil {

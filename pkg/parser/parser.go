@@ -243,6 +243,7 @@ func (p *Parser) parseImportStmt() *ast.ImportStmt {
 		return nil
 	}
 	alias := path
+	hasAs := false
 	if p.peekTokenIs(lexer.TokenIdent) && p.peekToken.Literal == "as" {
 		p.nextToken() // advance to 'as'
 		if !p.expectPeek(lexer.TokenIdent) {
@@ -250,6 +251,7 @@ func (p *Parser) parseImportStmt() *ast.ImportStmt {
 			return nil
 		}
 		alias = p.curToken.Literal
+		hasAs = true
 	}
 
 	p.consumeStmtEnd(false)
@@ -257,6 +259,7 @@ func (p *Parser) parseImportStmt() *ast.ImportStmt {
 		Position: pos,
 		Path:     path,
 		Alias:    alias,
+		HasAs:    hasAs,
 	}
 }
 

@@ -17,14 +17,16 @@ type FileModuleLoader struct {
 	baseDir   string
 	catalog   *elab.Catalog
 	parentEnv *Environment
-	cache     map[string]*ModuleValue
-	loading   map[string]bool // circular import detection
+	cache     map[string]*ModuleValue // by import path
+	files     map[string]*ModuleValue // by file; Name is only the declared one
+	loading   map[string]bool         // circular import detection
 }
 
 func NewFileModuleLoader(baseDir string) *FileModuleLoader {
 	return &FileModuleLoader{
 		baseDir: baseDir,
 		cache:   make(map[string]*ModuleValue),
+		files:   make(map[string]*ModuleValue),
 		loading: make(map[string]bool),
 	}
 }
@@ -62,6 +64,12 @@ func (fml *FileModuleLoader) Load(modPath string) (*ModuleValue, error) {
 				return nil, fmt.Errorf("module file not found: '%s.les' or '%s/module.les'", modPath, modPath)
 			}
 		}
+	}
+
+	// Import paths that lead to the same file share one initialized module.
+	fileID := moduleFileID(targetFile)
+	if file, ok := fml.files[fileID]; ok {
+		return fml.addModule(modPath, file), nil
 	}
 
 	contentBytes, err := os.ReadFile(targetFile)
@@ -128,11 +136,29 @@ func (fml *FileModuleLoader) Load(modPath string) (*ModuleValue, error) {
 		}
 	}
 
-	modVal := &ModuleValue{
-		Name:    modName,
-		Exports: exports,
-	}
+	file := &ModuleValue{Name: prog.ModuleName, Exports: exports}
+	fml.files[fileID] = file
+	return fml.addModule(modPath, file), nil
+}
 
-	fml.cache[modPath] = modVal
-	return modVal, nil
+// addModule records file as the module that modPath leads to.
+func (fml *FileModuleLoader) addModule(modPath string, file *ModuleValue) *ModuleValue {
+	mod := &ModuleValue{Name: file.Name, Exports: file.Exports}
+	if mod.Name == "" {
+		mod.Name = filepath.Base(modPath)
+	}
+	fml.cache[modPath] = mod
+	return mod
+}
+
+// moduleFileID identifies a module file as the type checker does for struct
+// types: by absolute path, with symlinks resolved when possible.
+func moduleFileID(file string) string {
+	if abs, err := filepath.Abs(file); err == nil {
+		file = abs
+	}
+	if real, err := filepath.EvalSymlinks(file); err == nil {
+		return real
+	}
+	return file
 }

@@ -55,7 +55,8 @@ func (m *ModuleDecl) Pos() Position { return m.Position }
 type ImportStmt struct {
 	Position Position
 	Path     string
-	Alias    string
+	Alias    string // the path itself when there is no "as"
+	HasAs    bool   // the program wrote "as", even if Alias equals Path
 }
 
 func (imp *ImportStmt) node()         {}

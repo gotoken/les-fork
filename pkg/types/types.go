@@ -2148,6 +2148,8 @@ type ModuleType struct {
 	Name    string
 	Exports map[string]Type // values/functions/constructors accessible via mod::Member
 	Types   map[string]Type // types accessible via mod::Type in type annotations
+
+	written bool // on the copy bound to a name: the import wrote the name
 }
 
 func (m *ModuleType) String() string { return "Module<" + m.Name + ">" }

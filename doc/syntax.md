@@ -216,6 +216,7 @@ def helper(x: Int) -> Int:
   import my_math as m
   import "path/to/module" as custom
   ```
+- **Names of an imported module**: With `as`, the alias is the only name the import provides. Without it, the import provides the path, if it is an identifier, and the module's own name, taken from its `module` declaration or else from the last element of the path (`import "a/x"` provides `x`). Inner scopes come first; within a scope, an own name does not replace a written one, and an import does not change what an earlier expression or struct or interface embedding meant unless both wrote the name.
 - **Module Member Access (`::`)**: Access exported members using the double-colon scope resolution operator:
   ```python
   import math

@@ -875,6 +875,11 @@ type ModuleValue struct {
 	Name    string
 	Exports map[string]Value
 	Types   map[string]Value
+
+	// Set on the copy that an import binds to a name.
+	written bool         // the import wrote this name; it is not just the module's own
+	since   ast.Position // the import, or the first one that wrote this name
+	before  *ModuleValue // what the name meant in this scope before that
 }
 
 func (m *ModuleValue) String() string { return fmt.Sprintf("<module %s>", m.Name) }
@@ -898,6 +903,7 @@ type StructDefValue struct {
 	Env             *Environment
 	StructType      any // Inferred *types.StructType
 	Origin          *StructDefValue
+	pos             ast.Position // of the declaration
 }
 
 func (s *StructDefValue) String() string {
@@ -912,6 +918,8 @@ type InterfaceDefValue struct {
 	TypeArgs   []string
 	Embedded   []string
 	Methods    map[string]ast.MethodSig
+	env        *Environment // declaring scope, nil for built-in interfaces
+	pos        ast.Position // of the declaration
 }
 
 func (i *InterfaceDefValue) String() string {
@@ -1470,7 +1478,8 @@ func Force(v Value) Value {
 type Environment struct {
 	evidence           *evidenceScope
 	store              map[string]Value
-	modules            map[string]*ModuleValue
+	modules            map[string]*ModuleValue // by name before '::'
+	loaded             map[string]*ModuleValue // by import path
 	parent             *Environment
 	Inferencer         any                                     // *types.Inferencer if available
 	RawStdin           io.Reader                               // raw standard input
@@ -1711,6 +1720,67 @@ func (env *Environment) Update(name string, val Value) bool {
 
 func (env *Environment) RegisterModule(mod *ModuleValue) {
 	env.modules[mod.Name] = mod
+	env.setLoadedModule(mod.Name, mod)
+}
+
+func (env *Environment) setLoadedModule(path string, mod *ModuleValue) {
+	if env.loaded == nil {
+		env.loaded = make(map[string]*ModuleValue)
+	}
+	env.loaded[path] = mod
+}
+
+// loadedModule returns the module registered or imported under path. A name
+// that an import binds, such as an alias, is not a path.
+func (env *Environment) loadedModule(path string) (*ModuleValue, bool) {
+	for cur := env; cur != nil; cur = cur.parent {
+		if mod, ok := cur.loaded[path]; ok {
+			return mod, true
+		}
+	}
+	return nil, false
+}
+
+// bindModule makes mod usable as name in this scope, for an import at pos. A
+// module's own name that the import did not write leaves a written one alone.
+func (env *Environment) bindModule(name string, mod *ModuleValue, pos ast.Position, written bool) {
+	old := env.modules[name]
+	if old != nil && old.written && !written {
+		return
+	}
+	bound := &ModuleValue{Name: name, Exports: mod.Exports, Types: mod.Types, written: written, since: pos, before: old}
+	if old != nil && old.written {
+		// Writing the name again rebinds it for its earlier uses too.
+		bound.since, bound.before = old.since, old.before
+	}
+	for m := bound; m.before != nil; m = m.before {
+		if m.before.since == pos { // the same import, run again by a loop
+			m.before = m.before.before
+			break
+		}
+	}
+	env.modules[name] = bound
+}
+
+// moduleAt resolves the name before '::' for an expression at pos. The
+// expression may run after later imports, so in each scope only the imports
+// that precede it count: the written one, else the latest. A scope whose
+// imports all follow pos is passed over. If every scope is, the name means
+// what GetModule says.
+func (env *Environment) moduleAt(name string, pos ast.Position) (*ModuleValue, bool) {
+	after := func(a, b ast.Position) bool { return a.Line > b.Line || a.Line == b.Line && a.Col > b.Col }
+	for cur := env; cur != nil; cur = cur.parent {
+		var best *ModuleValue
+		for mod := cur.modules[name]; mod != nil; mod = mod.before {
+			if !after(mod.since, pos) && (best == nil || !best.written && after(mod.since, best.since)) {
+				best = mod
+			}
+		}
+		if best != nil {
+			return best, true
+		}
+	}
+	return env.GetModule(name)
 }
 
 func (env *Environment) GetModule(name string) (*ModuleValue, bool) {

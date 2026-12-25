@@ -347,6 +347,16 @@ type Scope struct {
 	typeNames    map[string]bool // bindings that declare a named type or type parameter
 	fieldNames   map[string]bool // narrowed bindings that originated from a non-callable receiver field
 	isFieldScope bool            // holds receiver fields for struct methods
+
+	modules       map[string]*ModuleType // names that imports bind before '::'
+	sharesModules bool                   // imports reach the parent: a branch, not a function
+	imports       []moduleImport         // of such a scope, for joinImports
+}
+
+type moduleImport struct {
+	name    string
+	mod     *ModuleType
+	written bool
 }
 
 func NewScope(parent *Scope) *Scope {
@@ -1057,6 +1067,59 @@ func (inf *Inferencer) RegisterModule(name string, mod *ModuleType) {
 	inf.registeredModules[name] = true
 }
 
+// bindModule makes mod usable as name in the current scope. A module's own name
+// that the import did not write leaves a written one alone. A branch keeps its
+// imports to itself until joinImports, so that the other branches do not see
+// them.
+func (inf *Inferencer) bindModule(name string, mod *ModuleType, written bool) {
+	if name == "" {
+		return
+	}
+	sc := inf.scope
+	if sc.sharesModules {
+		sc.imports = append(sc.imports, moduleImport{name, mod, written})
+	}
+	for s := sc; s != nil; s = s.parent {
+		if old := s.modules[name]; !written && old != nil && old.written {
+			return
+		}
+		if !s.sharesModules {
+			break
+		}
+	}
+	bound := *mod
+	bound.written = written
+	if sc.modules == nil {
+		sc.modules = make(map[string]*ModuleType)
+	}
+	sc.modules[name] = &bound
+	// Outside the scope the name stays known, for annotations with its types,
+	// unless it means a module that needs no import.
+	if !inf.registeredModules[name] && builtinModuleFactories[name] == nil {
+		inf.modules[name] = &bound
+	}
+}
+
+// joinImports binds the imports of checked branches in the scope around them,
+// where the evaluator binds them.
+func (inf *Inferencer) joinImports(branches ...*Scope) {
+	for _, b := range branches {
+		for _, imp := range b.imports {
+			inf.bindModule(imp.name, imp.mod, imp.written)
+		}
+	}
+}
+
+func (inf *Inferencer) lookupModule(name string) (*ModuleType, bool) {
+	for sc := inf.scope; sc != nil; sc = sc.parent {
+		if mod, ok := sc.modules[name]; ok {
+			return mod, true
+		}
+	}
+	mod, ok := inf.modules[name]
+	return mod, ok
+}
+
 func (inf *Inferencer) Scope() *Scope {
 	return inf.scope
 }
@@ -1154,6 +1217,8 @@ func isExitCall(expr ast.Expr) bool {
 func (inf *Inferencer) setupIfScopes(cond ast.Expr) (thenScope, elseScope *Scope) {
 	thenScope = NewScope(inf.scope)
 	elseScope = NewScope(inf.scope)
+	thenScope.sharesModules = true
+	elseScope.sharesModules = true
 	if cond != nil {
 		if bin, ok := cond.(*ast.BinaryExpr); ok {
 			if bin.Op == "!=" {
@@ -1350,6 +1415,7 @@ func (inf *Inferencer) inferBlock(stmts []ast.Stmt) (fallthroughTypes []Type, ca
 					currentValTypes = append(currentValTypes, thenFT...)
 				}
 			}
+			inf.joinImports(thenScope, elseScope)
 
 		case *ast.ForStmt:
 			if s.Cond != nil {
@@ -1954,6 +2020,7 @@ func (inf *Inferencer) inferOtherStmt(stmt ast.Stmt) error {
 			}
 			inf.scope = prevScope
 		}
+		inf.joinImports(thenScope, elseScope)
 		return nil
 
 	case *ast.MemberAssignStmt:
@@ -2847,34 +2914,25 @@ func (inf *Inferencer) inferOtherStmt(stmt ast.Stmt) error {
 		return nil
 
 	case *ast.ImportStmt:
+		var mod *ModuleType
+		var own string
 		if inf.registeredModules[s.Path] {
-			mod := inf.modules[s.Path]
-			if s.Alias != "" && mod != nil {
-				inf.modules[s.Alias] = mod
-			}
-			return nil
-		}
-		if factory, ok := builtinModuleFactories[s.Path]; ok {
-			alias := s.Alias
-			if alias == "" {
-				alias = s.Path
-			}
-			mod := factory(alias)
-			inf.modules[alias] = mod
-			inf.modules[s.Path] = mod
+			mod = inf.modules[s.Path]
+		} else if factory, ok := builtinModuleFactories[s.Path]; ok {
+			mod = factory(s.Path)
 		} else if inf.moduleLoader != nil {
-			mod, err := inf.moduleLoader(s.Path)
-			if err != nil {
+			var err error
+			if mod, err = inf.moduleLoader(s.Path); err != nil {
 				return err
 			}
-			if s.Alias != "" {
-				inf.modules[s.Alias] = mod
+			if mod != nil && !s.HasAs {
+				own = mod.Name
 			}
-			if s.Path != "" {
-				inf.modules[s.Path] = mod
-			}
-			if mod != nil && mod.Name != "" {
-				inf.modules[mod.Name] = mod
+		}
+		if mod != nil {
+			inf.bindModule(s.Alias, mod, true)
+			if own != s.Alias {
+				inf.bindModule(own, mod, false)
 			}
 		}
 		return nil
@@ -3684,7 +3742,7 @@ func (inf *Inferencer) inferExprInternal(expr ast.Expr) (Type, error) {
 		}
 		return inf.inferIndexOnType(e, targetT, e.Index, e.TypeArg)
 	case *ast.ModuleAccessExpr:
-		if mod, ok := inf.modules[e.Module]; ok {
+		if mod, ok := inf.lookupModule(e.Module); ok {
 			if len(e.Member) == 0 {
 				return nil, inf.nodeErr(e, "empty member name in module access")
 			}
@@ -4254,8 +4312,8 @@ func (inf *Inferencer) parseTypeAnnot(annot string) (Type, error) {
 			modName := parts[0]
 			typeName := parts[1]
 			var mod *ModuleType
-			if inf != nil && inf.modules != nil {
-				mod = inf.modules[modName]
+			if inf != nil {
+				mod, _ = inf.lookupModule(modName)
 			}
 			if mod == nil {
 				mod = defaultBuiltinModules[modName]
@@ -4808,8 +4866,10 @@ func (inf *Inferencer) inferMatchExpr(e *ast.MatchExpr) (Type, bool, error) {
 	hasFalse := false
 	var coveredTypes []Type
 
+	var caseScopes []*Scope
 	for caseIndex, c := range e.Cases {
 		caseScope := NewScope(inf.scope)
+		caseScope.sharesModules = c.TuplePattern == nil && (c.AsName == "" || c.AsName == "_")
 		if c.RegexPattern != nil {
 			if err := ValidateRegex(c.RegexPattern.Pattern, c.RegexPattern.Flags); err != nil {
 				return nil, false, inf.nodeErr(c.RegexPattern, "%s", err.Error())
@@ -4918,6 +4978,7 @@ func (inf *Inferencer) inferMatchExpr(e *ast.MatchExpr) (Type, bool, error) {
 			}
 		}
 
+		caseScopes = append(caseScopes, caseScope)
 		prevScope := inf.scope
 		inf.scope = caseScope
 
@@ -4932,6 +4993,8 @@ func (inf *Inferencer) inferMatchExpr(e *ast.MatchExpr) (Type, bool, error) {
 			caseTypes = append(caseTypes, ftTypes...)
 		}
 	}
+
+	inf.joinImports(caseScopes...)
 
 	if hasTrue && hasFalse {
 		coveredTypes = append(coveredTypes, TypeBool)
@@ -5310,7 +5373,7 @@ func (inf *Inferencer) isTypeConstructorCallee(callee ast.Expr) bool {
 		_, sc, ok := inf.scope.lookupWithScope(c.Name)
 		return ok && sc.typeNames[c.Name]
 	case *ast.ModuleAccessExpr:
-		if mod, ok := inf.modules[c.Module]; ok && mod.Types != nil {
+		if mod, ok := inf.lookupModule(c.Module); ok && mod.Types != nil {
 			_, isType := mod.Types[c.Member]
 			return isType
 		}
