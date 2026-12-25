@@ -1,0 +1,91 @@
+# Memoized evaluation of an expression graph with shared subexpressions.
+# usage: memo_expr.les SHAPE N MODE
+#   SHAPE  double  e(i) = e(i-1) + e(i-1)          key size doubles per level
+#          fib     e(i) = e(i-1) + e(i-2)          key size grows like fib(i)
+#          horner  e(i) = e(i-1) * x + i           key size grows linearly
+#          small   N additions over 8 small shared subexpressions
+#   MODE   none | tree (the node itself is the key) | id (a serial number is the key)
+# A node is (op, left, right, id); in tree mode every id is 0, so nodes built
+# separately with the same content are equal keys.
+import time
+M = 1000000007
+shape = Args[0]
+n = Args[1].Int()
+mode = Args[2]
+
+def node(op, l, r, id): (op, l, r, (mode == "id" ? id : 0)!)
+
+def build_double(i, e, id):
+    if i == 0:
+        return e
+    build_double(i - 1, node("+", e, e, id)!, (id + 1)!)
+def build_fib(i, a, b, id):
+    if i == 0:
+        return b
+    build_fib(i - 1, b, node("+", b, a, id)!, (id + 1)!)
+def build_horner(i, e, x, id):
+    if i == 0:
+        return e
+    p = node("*", e, x, id)!
+    c = node("num", i, 0, (id + 1)!)!
+    build_horner(i - 1, node("+", p, c, (id + 2)!)!, x, (id + 3)!)
+def small_term(k, id):
+    a = node("num", k, 0, id)!
+    b = node("*", a, a, (id + 1)!)!
+    c = node("+", b, a, (id + 2)!)!
+    node("*", c, c, (id + 3)!)!
+def small_terms(k, acc: (...), id):
+    if k == 8:
+        return acc
+    small_terms(k + 1, (...acc, small_term(k + 1, id)!)!, (id + 4)!)
+def build(id):
+    leaf = node("num", 1, 0, id)!
+    if shape == "double":
+        return build_double(n, leaf, (id + 1)!)
+    if shape == "fib":
+        return build_fib(n, leaf, node("num", 1, 0, (id + 1)!)!, (id + 2)!)
+    if shape == "horner":
+        return build_horner(n, leaf, node("num", 3, 0, (id + 1)!)!, (id + 2)!)
+    small_terms(0, (), id)
+
+# ev returns (value, memo, evaluations, hits)
+def ev(e, m, c, h):
+    k = mode == "id" ? e[3] : e
+    if mode != "none":
+        got = m.Get(k)
+        if got != nil:
+            return (got, m, c, (h + 1)!)
+    op = e[0]
+    if op == "num":
+        v = e[1]
+        return (v, (mode == "none" ? m : m.Set(k, v!))!, (c + 1)!, h)
+    (a, m1, c1, h1) = ev(e[1], m, c, h)!
+    (b, m2, c2, h2) = ev(e[2], m1, c1, h1)!
+    v = (op == "+" ? (a + b) % M : (a * b) % M)!
+    (v, (mode == "none" ? m2 : m2.Set(k, v))!, (c2 + 1)!, h2)
+
+def ev_small(ts, i, sum, m, c, h):
+    if i == n:
+        return (sum, m, c, h)
+    (v, m1, c1, h1) = ev(ts[i % 8], m, c, h)!
+    ev_small(ts, i + 1, ((sum + v) % M)!, m1, c1, h1)
+
+def run(e, m):
+    shape == "small" ? ev_small(e, 0, 0, m, 0, 0) : ev(e, m, 0, 0)
+
+t0 = time::MonotonicNano()!
+e1 = force build(0)
+t1 = time::MonotonicNano()!
+(v1, m1, c1, h1) = force run(e1, {})
+t2 = time::MonotonicNano()!
+(v2, m2, c2, h2) = force run(e1, m1)
+t3 = time::MonotonicNano()!
+e2 = force build(1000000)
+t4 = time::MonotonicNano()!
+(v3, m3, c3, h3) = force run(e2, m2)
+t5 = time::MonotonicNano()!
+print "values ", v1, " ", v2, " ", v3, "\n"
+print "first   evals=", c1, " hits=", h1, " entries=", m1.Len(), "\n"
+print "again   evals=", c2, " hits=", h2, " entries=", m2.Len(), "\n"
+print "rebuilt evals=", c3, " hits=", h3, " entries=", m3.Len(), "\n"
+print "us build=" + ((t1 - t0) / 1000).Inspect() + " first=" + ((t2 - t1) / 1000).Inspect() + " again=" + ((t3 - t2) / 1000).Inspect() + " rebuild=" + ((t4 - t3) / 1000).Inspect() + " rebuilt=" + ((t5 - t4) / 1000).Inspect() + "\n"

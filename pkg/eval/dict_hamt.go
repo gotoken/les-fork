@@ -16,6 +16,22 @@ type hamtEntry struct {
 	key    DictKey
 	keyVal Value
 	val    Value
+	node   *keyNode // stands for key.Key when set
+}
+
+func (e *hamtEntry) matches(k dictKey) bool {
+	if e.node == nil && k.node == nil {
+		return e.key == k.DictKey
+	}
+	return e.key.Type == k.Type && equalKeys(e.key.Key, e.node, k.Key, k.node)
+}
+
+// publicKey returns the DictKey of e, writing out a node key.
+func (e *hamtEntry) publicKey() DictKey {
+	if e.node == nil {
+		return e.key
+	}
+	return DictKey{Type: e.key.Type, Key: e.node.String()}
 }
 
 type hamtNode interface {
@@ -45,23 +61,34 @@ func (*hamtBitmapNode) hamtNodeMarker() {}
 
 // hashDictKey computes a fast, deterministic 64-bit FNV-1a hash of dk without allocations.
 func hashDictKey(dk DictKey) uint64 {
-	const (
-		offset64 = 14695981039346656037
-		prime64  = 1099511628211
-	)
-	h := uint64(offset64)
-	for i := 0; i < len(dk.Type); i++ {
-		h ^= uint64(dk.Type[i])
-		h *= prime64
-	}
+	return hashKey(dictKey{DictKey: dk})
+}
+
+// hashKey is the FNV-1a hash of Type, 0xff and Key, whether Key is a string or
+// a node.
+func hashKey(k dictKey) uint64 {
+	h := fnvString(fnvOffset, k.Type)
 	h ^= 0xff
-	h *= prime64
-	for i := 0; i < len(dk.Key); i++ {
-		h ^= uint64(dk.Key[i])
-		h *= prime64
+	h *= fnvPrime
+	if k.node != nil {
+		h = k.node.apply(h)
+	} else {
+		h = fnvString(h, k.Key)
+	}
+	switch dictHashMode {
+	case "const": // every key collides
+		return 7
+	case "deep": // distinct low bits only: long shared prefixes, late branches
+		return h << 40
+	case "low": // 4 distinct hashes: branches and collision nodes together
+		return h & 3
+	case "alt": // same quality, different order
+		return bits.Reverse64(h)
 	}
 	return h
 }
+
+func (e *hamtEntry) ik() dictKey { return dictKey{e.key, e.node} }
 
 func hamtBitPos(hash uint64, shift uint) uint32 {
 	return uint32(1) << ((hash >> shift) & hamtMask)
@@ -72,10 +99,14 @@ func hamtIndex(bitmap, bit uint32) int {
 }
 
 func hamtGet(n hamtNode, hash uint64, shift uint, dk DictKey) (hamtEntry, bool) {
+	return hamtFind(n, hash, shift, dictKey{DictKey: dk})
+}
+
+func hamtFind(n hamtNode, hash uint64, shift uint, k dictKey) (hamtEntry, bool) {
 	for n != nil {
 		switch node := n.(type) {
 		case *hamtLeaf:
-			if node.hash == hash && node.entry.key == dk {
+			if node.hash == hash && node.entry.matches(k) {
 				return node.entry, true
 			}
 			return hamtEntry{}, false
@@ -84,7 +115,7 @@ func hamtGet(n hamtNode, hash uint64, shift uint, dk DictKey) (hamtEntry, bool) 
 				return hamtEntry{}, false
 			}
 			for _, e := range node.entries {
-				if e.key == dk {
+				if e.matches(k) {
 					return e, true
 				}
 			}
@@ -110,7 +141,7 @@ func hamtSet(n hamtNode, hash uint64, shift uint, entry hamtEntry) (hamtNode, bo
 	}
 	switch node := n.(type) {
 	case *hamtLeaf:
-		if node.hash == hash && node.entry.key == entry.key {
+		if node.hash == hash && node.entry.matches(entry.ik()) {
 			return &hamtLeaf{hash: hash, entry: entry}, false
 		}
 		if node.hash == hash {
@@ -124,7 +155,7 @@ func hamtSet(n hamtNode, hash uint64, shift uint, entry hamtEntry) (hamtNode, bo
 	case *hamtCollision:
 		if node.hash == hash {
 			for i, existing := range node.entries {
-				if existing.key == entry.key {
+				if existing.matches(entry.ik()) {
 					cp := make([]hamtEntry, len(node.entries))
 					copy(cp, node.entries)
 					cp[i] = entry
@@ -195,12 +226,16 @@ func hamtMergeDistinct(shift uint, h1 uint64, n1 hamtNode, h2 uint64, n2 hamtNod
 }
 
 func hamtDelete(n hamtNode, hash uint64, shift uint, dk DictKey) (hamtNode, bool) {
+	return hamtRemove(n, hash, shift, dictKey{DictKey: dk})
+}
+
+func hamtRemove(n hamtNode, hash uint64, shift uint, k dictKey) (hamtNode, bool) {
 	if n == nil {
 		return nil, false
 	}
 	switch node := n.(type) {
 	case *hamtLeaf:
-		if node.hash == hash && node.entry.key == dk {
+		if node.hash == hash && node.entry.matches(k) {
 			return nil, true
 		}
 		return node, false
@@ -211,7 +246,7 @@ func hamtDelete(n hamtNode, hash uint64, shift uint, dk DictKey) (hamtNode, bool
 		}
 		found := -1
 		for i, e := range node.entries {
-			if e.key == dk {
+			if e.matches(k) {
 				found = i
 				break
 			}
@@ -237,7 +272,7 @@ func hamtDelete(n hamtNode, hash uint64, shift uint, dk DictKey) (hamtNode, bool
 			return node, false
 		}
 		idx := hamtIndex(node.bitmap, bit)
-		updatedChild, deleted := hamtDelete(node.children[idx], hash, shift+hamtBits, dk)
+		updatedChild, deleted := hamtRemove(node.children[idx], hash, shift+hamtBits, k)
 		if !deleted {
 			return node, false
 		}
@@ -310,10 +345,14 @@ func hamtForEach(n hamtNode, fn func(hamtEntry) bool) bool {
 
 func sortHamtEntries(entries []hamtEntry) {
 	sort.Slice(entries, func(i, j int) bool {
-		if entries[i].key.Type != entries[j].key.Type {
-			return entries[i].key.Type < entries[j].key.Type
+		a, b := &entries[i], &entries[j]
+		if a.key.Type != b.key.Type {
+			return a.key.Type < b.key.Type
 		}
-		return entries[i].key.Key < entries[j].key.Key
+		if a.node == nil && b.node == nil {
+			return a.key.Key < b.key.Key
+		}
+		return compareKeys(a.key.Key, a.node, b.key.Key, b.node) < 0
 	})
 }
 
@@ -334,35 +373,56 @@ func (d *DictValue) Len() int {
 
 // Has reports whether key dk exists in d in O(log32 n).
 func (d *DictValue) Has(dk DictKey) bool {
-	if d == nil || d.root == nil {
-		return false
-	}
-	_, ok := hamtGet(d.root, hashDictKey(dk), 0, dk)
+	_, ok := d.find(dictKey{DictKey: dk})
 	return ok
 }
 
 // Get looks up value by dk in O(log32 n).
 func (d *DictValue) Get(dk DictKey) (Value, bool) {
-	if d == nil || d.root == nil {
-		return nil, false
-	}
-	e, ok := hamtGet(d.root, hashDictKey(dk), 0, dk)
+	return d.get(dictKey{DictKey: dk})
+}
+
+func (d *DictValue) has(k dictKey) bool {
+	_, ok := d.find(k)
+	return ok
+}
+
+func (d *DictValue) get(k dictKey) (Value, bool) {
+	e, ok := d.find(k)
 	if !ok {
 		return nil, false
 	}
 	return e.val, true
 }
 
+func (d *DictValue) find(k dictKey) (hamtEntry, bool) {
+	if d == nil || d.root == nil {
+		return hamtEntry{}, false
+	}
+	if dictStatsOn {
+		defer dictStats.lookupDone(dictStats.enter())
+	}
+	return hamtFind(d.root, hashKey(k), 0, k)
+}
+
 // Set returns a new persistent DictValue with dk mapped to val using O(log32 n) structural sharing.
 func (d *DictValue) Set(dk DictKey, keyVal Value, val Value) *DictValue {
+	return d.set(dictKey{DictKey: dk}, keyVal, val)
+}
+
+func (d *DictValue) set(k dictKey, keyVal Value, val Value) *DictValue {
 	var root hamtNode
 	size := 0
 	if d != nil {
 		root = d.root
 		size = d.size
 	}
-	newRoot, added := hamtSet(root, hashDictKey(dk), 0, hamtEntry{
-		key:    dk,
+	if dictStatsOn {
+		defer dictStats.setDone(dictStats.enter())
+	}
+	newRoot, added := hamtSet(root, hashKey(k), 0, hamtEntry{
+		key:    k.DictKey,
+		node:   k.node,
 		keyVal: keyVal,
 		val:    val,
 	})
@@ -375,10 +435,17 @@ func (d *DictValue) Set(dk DictKey, keyVal Value, val Value) *DictValue {
 // Delete returns a new persistent DictValue without dk using O(log32 n) structural sharing.
 // If dk is absent, returns d unchanged without allocation.
 func (d *DictValue) Delete(dk DictKey) *DictValue {
+	return d.delete(dictKey{DictKey: dk})
+}
+
+func (d *DictValue) delete(k dictKey) *DictValue {
 	if d == nil || d.root == nil {
 		return NewEmptyDict()
 	}
-	newRoot, deleted := hamtDelete(d.root, hashDictKey(dk), 0, dk)
+	if dictStatsOn {
+		defer dictStats.leave(dictStats.enter())
+	}
+	newRoot, deleted := hamtRemove(d.root, hashKey(k), 0, k)
 	if !deleted {
 		return d
 	}
@@ -402,6 +469,9 @@ func (d *DictValue) Merge(other *DictValue) *DictValue {
 	if d == other {
 		return d
 	}
+	if dictStatsOn {
+		defer dictStats.leave(dictStats.enter())
+	}
 	root := d.root
 	size := d.size
 	hamtForEachWithHash(other.root, func(h uint64, e hamtEntry) bool {
@@ -421,8 +491,16 @@ func (d *DictValue) ForEach(fn func(dk DictKey, keyVal Value, val Value) bool) {
 		return
 	}
 	hamtForEach(d.root, func(e hamtEntry) bool {
-		return fn(e.key, e.keyVal, e.val)
+		return fn(e.publicKey(), e.keyVal, e.val)
 	})
+}
+
+// forEachEntry is ForEach without writing out node keys.
+func (d *DictValue) forEachEntry(fn func(e hamtEntry) bool) {
+	if d == nil || d.root == nil {
+		return
+	}
+	hamtForEach(d.root, fn)
 }
 
 // SortedEntries returns all entries in deterministic (Type, Key) ascending order.
@@ -435,6 +513,9 @@ func (d *DictValue) SortedEntries() []hamtEntry {
 		entries = append(entries, e)
 		return true
 	})
+	if dictStatsOn {
+		defer dictStats.leave(dictStats.enter())
+	}
 	sortHamtEntries(entries)
 	return entries
 }

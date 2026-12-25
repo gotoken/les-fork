@@ -1,0 +1,12 @@
+struct A:
+    x: Int = 0
+struct B:
+    x: Int = 0
+f = |x|: x
+g = |x|: x + 1
+def t(tag, v):
+    print "[", tag, "]"
+    v
+print {A(): 1, B(): 2}.Values(), {f: "f", g: "g"}.Values(), "\n"
+m = {A(): t("a", 1), B(): t("b", 1), A(x: 1): t("a1", 1), B(x: 1): t("b1", 1)}
+print m == {A(): 1, B(): 1, A(x: 1): 1, B(x: 1): 1}, "\n"

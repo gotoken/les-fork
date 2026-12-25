@@ -1,0 +1,18 @@
+# The stored value 1/0 must never be demanded by anything below.
+d1 = {1: 1 / 0}
+print "set-new ", d1.Set(2, 42).Len(), "\n"
+print "set-over ", d1.Set(1, 5)[1], "\n"
+print "del ", d1.Delete(1).Len(), "\n"
+print "del-miss ", d1.Delete(9).Len(), "\n"
+print "has ", d1.Has(1), d1.Has(9), "\n"
+print "get-miss ", d1.Get(9), " ", d1.Get(9, "dflt"), "\n"
+print "keys ", d1.Keys(), "\n"
+print "values-len ", d1.Values().Len(), "\n"
+print "entries-len ", d1.Entries().Len(), "\n"
+print "merge ", d1.Merge({2: 1 / 0}).Len(), "\n"
+print "type ", d1.Type(), "\n"
+print "is ", d1 is {Int: Int}, "\n"
+print "eq-len ", d1 == {}, "\n"
+print "eq-otherkey ", d1 == {2: 0}, "\n"
+print "now:\n"
+print d1.Get(1)

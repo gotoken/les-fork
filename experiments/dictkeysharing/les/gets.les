@@ -1,0 +1,12 @@
+d = {"a": gets(), "b": gets()}
+e = d.Set("c", 0).Set("d", gets())
+print "len ", e.Len(), "\n"
+print "has ", e.Has("b"), "\n"
+print "b=", e["b"].Inspect(), "\n"
+print "a=", d["a"].Inspect(), "\n"
+print "b again=", d["b"].Inspect(), "\n"
+f = {(gets(), 1): "x"}
+print "before\n"
+print f.Len(), "\n"
+print "d=", e["d"].Inspect(), "\n"
+print "rest=", gets(), "\n"

@@ -97,6 +97,7 @@ func runPipeline(codeBytes []byte, filename string, baseDir string, scriptArgs [
 
 	evalLoader := eval.NewFileModuleLoader(baseDir)
 	evaluator.SetFileModuleLoader(evalLoader)
+	defer eval.ReportDictStats(evaluator, prog)
 
 	if _, err := evaluator.EvalCheckedProgram(prog, inferencer); err != nil {
 		var exitErr *eval.ExitError

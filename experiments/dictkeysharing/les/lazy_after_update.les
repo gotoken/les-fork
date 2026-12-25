@@ -1,0 +1,13 @@
+# Both versions of a dict share one unevaluated value: it runs once.
+def t(tag, v):
+    print "[", tag, "]"
+    v
+k = (t("ka", 1), (t("kb", 2), t("kc", 3)))
+d = force {k: t("shared", 1), 5: 1 / 0}
+print " built\n"
+a = force d.Set(5, 0)
+b = force d.Delete(5)
+c = force d.Merge({6: 1 / 0})
+print " updated three ways\n"
+print a[k], b[k], c[k], d[k], "\n"
+print a[5], " ", b.Has(5), " ", c.Len(), "\n"

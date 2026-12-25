@@ -856,22 +856,22 @@ func lookupDictMethod(dv *DictValue, member string, receiverType types.Type) (Va
 			if len(args) != 1 {
 				return nil, fmt.Errorf("Has takes 1 argument, got %d", len(args))
 			}
-			dk, err := TryMakeDictKey(Force(args[0]))
+			dk, err := makeKey(Force(args[0]))
 			if err != nil {
 				return nil, err
 			}
-			return BoolValue(dv.Has(dk)), nil
+			return BoolValue(dv.has(dk)), nil
 		}), true
 	case "Get":
 		return wrap(func(args []Value) (Value, error) {
 			if len(args) < 1 || len(args) > 2 {
 				return nil, fmt.Errorf("Get takes 1 or 2 arguments, got %d", len(args))
 			}
-			dk, err := TryMakeDictKey(Force(args[0]))
+			dk, err := makeKey(Force(args[0]))
 			if err != nil {
 				return nil, err
 			}
-			if v, ok := dv.Get(dk); ok {
+			if v, ok := dv.get(dk); ok {
 				return Force(v), nil
 			}
 			if len(args) == 2 {
@@ -885,22 +885,22 @@ func lookupDictMethod(dv *DictValue, member string, receiverType types.Type) (Va
 				return nil, fmt.Errorf("Set takes 2 arguments, got %d", len(args))
 			}
 			kVal := Force(args[0])
-			dk, err := TryMakeDictKey(kVal)
+			dk, err := makeKey(kVal)
 			if err != nil {
 				return nil, err
 			}
-			return dv.Set(dk, kVal, args[1]), nil
+			return dv.set(dk, kVal, args[1]), nil
 		}), true
 	case "Delete":
 		return wrap(func(args []Value) (Value, error) {
 			if len(args) != 1 {
 				return nil, fmt.Errorf("Delete takes 1 argument, got %d", len(args))
 			}
-			dk, err := TryMakeDictKey(Force(args[0]))
+			dk, err := makeKey(Force(args[0]))
 			if err != nil {
 				return nil, err
 			}
-			return dv.Delete(dk), nil
+			return dv.delete(dk), nil
 		}), true
 	case "Merge":
 		return wrap(func(args []Value) (Value, error) {
@@ -925,7 +925,7 @@ func lookupDictMethod(dv *DictValue, member string, receiverType types.Type) (Va
 				if e.keyVal != nil {
 					elems[i] = e.keyVal
 				} else {
-					elems[i] = StringValue(e.key.Key)
+					elems[i] = StringValue(e.publicKey().Key)
 				}
 			}
 			return &TupleValue{Elements: elems}, nil
@@ -952,7 +952,7 @@ func lookupDictMethod(dv *DictValue, member string, receiverType types.Type) (Va
 			for i, e := range entries {
 				kVal := e.keyVal
 				if kVal == nil {
-					kVal = StringValue(e.key.Key)
+					kVal = StringValue(e.publicKey().Key)
 				}
 				elems[i] = &TupleValue{Elements: []Value{kVal, e.val}}
 			}

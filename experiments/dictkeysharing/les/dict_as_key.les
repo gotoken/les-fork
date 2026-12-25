@@ -1,0 +1,13 @@
+def t(tag, v):
+    print "[", tag, "]"
+    v
+inner = {(1, t("ik", 2)): t("iv", 3), "z": t("iz", 4)}
+print "Len ", inner.Len(), "\n"
+outer = {inner: t("outer value", 0)}
+print "outer Len ", outer.Len(), "\n"
+other = {"z": 4}.Set((1, 2), 3)
+print "found by an equal dict built in another order: ", outer.Has(other), "\n"
+bad = {1: 1 / 0}
+print "a dict holding an error is fine as a value: ", {"k": bad}.Len(), "\n"
+print "as a key its values are demanded: "
+print {bad: 0}.Len(), "\n"

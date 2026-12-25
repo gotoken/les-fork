@@ -1,0 +1,6 @@
+struct Box[T]:
+    v: T
+def mk(x): Box(x)
+b = mk(1 + 0)
+d = {b: "first"}
+print d.Has(b), " ", d.Has(b), " ", d.Set(b, "second").Len(), " ", b.Type(), "\n"

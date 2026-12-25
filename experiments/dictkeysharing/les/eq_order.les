@@ -1,0 +1,11 @@
+# `==` on dicts visits entries in hash order, so the hash function decides which
+# value is demanded first and which error is reported.
+def t(tag, v):
+    print "[", tag, "]"
+    v
+a = {1: t("a1", 1), 2: t("a2", 2), 3: t("a3", 3), 4: t("a4", 4), 5: t("a5", 5)}
+b = {1: 1, 2: 2, 3: 3, 4: 4, 5: 5}
+print a == b, "\n"
+c = {1: t("c1", 1), 2: t("c2", 2), 3: t("c3", 3), 4: t("c4", 4), 5: 1 / 0}
+x = {1: 1, 2: 0, 3: 3, 4: 4, 5: 5}
+print c == x, "\n"

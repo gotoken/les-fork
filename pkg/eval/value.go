@@ -465,9 +465,9 @@ func inspectValueWithContext(v Value, visited map[any]bool, depth int) string {
 				kStr = inspectValueWithContext(e.keyVal, visited, depth+1)
 			} else {
 				if e.key.Type == "String" {
-					kStr = inspectString(e.key.Key)
+					kStr = inspectString(e.publicKey().Key)
 				} else {
-					kStr = e.key.Key
+					kStr = e.publicKey().Key
 				}
 			}
 			vStr := inspectValueWithContext(e.val, visited, depth+1)
@@ -528,6 +528,7 @@ func inspectValueWithContext(v Value, visited map[any]bool, depth int) string {
 type TupleValue struct {
 	Elements   []Value
 	IsVariadic bool
+	keyNode    keyMemoSlot // memoized key, for dictKeyCached
 }
 
 func (t *TupleValue) Inspect() string {
@@ -671,6 +672,22 @@ type dictKeyWriter struct {
 	prefixes []dictKeyPrefix
 	typeArgs []string // long type arguments left out of sb
 	omitted  int      // total length of the text left out, without unfinished prefixes
+
+	// For the experimental node builder, which reuses begin and nextElement:
+	// hand over the node keys of dict entries instead of writing them.
+	splitNodes bool
+	pending    keyPart
+
+	// For the experimental node modes: a key starts as a string. When limited
+	// is set and the key grows beyond limit bytes, writeContainer hands the
+	// unfinished traversal over to builder, which goes on with element next.
+	// Nothing is read a second time.
+	limited  bool
+	limit    int
+	unshared int // how many of the outermost containers must not be memoized
+	builder  *keyBuilder
+	next     Value
+	hasNext  bool
 }
 
 // dictKeyPrefix is text that belongs at offset at of sb: the length prefix "n:",
@@ -703,7 +720,8 @@ type dictKeyFrame struct {
 	elems     []Value     // of a tuple
 	fields    []string    // of a struct: the names of its fields
 	entries   []hamtEntry // of a dict, sorted
-	prefix    int         // index of the payload's length in prefixes
+	prefix    int32       // index of the payload's length in prefixes
+	below     int32       // levels of containers finished inside this one
 }
 
 // writeContainer writes the payload of the container root. It keeps the
@@ -716,22 +734,50 @@ func (w *dictKeyWriter) writeContainer(root Value) error {
 	var buf [10]dictKeyFrame
 	stack := append(buf[:0], w.begin(root))
 	visited := map[any]bool{root: true} // the containers in stack
+	if dictStatsOn {
+		dictStats.visits++
+	}
+	if w.limited && !shareableContainer(root) {
+		w.unshared = 1
+	}
 	for len(stack) > 0 {
 		f := &stack[len(stack)-1]
 		el, ok := w.nextElement(f)
+		if w.limited {
+			// A long string key of a dict entry is copied if it still fits.
+			if p := w.pending; p.raw != "" && w.sb.Len()+w.omitted+len(p.raw) <= w.limit {
+				w.sb.WriteString(p.raw)
+				w.pending = keyPart{}
+			}
+			if w.pending != (keyPart{}) {
+				return w.handOver(stack, el, ok)
+			}
+		}
 		if !ok {
+			if w.limited && w.sb.Len()+w.omitted > w.limit {
+				return w.handOver(stack, nil, false)
+			}
 			delete(visited, f.container)
 			stack = stack[:len(stack)-1]
 			if len(stack) > 0 {
-				w.endPayload(f.prefix)
+				w.endPayload(int(f.prefix))
+				parent := &stack[len(stack)-1]
+				parent.below = max(parent.below, f.below+1)
+				w.unshared = min(w.unshared, len(stack))
 			}
 			continue
 		}
 
 		v := Force(el)
 		typ := dictKeyContainerType(v)
+		if w.limited && (w.sb.Len()+w.omitted > w.limit || typ != "" && memoizedKeyNode(v) != nil) {
+			return w.handOver(stack, v, true)
+		}
 		if typ == "" {
 			dk := dictKeyOfLeaf(v)
+			if w.limited && len(dk.Key) > segmentLimit && w.sb.Len()+w.omitted+len(dk.Key) > w.limit {
+				return w.handOver(stack, v, true) // the builder does not copy it
+			}
 			writeFramedDictField(&w.sb, dk.Type)
 			writeFramedDictField(&w.sb, dk.Key)
 			continue
@@ -745,15 +791,24 @@ func (w *dictKeyWriter) writeContainer(root Value) error {
 				w.sb.WriteString("(...)")
 			}
 			w.endPayload(prefix)
+			if w.limited && !dictKeyShareCyclic {
+				w.unshared = len(stack)
+			}
 			continue
 		}
 		if len(stack) >= maxDictKeyDepth {
 			return ErrDictKeyTooDeep
 		}
 		visited[v] = true
+		if dictStatsOn {
+			dictStats.visits++
+		}
 		child := w.begin(v)
-		child.prefix = prefix
+		child.prefix = int32(prefix)
 		stack = append(stack, child)
+		if w.limited && !shareableContainer(v) {
+			w.unshared = len(stack)
+		}
 	}
 	return nil
 }
@@ -827,7 +882,21 @@ func (w *dictKeyWriter) nextElement(f *dictKeyFrame) (Value, bool) {
 			f.entries = f.entries[1:]
 			// Dict keys were built when inserted; copying them restarts their depth count.
 			writeFramedDictField(&w.sb, e.key.Type)
-			writeFramedDictField(&w.sb, e.key.Key)
+			switch {
+			case e.node == nil && w.splitNodes && len(e.key.Key) > segmentLimit:
+				w.sb.WriteString(strconv.Itoa(len(e.key.Key)))
+				w.sb.WriteByte(':')
+				w.pending = keyPart{raw: e.key.Key}
+			case e.node == nil:
+				writeFramedDictField(&w.sb, e.key.Key)
+			case w.splitNodes:
+				// The node builder appends the node as a part of its own.
+				w.sb.WriteString(e.node.lengthString())
+				w.sb.WriteByte(':')
+				w.pending = keyPart{node: e.node}
+			default:
+				writeFramedDictField(&w.sb, e.publicKey().Key)
+			}
 			return e.val, true
 		}
 	case *StructInstance:
@@ -939,8 +1008,9 @@ func dictKeyOfLeaf(v Value) DictKey {
 
 // DictValue holds an immutable persistent key-value mapping backed by a 32-way HAMT.
 type DictValue struct {
-	root hamtNode
-	size int
+	root    hamtNode
+	size    int
+	keyNode keyMemoSlot // memoized key, for dictKeyCached
 }
 
 // NewDictValue constructs a persistent HAMT-backed DictValue from entries and optional keyValues.
@@ -1007,9 +1077,9 @@ func (d *DictValue) stringWithVisited(visited map[any]bool, depth int) string {
 			}
 		} else {
 			if e.key.Type == "String" {
-				kStr = fmt.Sprintf("%q", e.key.Key)
+				kStr = fmt.Sprintf("%q", e.publicKey().Key)
 			} else {
-				kStr = e.key.Key
+				kStr = e.publicKey().Key
 			}
 		}
 		v := Force(e.val)
@@ -1112,6 +1182,7 @@ type StructInstance struct {
 	Fields         map[string]Value
 	Embedded       map[string]*StructInstance
 	IsInitializing bool
+	keyNode        keyMemoSlot // memoized key, for dictKeyCached
 }
 
 // typeRep returns optional observed identity, not a runtime type check.
@@ -1619,6 +1690,9 @@ func thunkRuntimePanic(thunk *Thunk, err error) string {
 
 // Force drives evaluation of Thunk until a concrete non-Thunk value is reached.
 func Force(v Value) Value {
+	if dictStatsOn && dictStats.inHAMT > 0 {
+		panic("Force called during a dictionary tree operation")
+	}
 	for {
 		thunk, ok := v.(*Thunk)
 		if !ok {

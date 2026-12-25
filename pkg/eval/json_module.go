@@ -276,7 +276,7 @@ func encodeJSONValue(buf *bytes.Buffer, val Value, indent string, depth int, vis
 			if indent != "" {
 				writeJSONIndent(buf, indent, depth+1)
 			}
-			keyStr := e.key.Key
+			keyStr := e.publicKey().Key
 			if sk, ok := e.keyVal.(StringValue); ok {
 				keyStr = string(sk)
 			}

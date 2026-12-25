@@ -1,0 +1,32 @@
+# What carrying serial numbers costs while building a graph.
+# usage: build_cost.les N id|noid    (the horner chain of memo_expr.les)
+import time
+n = Args[0].Int()
+mode = Args[1]
+def node(op, l, r, id): (op, l, r, id)
+def plain(op, l, r): (op, l, r, 0)
+def with_id(i, e, x, id):
+    if i == 0:
+        return e
+    p = node("*", e, x, id)!
+    c = node("num", i, 0, (id + 1)!)!
+    with_id(i - 1, node("+", p, c, (id + 2)!)!, x, (id + 3)!)
+def without(i, e, x):
+    if i == 0:
+        return e
+    p = plain("*", e, x)!
+    c = plain("num", i, 0)!
+    without(i - 1, plain("+", p, c)!, x)
+def build(k):
+    if mode == "id":
+        return with_id(n, node("num", 1, 0, k)!, node("num", 3, 0, (k + 1)!)!, (k + 2)!)
+    without(n, plain("num", 1, 0)!, plain("num", 3, 0)!)
+def repeat(k, last):
+    if k == 100:
+        return last[0]
+    repeat(k + 1, (force build(k))!)
+t0 = time::MonotonicNano()!
+op = force repeat(0, ("", 0))
+t1 = time::MonotonicNano()!
+print "built ", op, "\n"
+print "us run=" + ((t1 - t0) / 1000).Inspect() + "\n"

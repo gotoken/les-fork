@@ -1,0 +1,9 @@
+def t(tag, v):
+    print "[", tag, "]"
+    v
+s = (t("s1", 1), t("s2", 2))
+k = ((s, s), t("bad", 1 / 0), t("never", 3))
+d = {"base": t("base-value", 1 / 0)}
+e = d.Set(k, t("stored", 1))
+print "bound\n"
+print e.Len(), "\n"

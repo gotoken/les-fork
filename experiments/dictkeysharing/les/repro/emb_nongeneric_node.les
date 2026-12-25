@@ -1,0 +1,20 @@
+# Known difference: embedding writes type arguments into a struct whose
+# definition has no type parameters, so shared nodes can go stale.
+struct Plain:
+    v: Int
+    s: String
+struct Inner[T]:
+    v: T
+struct Outer[T]:
+    Inner[T]
+    w: T
+    def init(a, b):
+        self.Inner = a
+        self.w = b
+def mk(p): Outer[String](p, "s")
+def same(x, y): {x: 1}.Has(y)
+long = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+i = Plain(1, long)
+j = Plain(1, long)
+k = (i, mk(i).w, i)
+print same(k, (j, "s", j)), " ", i.Type(), "\n"

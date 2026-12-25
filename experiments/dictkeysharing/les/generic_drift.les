@@ -1,0 +1,12 @@
+# A generic struct's inferred type arguments are part of its key. Inference looks
+# only at what is already evaluated, and it runs before the fields are forced, so
+# the key of one value can change after its first use as a key.
+import json
+struct Box[T]:
+    v: T
+def pick(d): d["a"]
+b = Box(v: pick(json::Parse("{\"a\": 1}")))
+d = {b: "first"}
+print "Len ", d.Len(), "\n"
+print "same value found: ", d.Has(b), " ", b.Type(), "\n"
+print "set again Len:    ", d.Set(b, "second").Len(), "\n"
