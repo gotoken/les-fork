@@ -116,7 +116,7 @@ go install ./cmd/les
 go test ./...
 ```
 
-Copy the resulting single binary to any directory on your `PATH`—no sidecar files are needed.
+If you want to install a binary you built into another environment (or outside `$GOBIN`/`$GOPATH/bin`), simply copy that single binary to any directory on your `PATH`—no sidecar files are needed.
 
 ---
 
