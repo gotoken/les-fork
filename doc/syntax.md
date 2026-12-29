@@ -215,7 +215,18 @@ def helper(x: Int) -> Int:
   import math
   import my_math as m
   import "path/to/module" as custom
+  import "std/yaml" as yaml
   ```
+- **Module Resolution Order & Bundled Standard Library (`std/`)**:
+  1. **Go built-in modules** (`io`, `bufio`, `time`, `rand`, `os`, `fs`, `path`, `term`, `signal`, `strings`, `bytes`, `math`, `unicode`, `json`): highest priority, immutable.
+  2. **Bundled Les standard library (`std/` prefix)**: embedded into the binary via `//go:embed` (e.g., `import "std/yaml" as yaml`). Explicit `import` is required. Modules inside `std/` execute with a restricted stdlib-only loader and cannot import files from the caller's script directory.
+  3. **Local script modules**: resolved relative to the script's `baseDir` as `<path>.les`, `<path>/module.les`, or `<path>/main.les`.
+- **Alias Binding**:
+  - When `as <alias>` is given (e.g., `import "std/yaml" as y`), the module is bound to `<alias>` without automatically claiming the module's declared canonical name (`yaml`).
+  - When `as` is omitted on a path import (e.g., `import "std/yaml"` or `import "utils/math"`), the module's declared name (or path basename) is bound.
+- **Module Path Security**:
+  - Both `std/` and local imports reject empty paths, null bytes, backslashes (`\`), colons (`:`), leading/trailing slashes, empty segments, `.`, and `..`.
+  - Local imports also resolve symlinks and reject any target that escapes `baseDir`.
 - **Module Member Access (`::`)**: Access exported members using the double-colon scope resolution operator:
   ```python
   import math

@@ -90,12 +90,23 @@ Comprehensive documentation is organized into dedicated guides in the [`doc/`](d
 
 ## Build & Installation
 
-### Prerequisites
+All bundled Les standard library modules (the `std/` namespace, such as `std/yaml`) are embedded directly into the `les` binary via `//go:embed`. No extra library directory, installer step, or environment variable configuration is required regardless of how you install `les`.
+
+### Prebuilt Binaries (GitHub Releases)
+1. Download the release archive for your platform from [GitHub Releases](https://github.com/unak/les/releases) (currently `les-windows-amd64-v<version>.zip`, containing `les.exe` and `README.md`).
+2. Extract `les.exe` to any directory on your `PATH` (or run it directly by path).
+3. Verify the installation with `les -v`.
+
+Bundled `std/` modules are already compiled into `les.exe`, so you can immediately run scripts using `import "std/yaml" as yaml` from any working directory.
+
+### Build from Source
+
+#### Prerequisites
 - Go 1.26 or higher
 
-### Build
+#### Build
 ```bash
-# Build the binary
+# Build the binary (includes bundled std/ modules)
 go build -o les ./cmd/les
 
 # Or install to $GOPATH/bin (or $GOBIN)
@@ -104,6 +115,8 @@ go install ./cmd/les
 # Run test suite
 go test ./...
 ```
+
+If you want to install a binary you built into another environment (or outside `$GOBIN`/`$GOPATH/bin`), simply copy that single binary to any directory on your `PATH`—no sidecar files are needed.
 
 ---
 

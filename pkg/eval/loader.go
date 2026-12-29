@@ -2,30 +2,49 @@ package eval
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
+	"path"
 	"strings"
 
 	"les/pkg/elab"
 	"les/pkg/lexer"
 	"les/pkg/parser"
 	"les/pkg/types"
+	"les/stdlib"
 )
 
 // FileModuleLoader loads and executes other .les files as modules.
+// A loader with an empty baseDir resolves only bundled standard library modules.
 type FileModuleLoader struct {
-	baseDir   string
-	catalog   *elab.Catalog
-	parentEnv *Environment
-	cache     map[string]*ModuleValue
-	loading   map[string]bool // circular import detection
+	baseDir     string
+	catalog     *elab.Catalog
+	parentEnv   *Environment
+	cache       map[string]*ModuleValue
+	byCanonical map[string]*ModuleValue
+	loading     map[string]bool // circular import detection keyed by canonical path
 }
 
 func NewFileModuleLoader(baseDir string) *FileModuleLoader {
 	return &FileModuleLoader{
-		baseDir: baseDir,
-		cache:   make(map[string]*ModuleValue),
-		loading: make(map[string]bool),
+		baseDir:     baseDir,
+		cache:       make(map[string]*ModuleValue),
+		byCanonical: make(map[string]*ModuleValue),
+		loading:     make(map[string]bool),
+	}
+}
+
+// NewStdlibModuleLoader returns a loader restricted to bundled std/ modules.
+func NewStdlibModuleLoader() *FileModuleLoader {
+	return NewFileModuleLoader("")
+}
+
+func (fml *FileModuleLoader) stdlibOnlyLoader() *FileModuleLoader {
+	return &FileModuleLoader{
+		baseDir:     "",
+		catalog:     fml.catalog,
+		parentEnv:   fml.parentEnv,
+		cache:       make(map[string]*ModuleValue),
+		byCanonical: fml.byCanonical,
+		loading:     fml.loading,
 	}
 }
 
@@ -37,37 +56,77 @@ func (fml *FileModuleLoader) SetParentEnv(env *Environment) {
 // caller's static loader and install it before loading any modules.
 func (fml *FileModuleLoader) setTypeCatalog(c *elab.Catalog) { fml.catalog = c }
 
-// Load loads the module from path (e.g. "math" -> baseDir/math.les or baseDir/math/module.les).
+// Load loads the module from path (e.g. "std/yaml" or "math" -> baseDir/math.les).
 func (fml *FileModuleLoader) Load(modPath string) (*ModuleValue, error) {
-	if mod, ok := fml.cache[modPath]; ok {
-		return mod, nil
+	if fml.cache != nil {
+		if mod, ok := fml.cache[modPath]; ok {
+			return mod, nil
+		}
 	}
 
-	if fml.loading[modPath] {
-		return nil, fmt.Errorf("circular import detected for module '%s'", modPath)
+	if fml.byCanonical == nil {
+		fml.byCanonical = make(map[string]*ModuleValue)
 	}
-	fml.loading[modPath] = true
-	defer func() {
-		delete(fml.loading, modPath)
-	}()
+	if fml.loading == nil {
+		fml.loading = make(map[string]bool)
+	}
 
-	// Resolve file path
-	targetFile := filepath.Join(fml.baseDir, modPath+".les")
-	if _, err := os.Stat(targetFile); os.IsNotExist(err) {
-		// Try directory module: modPath/main.les or modPath/module.les
-		targetFile = filepath.Join(fml.baseDir, modPath, "module.les")
-		if _, err2 := os.Stat(targetFile); os.IsNotExist(err2) {
-			targetFile = filepath.Join(fml.baseDir, modPath, "main.les")
-			if _, err3 := os.Stat(targetFile); os.IsNotExist(err3) {
-				return nil, fmt.Errorf("module file not found: '%s.les' or '%s/module.les'", modPath, modPath)
+	var (
+		targetFile   string
+		canonicalKey string
+		contentBytes []byte
+		isStdlib     bool
+		cached       bool
+		err          error
+	)
+
+	if stdlib.IsStdlibPath(modPath) {
+		isStdlib = true
+		var entry string
+		targetFile, entry, err = stdlib.ResolvePath(modPath)
+		if err != nil {
+			return nil, err
+		}
+		canonicalKey = targetFile
+		if mod, ok := fml.byCanonical[canonicalKey]; ok {
+			if fml.cache != nil {
+				fml.cache[modPath] = mod
+			}
+			return mod, nil
+		}
+		if fml.loading[canonicalKey] {
+			return nil, fmt.Errorf("circular import detected for module '%s'", modPath)
+		}
+		contentBytes, err = stdlib.Read(entry)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		isCached := func(key string) bool {
+			_, ok := fml.byCanonical[key]
+			return ok || fml.loading[key]
+		}
+		targetFile, canonicalKey, contentBytes, cached, err = types.ReadLocalModuleFileIfUncached(fml.baseDir, modPath, isCached)
+		if err != nil {
+			return nil, err
+		}
+		if cached {
+			if mod, ok := fml.byCanonical[canonicalKey]; ok {
+				if fml.cache != nil {
+					fml.cache[modPath] = mod
+				}
+				return mod, nil
+			}
+			if fml.loading[canonicalKey] {
+				return nil, fmt.Errorf("circular import detected for module '%s'", modPath)
 			}
 		}
 	}
 
-	contentBytes, err := os.ReadFile(targetFile)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read module file %s: %w", targetFile, err)
-	}
+	fml.loading[canonicalKey] = true
+	defer func() {
+		delete(fml.loading, canonicalKey)
+	}()
 
 	// Lex & Parse
 	l := lexer.NewLexer(string(contentBytes))
@@ -81,22 +140,39 @@ func (fml *FileModuleLoader) Load(modPath string) (*ModuleValue, error) {
 	// Module name: explicit declaration or path basename
 	modName := prog.ModuleName
 	if modName == "" {
-		modName = filepath.Base(modPath)
+		modName = path.Base(modPath)
 	}
 
-	// Execute module in dedicated isolated environment chained to parentEnv
+	// Execute module in dedicated isolated environment chained to parentEnv.
+	// Bundled std/ modules receive a stdlib-only sub-loader so they cannot load
+	// files from the caller's baseDir.
+	var (
+		subEvalLoader   *FileModuleLoader
+		subStaticLoader *types.FileModuleLoader
+	)
+	if isStdlib {
+		subEvalLoader = fml.stdlibOnlyLoader()
+		subStaticLoader = types.NewStdlibModuleLoader()
+	} else {
+		subEvalLoader = fml
+		subStaticLoader = types.NewFileModuleLoader(fml.baseDir)
+	}
+
 	modEnv := NewEnvironment(fml.parentEnv)
-	modEnv.Loader = fml.Load
+	modEnv.Loader = subEvalLoader.Load
 	modEnv.Filename = targetFile
 	modEnv.Set("scriptName", StringValue(targetFile))
 
 	modInf := types.NewInferencer()
-	staticLoader := types.NewFileModuleLoader(fml.baseDir)
-	modInf.SetModuleLoader(staticLoader.Load)
+	modInf.SetModuleLoader(subStaticLoader.Load)
 	// A module has its own AST and no caller type-parameter bindings.
 	modEnv.setTypeInfo(nil)
 	if fml.catalog != nil {
-		modInf.SetDeclarationSource(targetFile, modName, contentBytes)
+		if isStdlib {
+			modInf.SetVirtualDeclarationSource(targetFile, modName, contentBytes)
+		} else {
+			modInf.SetDeclarationSource(canonicalKey, modName, contentBytes)
+		}
 		modInf.EnableTypeEvidence()
 		if err := modInf.InferProgram(prog); err != nil {
 			return nil, fmt.Errorf("type error in checked module '%s': %w", modName, err)
@@ -106,7 +182,7 @@ func (fml *FileModuleLoader) Load(modPath string) (*ModuleValue, error) {
 		// Keep the unchecked evaluator's original inference behavior, even
 		// when inference fails. No nominal evidence is constructed.
 		modInf.UseLegacyEvaluation()
-		staticLoader.UseLegacyEvaluation()
+		subStaticLoader.UseLegacyEvaluation()
 		_ = modInf.InferProgram(prog)
 	}
 	modEnv.Inferencer = modInf
@@ -133,6 +209,9 @@ func (fml *FileModuleLoader) Load(modPath string) (*ModuleValue, error) {
 		Exports: exports,
 	}
 
-	fml.cache[modPath] = modVal
+	fml.byCanonical[canonicalKey] = modVal
+	if fml.cache != nil {
+		fml.cache[modPath] = modVal
+	}
 	return modVal, nil
 }

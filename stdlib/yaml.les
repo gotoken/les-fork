@@ -1,5 +1,8 @@
 # YAML 1.2.2 Core Schema parser written in Les.
 #
+# Usage:
+#   import "std/yaml" as yaml
+#
 # Public API:
 #   yaml::Parse(src: String)
 #   yaml::ParseAll(src: String)

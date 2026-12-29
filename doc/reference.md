@@ -44,6 +44,8 @@ This document provides a comprehensive reference for the built-in functions, pre
    - [Math Module (`math`)](#math-module-math)
    - [Unicode Module (`unicode`)](#unicode-module-unicode)
    - [JSON Module (`json`)](#json-module-json)
+6. [Bundled Standard Library Modules (`std/`)](#6-bundled-standard-library-modules-std)
+   - [YAML Module (`std/yaml`)](#yaml-module-stdyaml)
 
 ---
 
@@ -819,5 +821,30 @@ import json
 #### Functions
 - **`json::Parse(s: String): Nil | Bool | Int | Float | String | (Unknown, ...) | {String: Unknown} | Error`**: Decodes a single JSON document (rejecting trailing tokens and invalid syntax). Objects decode to `Dict`, arrays to `Tuple`, numbers to `Int` or `Float`, booleans to `Bool`, strings to `String`, and `null` to `Nil`.
 - **`json::Stringify(val: Unknown, [indent: String | Int = ""]): String | Error`**: Encodes Les values (`Dict` with `String` keys, finite `Tuple`, `String`, `Int`, finite `Float`, `Bool`, `Nil`) as JSON with HTML escaping disabled. String `indent` must contain only spaces (`' '`) or tabs (`'\t'`) with length `<= 64`; Int `indent` must be in `0..64`. Rejects non-finite floats, non-string dict keys, infinite tuples, and cycles.
+
+---
+
+## 6. Bundled Standard Library Modules (`std/`)
+
+Bundled standard library modules are written in Les, embedded directly into the `les` binary via `//go:embed`, and imported explicitly using the `std/` prefix so they cannot shadow or be shadowed by local files.
+
+### YAML Module (`std/yaml`)
+
+A pure-Les YAML 1.2.2 Core Schema parser.
+
+```python
+import "std/yaml" as yaml
+
+doc = yaml::Parse("name: les\nversion: 1\n")
+```
+
+#### Functions
+- **`yaml::Parse(src: String) -> Nil | Bool | Int | Float | String | (...) | {...} | Error`**: Parses a single YAML document from a UTF-8 string.
+- **`yaml::ParseAll(src: String) -> (...) | Error`**: Parses all YAML documents from a stream string.
+- **`yaml::ParseBytes(data: Bytes) -> Nil | Bool | Int | Float | String | (...) | {...} | Error`**: Parses a single YAML document from raw UTF-8 bytes.
+- **`yaml::ParseAllBytes(data: Bytes) -> (...) | Error`**: Parses all YAML documents from raw UTF-8 bytes.
+- **`yaml::ParseFile(filePath: String) -> Nil | Bool | Int | Float | String | (...) | {...} | Error`**: Reads a file via `fs` and parses a single YAML document.
+
+See `examples/yaml/demo.les` for a complete runnable example.
 
 

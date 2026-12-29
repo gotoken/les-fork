@@ -6,6 +6,7 @@ import (
 
 	"les/pkg/ast"
 	"les/pkg/typeid"
+	"les/stdlib"
 )
 
 func removeNilFromType(t Type) Type {
@@ -515,6 +516,7 @@ type Inferencer struct {
 	modules           map[string]*ModuleType
 	registeredModules map[string]bool
 	moduleLoader      func(path string) (*ModuleType, error)
+	stdlibLoader      *FileModuleLoader
 	ExprTypes    map[ast.Expr]Type
 	StmtTypes    map[ast.Stmt]Type
 	// CallTypeArgs holds the type arguments inferred for calls of generic
@@ -2862,19 +2864,31 @@ func (inf *Inferencer) inferOtherStmt(stmt ast.Stmt) error {
 			mod := factory(alias)
 			inf.modules[alias] = mod
 			inf.modules[s.Path] = mod
-		} else if inf.moduleLoader != nil {
-			mod, err := inf.moduleLoader(s.Path)
-			if err != nil {
-				return err
+		} else {
+			loader := inf.moduleLoader
+			if loader == nil && stdlib.IsStdlibPath(s.Path) {
+				if inf.stdlibLoader == nil {
+					inf.stdlibLoader = NewStdlibModuleLoader()
+					if inf.legacyEvaluation {
+						inf.stdlibLoader.UseLegacyEvaluation()
+					}
+				}
+				loader = inf.stdlibLoader.Load
 			}
-			if s.Alias != "" {
-				inf.modules[s.Alias] = mod
-			}
-			if s.Path != "" {
-				inf.modules[s.Path] = mod
-			}
-			if mod != nil && mod.Name != "" {
-				inf.modules[mod.Name] = mod
+			if loader != nil {
+				mod, err := loader(s.Path)
+				if err != nil {
+					return err
+				}
+				if s.Alias != "" {
+					inf.modules[s.Alias] = mod
+				}
+				if s.Path != "" {
+					inf.modules[s.Path] = mod
+				}
+				if mod != nil && mod.Name != "" && (s.Alias == "" || s.Alias == s.Path) {
+					inf.modules[mod.Name] = mod
+				}
 			}
 		}
 		return nil
