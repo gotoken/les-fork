@@ -59,51 +59,102 @@ func isWithinBase(realBase, realTarget string) bool {
 	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }
 
-// ResolveLocalModuleFile validates modPath and locates a module file inside baseDir,
-// rejecting path traversal attempts and symlink escapes outside baseDir.
-func ResolveLocalModuleFile(baseDir, modPath string) (targetFile, canonicalKey string, err error) {
+// ReadLocalModuleFile validates modPath and reads a module file strictly inside
+// baseDir using os.OpenRoot and fail-closed symlink resolution, preventing path
+// traversal, symlink escapes, and stat-to-read TOCTOU races.
+func ReadLocalModuleFile(baseDir, modPath string) (targetFile, canonicalKey string, content []byte, err error) {
 	if baseDir == "" {
-		return "", "", fmt.Errorf("module not found: '%s' (no base directory configured)", modPath)
+		return "", "", nil, fmt.Errorf("module not found: '%s' (no base directory configured)", modPath)
 	}
 	if err := stdlib.ValidateModulePath(modPath); err != nil {
-		return "", "", err
+		return "", "", nil, err
 	}
 
 	absBase, err := filepath.Abs(baseDir)
 	if err != nil {
-		return "", "", fmt.Errorf("failed to resolve base directory %q: %w", baseDir, err)
+		return "", "", nil, fmt.Errorf("failed to resolve base directory %q: %w", baseDir, err)
 	}
-	realBase := absBase
-	if resolved, err := filepath.EvalSymlinks(absBase); err == nil {
-		realBase = resolved
+	realBase, err := filepath.EvalSymlinks(absBase)
+	if err != nil {
+		return "", "", nil, fmt.Errorf("failed to resolve base directory %q: %w", baseDir, err)
 	}
+
+	root, err := os.OpenRoot(realBase)
+	if err != nil {
+		return "", "", nil, fmt.Errorf("failed to open base directory %q: %w", baseDir, err)
+	}
+	defer root.Close()
 
 	nativeRel := filepath.FromSlash(modPath)
 	candidates := []string{
-		filepath.Join(absBase, nativeRel+".les"),
-		filepath.Join(absBase, nativeRel, "module.les"),
-		filepath.Join(absBase, nativeRel, "main.les"),
+		nativeRel + ".les",
+		filepath.Join(nativeRel, "module.les"),
+		filepath.Join(nativeRel, "main.les"),
 	}
 
 	for _, cand := range candidates {
-		info, statErr := os.Stat(cand)
+		readCand := cand
+		info, statErr := root.Stat(readCand)
 		if statErr != nil {
 			if errors.Is(statErr, os.ErrNotExist) {
 				continue
 			}
-			return "", "", fmt.Errorf("failed to stat module file '%s': %w", modPath, statErr)
+			if !strings.Contains(statErr.Error(), "escapes from parent") {
+				return "", "", nil, fmt.Errorf("failed to stat module file '%s': %w", modPath, statErr)
+			}
+			// os.Root rejects absolute symlinks even when they point inside realBase.
+			// Resolve fail-closed; only accept targets strictly inside realBase and
+			// reopen the resolved relative path through os.Root.
+			realTarget, symErr := filepath.EvalSymlinks(filepath.Join(realBase, cand))
+			if symErr != nil {
+				return "", "", nil, fmt.Errorf("invalid module path '%s': escapes base directory", modPath)
+			}
+			if !isWithinBase(realBase, realTarget) {
+				return "", "", nil, fmt.Errorf("invalid module path '%s': escapes base directory", modPath)
+			}
+			relTarget, relErr := filepath.Rel(realBase, realTarget)
+			if relErr != nil {
+				return "", "", nil, fmt.Errorf("invalid module path '%s': escapes base directory", modPath)
+			}
+			readCand = relTarget
+			info, statErr = root.Stat(readCand)
+			if statErr != nil {
+				if errors.Is(statErr, os.ErrNotExist) {
+					continue
+				}
+				if strings.Contains(statErr.Error(), "escapes from parent") {
+					return "", "", nil, fmt.Errorf("invalid module path '%s': escapes base directory", modPath)
+				}
+				return "", "", nil, fmt.Errorf("failed to stat module file '%s': %w", modPath, statErr)
+			}
 		}
 		if info.IsDir() {
 			continue
 		}
-		realTarget := canonicalModulePath(cand)
-		if !isWithinBase(realBase, realTarget) {
-			return "", "", fmt.Errorf("invalid module path '%s': escapes base directory", modPath)
+
+		// Read through os.Root to prevent symlink escapes and TOCTOU races.
+		data, readErr := root.ReadFile(readCand)
+		if readErr != nil {
+			if errors.Is(readErr, os.ErrNotExist) {
+				continue
+			}
+			if strings.Contains(readErr.Error(), "escapes from parent") {
+				return "", "", nil, fmt.Errorf("invalid module path '%s': escapes base directory", modPath)
+			}
+			return "", "", nil, fmt.Errorf("failed to read module file '%s': %w", modPath, readErr)
 		}
-		return realTarget, realTarget, nil
+
+		realTarget, symErr := filepath.EvalSymlinks(filepath.Join(realBase, readCand))
+		if symErr != nil {
+			return "", "", nil, fmt.Errorf("failed to resolve module path '%s': %w", modPath, symErr)
+		}
+		if !isWithinBase(realBase, realTarget) {
+			return "", "", nil, fmt.Errorf("invalid module path '%s': escapes base directory", modPath)
+		}
+		return realTarget, realTarget, data, nil
 	}
 
-	return "", "", fmt.Errorf("module file not found: '%s.les' or '%s/module.les'", modPath, modPath)
+	return "", "", nil, fmt.Errorf("module file not found: '%s.les' or '%s/module.les'", modPath, modPath)
 }
 
 // Load resolves, parses, and type-checks a module, returning its ModuleType with exported symbols.
@@ -130,7 +181,7 @@ func (fml *FileModuleLoader) Load(modPath string) (*ModuleType, error) {
 		}
 		canonicalKey = targetFile
 	} else {
-		targetFile, canonicalKey, err = ResolveLocalModuleFile(fml.baseDir, modPath)
+		targetFile, canonicalKey, contentBytes, err = ReadLocalModuleFile(fml.baseDir, modPath)
 		if err != nil {
 			return nil, err
 		}
@@ -156,13 +207,6 @@ func (fml *FileModuleLoader) Load(modPath string) (*ModuleType, error) {
 	defer func() {
 		delete(fml.loading, canonicalKey)
 	}()
-
-	if !isStdlib {
-		contentBytes, err = os.ReadFile(targetFile)
-		if err != nil {
-			return nil, fmt.Errorf("failed to read module file %s: %w", targetFile, err)
-		}
-	}
 
 	// Lex & Parse
 	l := lexer.NewLexer(string(contentBytes))

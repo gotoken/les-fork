@@ -2,7 +2,6 @@ package eval
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -81,7 +80,7 @@ func (fml *FileModuleLoader) Load(modPath string) (*ModuleValue, error) {
 		}
 		canonicalKey = targetFile
 	} else {
-		targetFile, canonicalKey, err = types.ResolveLocalModuleFile(fml.baseDir, modPath)
+		targetFile, canonicalKey, contentBytes, err = types.ReadLocalModuleFile(fml.baseDir, modPath)
 		if err != nil {
 			return nil, err
 		}
@@ -107,13 +106,6 @@ func (fml *FileModuleLoader) Load(modPath string) (*ModuleValue, error) {
 	defer func() {
 		delete(fml.loading, canonicalKey)
 	}()
-
-	if !isStdlib {
-		contentBytes, err = os.ReadFile(targetFile)
-		if err != nil {
-			return nil, fmt.Errorf("failed to read module file %s: %w", targetFile, err)
-		}
-	}
 
 	// Lex & Parse
 	l := lexer.NewLexer(string(contentBytes))

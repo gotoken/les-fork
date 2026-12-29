@@ -839,11 +839,11 @@ doc = yaml::Parse("name: les\nversion: 1\n")
 ```
 
 #### Functions
-- **`yaml::Parse(src: String)`**: Parses a single YAML document from a UTF-8 string.
-- **`yaml::ParseAll(src: String)`**: Parses all YAML documents from a stream string.
-- **`yaml::ParseBytes(data: Bytes)`**: Parses a single YAML document from raw UTF-8 bytes.
-- **`yaml::ParseAllBytes(data: Bytes)`**: Parses all YAML documents from raw UTF-8 bytes.
-- **`yaml::ParseFile(filePath: String)`**: Reads a file via `fs` and parses a single YAML document.
+- **`yaml::Parse(src: String) -> Nil | Bool | Int | Float | String | (...) | {...} | Error`**: Parses a single YAML document from a UTF-8 string.
+- **`yaml::ParseAll(src: String) -> (...) | Error`**: Parses all YAML documents from a stream string.
+- **`yaml::ParseBytes(data: Bytes) -> Nil | Bool | Int | Float | String | (...) | {...} | Error`**: Parses a single YAML document from raw UTF-8 bytes.
+- **`yaml::ParseAllBytes(data: Bytes) -> (...) | Error`**: Parses all YAML documents from raw UTF-8 bytes.
+- **`yaml::ParseFile(filePath: String) -> Nil | Bool | Int | Float | String | (...) | {...} | Error`**: Reads a file via `fs` and parses a single YAML document.
 
 See `examples/yaml/demo.les` for a complete runnable example.
 
