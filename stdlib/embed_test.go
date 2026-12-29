@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 )
 
 func TestValidateModulePath(t *testing.T) {
@@ -80,5 +81,26 @@ func TestList(t *testing.T) {
 	}
 	if !slices.Contains(names, "yaml") {
 		t.Fatalf("expected 'yaml' in List(), got %v", names)
+	}
+}
+
+func TestListModulesExcludesPackageHelpers(t *testing.T) {
+	fsys := fstest.MapFS{
+		"yaml.les":              &fstest.MapFile{Data: []byte("module yaml\n")},
+		"foo/module.les":        &fstest.MapFile{Data: []byte("module foo\n")},
+		"foo/helper.les":        &fstest.MapFile{Data: []byte("module helper\n")},
+		"foo/internal/sub.les":  &fstest.MapFile{Data: []byte("module sub\n")},
+		"bar/main.les":          &fstest.MapFile{Data: []byte("module bar\n")},
+		"bar/detail.les":        &fstest.MapFile{Data: []byte("module detail\n")},
+		"nested/standalone.les": &fstest.MapFile{Data: []byte("module standalone\n")},
+		"README.txt":            &fstest.MapFile{Data: []byte("ignore")},
+	}
+	names, err := listModules(fsys)
+	if err != nil {
+		t.Fatalf("listModules failed: %v", err)
+	}
+	want := []string{"bar", "foo", "nested/standalone", "yaml"}
+	if !slices.Equal(names, want) {
+		t.Fatalf("listModules mismatch: got %v, want %v", names, want)
 	}
 }

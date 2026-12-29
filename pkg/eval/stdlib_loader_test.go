@@ -284,19 +284,76 @@ func TestStdlibVirtualCanonicalTypeIdentity(t *testing.T) {
 	if m1.Name != "yaml" {
 		t.Fatalf("expected module name 'yaml', got %q", m1.Name)
 	}
-	if _, ok := tLoader.Load("std/yaml"); ok != nil {
-		t.Fatalf("second load std/yaml failed: %v", ok)
+	if _, err := tLoader.Load("std/yaml"); err != nil {
+		t.Fatalf("second load std/yaml failed: %v", err)
 	}
 
-	// Verify virtual declaration source preserves the exact virtual ID.
-	vpath, raw, err := stdlib.Resolve("std/yaml")
-	if err != nil {
-		t.Fatalf("stdlib.Resolve failed: %v", err)
+	// Verify SetVirtualDeclarationSource preserves the exact virtual ID on
+	// inferred nominal struct types without passing it through filepath.Abs.
+	src := "module sample\nstruct Item:\n    x: Int\n"
+	virtualID := stdlib.VirtualPrefix + "sample.les"
+	p := parser.NewParser(lexer.NewLexer(src))
+	p.SetFilename(virtualID)
+	prog := p.ParseProgram()
+	if errs := p.Errors(); len(errs) > 0 {
+		t.Fatalf("parse errors: %v", errs)
 	}
+
 	inf := types.NewInferencer()
-	inf.SetVirtualDeclarationSource(vpath, "yaml", raw)
-	// Confirm virtual path stays distinct from OS paths.
-	if !strings.HasPrefix(vpath, stdlib.VirtualPrefix) {
-		t.Fatalf("expected virtual prefix %q, got %q", stdlib.VirtualPrefix, vpath)
+	inf.SetVirtualDeclarationSource(virtualID, "sample", []byte(src))
+	if err := inf.InferProgram(prog); err != nil {
+		t.Fatalf("infer failed: %v", err)
+	}
+	typ, ok := inf.Scope().LookupType("Item")
+	if !ok {
+		t.Fatalf("expected type 'Item' in scope")
+	}
+	st, ok := typ.(*types.StructType)
+	if !ok {
+		t.Fatalf("expected *types.StructType, got %T", typ)
+	}
+	if st.DeclModule != virtualID {
+		t.Fatalf("expected DeclModule %q, got %q", virtualID, st.DeclModule)
+	}
+	if st.DeclModuleName != "sample" {
+		t.Fatalf("expected DeclModuleName %q, got %q", "sample", st.DeclModuleName)
+	}
+}
+
+func TestSetFileModuleLoaderNilClearsStaleLoader(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "local.les"), []byte("module local\nVal = 1\n"), 0644); err != nil {
+		t.Fatalf("write local.les: %v", err)
+	}
+
+	// Clearing the file loader must prevent loading from the old baseDir.
+	evLocal := NewEvaluator()
+	evLocal.SetFileModuleLoader(NewFileModuleLoader(dir))
+	evLocal.SetFileModuleLoader(nil)
+	pLocal := parser.NewParser(lexer.NewLexer("import local\n")).ParseProgram()
+	if _, err := evLocal.EvalProgram(pLocal); err == nil {
+		t.Fatalf("expected error importing local module after SetFileModuleLoader(nil), got nil")
+	}
+
+	// Bundled std/ modules remain importable via the stdlib fallback loader.
+	evStd := NewEvaluator()
+	evStd.SetFileModuleLoader(NewFileModuleLoader(dir))
+	evStd.SetFileModuleLoader(nil)
+	var out bytes.Buffer
+	evStd.SetOutput(&out)
+	script := `
+import "std/yaml" as yaml
+doc = yaml::Parse("ok: true\n")
+if doc is Error:
+    print "ERR"
+else:
+    print doc["ok"]
+`
+	pStd := parser.NewParser(lexer.NewLexer(script)).ParseProgram()
+	if _, err := evStd.EvalProgram(pStd); err != nil {
+		t.Fatalf("expected std/yaml import to succeed after SetFileModuleLoader(nil), got: %v", err)
+	}
+	if out.String() != "true" {
+		t.Fatalf("expected output 'true', got %q", out.String())
 	}
 }

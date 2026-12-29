@@ -81,31 +81,64 @@ func Resolve(modPath string) (virtualPath string, content []byte, err error) {
 }
 
 // List returns the sorted logical names of bundled standard library modules
-// (without the "std/" prefix).
+// (without the "std/" prefix). When a directory contains module.les or main.les,
+// sibling and nested .les files under that directory are treated as internal
+// helpers and excluded from the returned list.
 func List() ([]string, error) {
-	seen := make(map[string]bool)
-	err := fs.WalkDir(embeddedFS, ".", func(p string, d fs.DirEntry, err error) error {
+	return listModules(embeddedFS)
+}
+
+func listModules(fsys fs.FS) ([]string, error) {
+	var files []string
+	pkgDirs := make(map[string]bool)
+	err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if d.IsDir() || !strings.HasSuffix(p, ".les") {
 			return nil
 		}
-		base := path.Base(p)
-		if base == "module.les" || base == "main.les" {
-			dir := path.Dir(p)
-			if dir != "." {
-				seen[dir] = true
-			}
-			return nil
+		clean := path.Clean(p)
+		files = append(files, clean)
+		base := path.Base(clean)
+		dir := path.Dir(clean)
+		if dir != "." && (base == "module.les" || base == "main.les") {
+			pkgDirs[dir] = true
 		}
-		name := strings.TrimSuffix(p, ".les")
-		seen[name] = true
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
+
+	isInsidePkgDir := func(dir string) bool {
+		for dir != "." && dir != "/" {
+			if pkgDirs[dir] {
+				return true
+			}
+			next := path.Dir(dir)
+			if next == dir {
+				break
+			}
+			dir = next
+		}
+		return false
+	}
+
+	seen := make(map[string]bool)
+	for _, p := range files {
+		base := path.Base(p)
+		dir := path.Dir(p)
+		if dir != "." && (base == "module.les" || base == "main.les") {
+			seen[dir] = true
+			continue
+		}
+		if isInsidePkgDir(dir) {
+			continue
+		}
+		seen[strings.TrimSuffix(p, ".les")] = true
+	}
+
 	names := make([]string, 0, len(seen))
 	for name := range seen {
 		names = append(names, name)

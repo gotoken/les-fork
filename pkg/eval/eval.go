@@ -177,6 +177,9 @@ func (ev *Evaluator) SetFileModuleLoader(fml *FileModuleLoader) {
 		fml.SetParentEnv(ev.builtinsEnv)
 		ev.builtinsEnv.Loader = fml.Load
 		ev.globalEnv.Loader = fml.Load
+	} else {
+		ev.builtinsEnv.Loader = nil
+		ev.globalEnv.Loader = nil
 	}
 }
 
