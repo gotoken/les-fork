@@ -308,6 +308,10 @@ Primitive types provide predefined instance methods, indexing mechanisms, length
 ### `Dict`
 - **Type Annotations**:
   - `{...}` represents an arbitrary dictionary type of any key and value types.
+- **Keys**:
+  - Tuple, dict and struct keys without cycles match when they have the same structure and their elements match as keys; a struct key also includes its struct definition and type arguments. Functions and opaque handles match by identity. Key matching is separate from `==`: for example, a `NaN` key matches another `NaN` key.
+  - A key may have at most 4096 levels of nested tuples, dicts and structs, counting the outermost one but not the values inside them that are not containers. A deeper key raises a runtime error (`dictionary key nesting depth exceeded (4096)`). The keys stored in a dict do not add to the depth of a key that contains the dict.
+  - In a cyclic key, a reference back to an enclosing container is recorded without saying which one, so different cyclic values can be the same key.
 - **Methods**:
   - `d.Len(): Int`: Returns the number of key-value pairs in `d`.
   - `d.Has(key: K): Bool`: Returns `true` if `key` exists in `d`, `false` otherwise.
