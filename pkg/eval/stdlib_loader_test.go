@@ -357,3 +357,51 @@ else:
 		t.Fatalf("expected output 'true', got %q", out.String())
 	}
 }
+
+func TestReadLocalModuleFileIfUncachedSkipsReadOnCacheHit(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "m.les"), []byte("module m\nX = 1\n"), 0644); err != nil {
+		t.Fatalf("write m.les: %v", err)
+	}
+
+	_, key, data, cached, err := types.ReadLocalModuleFileIfUncached(dir, "m", func(string) bool { return false })
+	if err != nil {
+		t.Fatalf("unexpected error on miss: %v", err)
+	}
+	if cached || len(data) == 0 || key == "" {
+		t.Fatalf("expected uncached non-empty read, got cached=%v len=%d key=%q", cached, len(data), key)
+	}
+
+	var seenKey string
+	_, key2, data2, cached2, err := types.ReadLocalModuleFileIfUncached(dir, "m", func(k string) bool {
+		seenKey = k
+		return k == key
+	})
+	if err != nil {
+		t.Fatalf("unexpected error on hit: %v", err)
+	}
+	if !cached2 || data2 != nil || key2 != key || seenKey != key {
+		t.Fatalf("expected cache hit without read, got cached=%v dataNil=%v key2=%q seenKey=%q", cached2, data2 == nil, key2, seenKey)
+	}
+}
+
+func TestBrokenAbsoluteSymlinkReportsResolveError(t *testing.T) {
+	root := t.TempDir()
+	base := filepath.Join(root, "base")
+	if err := os.MkdirAll(base, 0755); err != nil {
+		t.Fatalf("mkdir base: %v", err)
+	}
+	missing := filepath.Join(root, "missing.les")
+	linkPath := filepath.Join(base, "broken.les")
+	if err := os.Symlink(missing, linkPath); err != nil {
+		t.Skipf("symlink creation not permitted in this environment: %v", err)
+	}
+
+	_, err := types.NewFileModuleLoader(base).Load("broken")
+	if err == nil {
+		t.Fatalf("expected error for broken symlink, got nil")
+	}
+	if !strings.Contains(err.Error(), "failed to resolve module path") {
+		t.Fatalf("expected resolve error message, got: %v", err)
+	}
+}

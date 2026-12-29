@@ -55,15 +55,15 @@ func ValidateModulePath(modPath string) error {
 	return nil
 }
 
-// Resolve looks up a bundled standard library module by import path (e.g. "std/yaml").
-// It returns an immutable virtual canonical ID and the module source bytes.
-func Resolve(modPath string) (virtualPath string, content []byte, err error) {
+// ResolvePath validates modPath and returns its virtual canonical ID and
+// embedded FS entry path without reading file contents.
+func ResolvePath(modPath string) (virtualPath, entry string, err error) {
 	if !IsStdlibPath(modPath) {
-		return "", nil, fmt.Errorf("not a standard library path: %q", modPath)
+		return "", "", fmt.Errorf("not a standard library path: %q", modPath)
 	}
 	rel := strings.TrimPrefix(modPath, Prefix)
 	if err := ValidateModulePath(rel); err != nil {
-		return "", nil, fmt.Errorf("invalid standard library module path %q: %w", modPath, err)
+		return "", "", fmt.Errorf("invalid standard library module path %q: %w", modPath, err)
 	}
 
 	candidates := []string{
@@ -72,12 +72,32 @@ func Resolve(modPath string) (virtualPath string, content []byte, err error) {
 		rel + "/main.les",
 	}
 	for _, cand := range candidates {
-		data, readErr := fs.ReadFile(embeddedFS, cand)
-		if readErr == nil {
-			return VirtualPrefix + path.Clean(cand), data, nil
+		info, statErr := fs.Stat(embeddedFS, cand)
+		if statErr == nil && !info.IsDir() {
+			clean := path.Clean(cand)
+			return VirtualPrefix + clean, clean, nil
 		}
 	}
-	return "", nil, fmt.Errorf("standard library module not found: '%s'", modPath)
+	return "", "", fmt.Errorf("standard library module not found: '%s'", modPath)
+}
+
+// Read returns the raw bytes of an entry previously returned by ResolvePath.
+func Read(entry string) ([]byte, error) {
+	return fs.ReadFile(embeddedFS, entry)
+}
+
+// Resolve looks up a bundled standard library module by import path (e.g. "std/yaml").
+// It returns an immutable virtual canonical ID and the module source bytes.
+func Resolve(modPath string) (virtualPath string, content []byte, err error) {
+	vpath, entry, err := ResolvePath(modPath)
+	if err != nil {
+		return "", nil, err
+	}
+	data, err := Read(entry)
+	if err != nil {
+		return "", nil, err
+	}
+	return vpath, data, nil
 }
 
 // List returns the sorted logical names of bundled standard library modules

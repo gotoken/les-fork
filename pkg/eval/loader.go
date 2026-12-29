@@ -2,7 +2,7 @@ package eval
 
 import (
 	"fmt"
-	"path/filepath"
+	"path"
 	"strings"
 
 	"les/pkg/elab"
@@ -64,44 +64,65 @@ func (fml *FileModuleLoader) Load(modPath string) (*ModuleValue, error) {
 		}
 	}
 
+	if fml.byCanonical == nil {
+		fml.byCanonical = make(map[string]*ModuleValue)
+	}
+	if fml.loading == nil {
+		fml.loading = make(map[string]bool)
+	}
+
 	var (
 		targetFile   string
 		canonicalKey string
 		contentBytes []byte
 		isStdlib     bool
+		cached       bool
 		err          error
 	)
 
 	if stdlib.IsStdlibPath(modPath) {
 		isStdlib = true
-		targetFile, contentBytes, err = stdlib.Resolve(modPath)
+		var entry string
+		targetFile, entry, err = stdlib.ResolvePath(modPath)
 		if err != nil {
 			return nil, err
 		}
 		canonicalKey = targetFile
-	} else {
-		targetFile, canonicalKey, contentBytes, err = types.ReadLocalModuleFile(fml.baseDir, modPath)
+		if mod, ok := fml.byCanonical[canonicalKey]; ok {
+			if fml.cache != nil {
+				fml.cache[modPath] = mod
+			}
+			return mod, nil
+		}
+		if fml.loading[canonicalKey] {
+			return nil, fmt.Errorf("circular import detected for module '%s'", modPath)
+		}
+		contentBytes, err = stdlib.Read(entry)
 		if err != nil {
 			return nil, err
 		}
-	}
-
-	if fml.byCanonical == nil {
-		fml.byCanonical = make(map[string]*ModuleValue)
-	}
-	if mod, ok := fml.byCanonical[canonicalKey]; ok {
-		if fml.cache != nil {
-			fml.cache[modPath] = mod
+	} else {
+		isCached := func(key string) bool {
+			_, ok := fml.byCanonical[key]
+			return ok || fml.loading[key]
 		}
-		return mod, nil
+		targetFile, canonicalKey, contentBytes, cached, err = types.ReadLocalModuleFileIfUncached(fml.baseDir, modPath, isCached)
+		if err != nil {
+			return nil, err
+		}
+		if cached {
+			if mod, ok := fml.byCanonical[canonicalKey]; ok {
+				if fml.cache != nil {
+					fml.cache[modPath] = mod
+				}
+				return mod, nil
+			}
+			if fml.loading[canonicalKey] {
+				return nil, fmt.Errorf("circular import detected for module '%s'", modPath)
+			}
+		}
 	}
 
-	if fml.loading == nil {
-		fml.loading = make(map[string]bool)
-	}
-	if fml.loading[canonicalKey] {
-		return nil, fmt.Errorf("circular import detected for module '%s'", modPath)
-	}
 	fml.loading[canonicalKey] = true
 	defer func() {
 		delete(fml.loading, canonicalKey)
@@ -119,7 +140,7 @@ func (fml *FileModuleLoader) Load(modPath string) (*ModuleValue, error) {
 	// Module name: explicit declaration or path basename
 	modName := prog.ModuleName
 	if modName == "" {
-		modName = filepath.Base(modPath)
+		modName = path.Base(modPath)
 	}
 
 	// Execute module in dedicated isolated environment chained to parentEnv.

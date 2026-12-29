@@ -1709,6 +1709,19 @@ func (env *Environment) inferredCallTypeArgs(call ast.Expr, n int) []string {
 	return res
 }
 
+func (ev *Evaluator) ensureStdlibLoader(cat *elab.Catalog) {
+	if ev.fileModuleLoader != nil || ev.builtinsEnv.Loader != nil || ev.globalEnv.Loader != nil {
+		return
+	}
+	ev.stdlibLoader = NewStdlibModuleLoader()
+	ev.stdlibLoader.SetParentEnv(ev.builtinsEnv)
+	if cat != nil {
+		ev.stdlibLoader.setTypeCatalog(cat)
+	}
+	ev.builtinsEnv.Loader = ev.stdlibLoader.Load
+	ev.globalEnv.Loader = ev.stdlibLoader.Load
+}
+
 // EvalCheckedProgram evaluates a single, successfully checked AST. The caller
 // must enable type evidence before inference and must not mutate the AST or
 // inference snapshot afterward. Use a fresh evaluator and module loader.
@@ -1725,12 +1738,8 @@ func (ev *Evaluator) EvalCheckedProgram(prog *ast.Program, inf *types.Inferencer
 	ev.setElaboration(cat.Elaborate(inf))
 	if ev.fileModuleLoader != nil {
 		ev.fileModuleLoader.setTypeCatalog(cat)
-	} else if ev.builtinsEnv.Loader == nil && ev.globalEnv.Loader == nil {
-		ev.stdlibLoader = NewStdlibModuleLoader()
-		ev.stdlibLoader.SetParentEnv(ev.builtinsEnv)
-		ev.stdlibLoader.setTypeCatalog(cat)
-		ev.builtinsEnv.Loader = ev.stdlibLoader.Load
-		ev.globalEnv.Loader = ev.stdlibLoader.Load
+	} else {
+		ev.ensureStdlibLoader(cat)
 	}
 	ev.checkedRun = true
 	return ev.evalProgram(prog)
@@ -1754,12 +1763,7 @@ func (ev *Evaluator) evalProgram(prog *ast.Program) (val Value, err error) {
 			ev.builtinsEnv.Filename = prog.Filename
 		}
 	}
-	if ev.fileModuleLoader == nil && ev.builtinsEnv.Loader == nil && ev.globalEnv.Loader == nil {
-		ev.stdlibLoader = NewStdlibModuleLoader()
-		ev.stdlibLoader.SetParentEnv(ev.builtinsEnv)
-		ev.builtinsEnv.Loader = ev.stdlibLoader.Load
-		ev.globalEnv.Loader = ev.stdlibLoader.Load
-	}
+	ev.ensureStdlibLoader(nil)
 	if ev.inferencer == nil {
 		inf := types.NewInferencer()
 		inf.UseLegacyEvaluation()
