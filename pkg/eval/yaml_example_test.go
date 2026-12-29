@@ -15,11 +15,6 @@ import (
 func evalYAMLScript(t *testing.T, script string, checked bool) string {
 	t.Helper()
 
-	yamlDir, err := filepath.Abs(filepath.Join("..", "..", "examples", "yaml"))
-	if err != nil {
-		t.Fatalf("resolve examples/yaml dir: %v", err)
-	}
-
 	l := lexer.NewLexer(script)
 	p := parser.NewParser(l)
 	prog := p.ParseProgram()
@@ -30,13 +25,10 @@ func evalYAMLScript(t *testing.T, script string, checked bool) string {
 	var out bytes.Buffer
 	ev := NewEvaluator()
 	ev.SetOutput(&out)
-	ev.SetFileModuleLoader(NewFileModuleLoader(yamlDir))
 
 	if checked {
 		inf := types.NewInferencer()
 		inf.EnableTypeEvidence()
-		tl := types.NewFileModuleLoader(yamlDir)
-		inf.SetModuleLoader(tl.Load)
 		if err := inf.InferProgram(prog); err != nil {
 			t.Fatalf("type error: %v", err)
 		}
@@ -76,7 +68,7 @@ func assertYAMLBothModes(t *testing.T, name string, script string, expected stri
 
 func TestYAML122CoreScalars(t *testing.T) {
 	script := `
-import yaml
+import "std/yaml" as yaml
 import math
 
 def must(src: String) -> Nil | Bool | Int | Float | String | (...) | {...}:
@@ -163,7 +155,7 @@ print must("---not-a-doc"), "|"
 
 func TestYAML122QuotedAndBlockScalars(t *testing.T) {
 	script := `
-import yaml
+import "std/yaml" as yaml
 
 def must(src: String) -> Nil | Bool | Int | Float | String | (...) | {...}:
     v = yaml::Parse(src) else |err|:
@@ -209,7 +201,7 @@ print f2 == "hello world", "|"
 
 func TestYAML122CollectionsAndComplexKeys(t *testing.T) {
 	script := `
-import yaml
+import "std/yaml" as yaml
 import json
 
 src = '
@@ -287,7 +279,7 @@ if cdoc is {...}:
 
 func TestYAML122AnchorsAliasesTagsAndMultiDoc(t *testing.T) {
 	script := `
-import yaml
+import "std/yaml" as yaml
 
 # Anchors, aliases, and explicit tags
 src = '
@@ -375,7 +367,7 @@ func TestYAML122BytesAndFileParsing(t *testing.T) {
 	escapedPath := strings.ReplaceAll(yamlPath, `\`, `\\`)
 
 	script := `
-import yaml
+import "std/yaml" as yaml
 import bytes
 
 # UTF-8 with BOM
@@ -451,7 +443,7 @@ print missing is Error, "|"
 
 func TestYAML122ErrorCases(t *testing.T) {
 	script := `
-import yaml
+import "std/yaml" as yaml
 
 def isErr(src: String) -> Bool:
     r = yaml::Parse(src)
@@ -522,7 +514,7 @@ func TestYAMLDemoRunsCleanly(t *testing.T) {
 
 func TestYAML122EdgeCasesAndStress(t *testing.T) {
 	script := `
-import yaml
+import "std/yaml" as yaml
 import bytes
 import strings
 
@@ -612,7 +604,7 @@ else:
 }
 
 func TestYAMLModuleZeroTypeWarnings(t *testing.T) {
-	yamlPath, err := filepath.Abs(filepath.Join("..", "..", "examples", "yaml", "yaml.les"))
+	yamlPath, err := filepath.Abs(filepath.Join("..", "..", "stdlib", "yaml.les"))
 	if err != nil {
 		t.Fatalf("resolve yaml.les: %v", err)
 	}

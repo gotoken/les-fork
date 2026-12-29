@@ -4,7 +4,7 @@
 #   les examples/yaml/demo.les                  (runs built-in sample)
 #   les examples/yaml/demo.les path/to/file.yml (parses YAML file and prints JSON)
 
-import yaml
+import "std/yaml" as yaml
 import json
 
 sample = "%YAML 1.2

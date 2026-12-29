@@ -34,6 +34,7 @@ type Evaluator struct {
 	inferencer             *types.Inferencer
 	checkedRun             bool
 	fileModuleLoader       *FileModuleLoader
+	stdlibLoader           *FileModuleLoader
 	errorStructDef         *StructDefValue
 	termBackend            termBackend
 	termReader             *termByteReader
@@ -1721,6 +1722,12 @@ func (ev *Evaluator) EvalCheckedProgram(prog *ast.Program, inf *types.Inferencer
 	ev.setElaboration(cat.Elaborate(inf))
 	if ev.fileModuleLoader != nil {
 		ev.fileModuleLoader.setTypeCatalog(cat)
+	} else if ev.builtinsEnv.Loader == nil && ev.globalEnv.Loader == nil {
+		ev.stdlibLoader = NewStdlibModuleLoader()
+		ev.stdlibLoader.SetParentEnv(ev.builtinsEnv)
+		ev.stdlibLoader.setTypeCatalog(cat)
+		ev.builtinsEnv.Loader = ev.stdlibLoader.Load
+		ev.globalEnv.Loader = ev.stdlibLoader.Load
 	}
 	ev.checkedRun = true
 	return ev.evalProgram(prog)
@@ -1744,11 +1751,21 @@ func (ev *Evaluator) evalProgram(prog *ast.Program) (val Value, err error) {
 			ev.builtinsEnv.Filename = prog.Filename
 		}
 	}
+	if ev.fileModuleLoader == nil && ev.builtinsEnv.Loader == nil && ev.globalEnv.Loader == nil {
+		ev.stdlibLoader = NewStdlibModuleLoader()
+		ev.stdlibLoader.SetParentEnv(ev.builtinsEnv)
+		ev.builtinsEnv.Loader = ev.stdlibLoader.Load
+		ev.globalEnv.Loader = ev.stdlibLoader.Load
+	}
 	if ev.inferencer == nil {
 		inf := types.NewInferencer()
 		inf.UseLegacyEvaluation()
 		if ev.fileModuleLoader != nil {
 			tl := types.NewFileModuleLoader(ev.fileModuleLoader.baseDir)
+			tl.UseLegacyEvaluation()
+			inf.SetModuleLoader(tl.Load)
+		} else {
+			tl := types.NewStdlibModuleLoader()
 			tl.UseLegacyEvaluation()
 			inf.SetModuleLoader(tl.Load)
 		}
@@ -2601,7 +2618,7 @@ func (env *Environment) evalStmt(stmt ast.Stmt) (Value, error) {
 		if s.Path != alias {
 			env.RegisterModule(&ModuleValue{Name: s.Path, Exports: modVal.Exports, Types: modVal.Types})
 		}
-		if canonicalName != "" && canonicalName != alias && canonicalName != s.Path {
+		if canonicalName != "" && (s.Alias == "" || s.Alias == s.Path) && canonicalName != alias && canonicalName != s.Path {
 			env.RegisterModule(&ModuleValue{Name: canonicalName, Exports: modVal.Exports, Types: modVal.Types})
 		}
 		return nil, nil
