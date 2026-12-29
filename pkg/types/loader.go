@@ -144,8 +144,10 @@ func ReadLocalModuleFileIfUncached(baseDir, modPath string, isCached func(canoni
 			return "", "", nil, false, fmt.Errorf("invalid module path '%s': escapes base directory", modPath)
 		}
 
+		displayFile := filepath.Join(baseDir, cand)
+
 		if isCached != nil && isCached(realTarget) {
-			return realTarget, realTarget, nil, true, nil
+			return displayFile, realTarget, nil, true, nil
 		}
 
 		f, openErr := root.Open(relTarget)
@@ -172,7 +174,7 @@ func ReadLocalModuleFileIfUncached(baseDir, modPath string, isCached func(canoni
 		if readErr != nil {
 			return "", "", nil, false, fmt.Errorf("failed to read module file '%s': %w", modPath, readErr)
 		}
-		return realTarget, realTarget, data, false, nil
+		return displayFile, realTarget, data, false, nil
 	}
 
 	return "", "", nil, false, fmt.Errorf("module file not found: '%s.les' or '%s/module.les'", modPath, modPath)
@@ -281,7 +283,7 @@ func (fml *FileModuleLoader) Load(modPath string) (*ModuleType, error) {
 		modInf.SetVirtualDeclarationSource(targetFile, modName, contentBytes)
 		modInf.SetModuleLoader(fml.stdlibOnlyLoader().Load)
 	} else {
-		modInf.SetDeclarationSource(targetFile, modName, contentBytes)
+		modInf.SetDeclarationSource(canonicalKey, modName, contentBytes)
 		modInf.SetModuleLoader(fml.Load)
 	}
 	if err := modInf.InferProgram(prog); err != nil {

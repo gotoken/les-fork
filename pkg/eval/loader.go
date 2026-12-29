@@ -171,7 +171,7 @@ func (fml *FileModuleLoader) Load(modPath string) (*ModuleValue, error) {
 		if isStdlib {
 			modInf.SetVirtualDeclarationSource(targetFile, modName, contentBytes)
 		} else {
-			modInf.SetDeclarationSource(targetFile, modName, contentBytes)
+			modInf.SetDeclarationSource(canonicalKey, modName, contentBytes)
 		}
 		modInf.EnableTypeEvidence()
 		if err := modInf.InferProgram(prog); err != nil {

@@ -364,12 +364,45 @@ func TestReadLocalModuleFileIfUncachedSkipsReadOnCacheHit(t *testing.T) {
 		t.Fatalf("write m.les: %v", err)
 	}
 
-	_, key, data, cached, err := types.ReadLocalModuleFileIfUncached(dir, "m", func(string) bool { return false })
+	target, key, data, cached, err := types.ReadLocalModuleFileIfUncached(dir, "m", func(string) bool { return false })
 	if err != nil {
 		t.Fatalf("unexpected error on miss: %v", err)
 	}
-	if cached || len(data) == 0 || key == "" {
-		t.Fatalf("expected uncached non-empty read, got cached=%v len=%d key=%q", cached, len(data), key)
+	wantDisplay := filepath.Join(dir, "m.les")
+	if cached || len(data) == 0 || key == "" || target != wantDisplay {
+		t.Fatalf("expected uncached non-empty read with display path %q, got target=%q cached=%v len=%d key=%q", wantDisplay, target, cached, len(data), key)
+	}
+
+	// Verify caller-supplied baseDir spelling is preserved on scriptName / targetFile
+	// even when canonicalKey is symlink-resolved (e.g. macOS /var vs /private/var or
+	// Windows 8.3 short temp paths).
+	subDir := filepath.Join(dir, "sub")
+	if err := os.MkdirAll(subDir, 0755); err != nil {
+		t.Fatalf("mkdir sub: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(subDir, "m.les"), []byte("module m\nX = 1\n"), 0644); err != nil {
+		t.Fatalf("write sub/m.les: %v", err)
+	}
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	if err := os.Chdir(dir); err != nil {
+		t.Fatalf("chdir: %v", err)
+	}
+	defer func() { _ = os.Chdir(origWD) }()
+	relTarget, relKey, _, _, err := types.ReadLocalModuleFileIfUncached("sub", "m", nil)
+	if err != nil {
+		t.Fatalf("relative baseDir read failed: %v", err)
+	}
+	if relTarget != filepath.Join("sub", "m.les") {
+		t.Fatalf("expected display path %q, got %q", filepath.Join("sub", "m.les"), relTarget)
+	}
+	if !filepath.IsAbs(relKey) {
+		t.Fatalf("expected absolute canonical key, got %q", relKey)
+	}
+	if err := os.Chdir(origWD); err != nil {
+		t.Fatalf("restore wd: %v", err)
 	}
 
 	var seenKey string
