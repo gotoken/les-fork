@@ -1394,11 +1394,7 @@ func specializeGenericValue(val Value, typeArgs []string, env *Environment) (Val
 		return &newClosure, nil
 
 	case *InterfaceDefValue:
-		strBindings := make(map[string]string)
-		if selfTypeName != "" && selfTypeName != "Unknown" {
-			strBindings["Self"] = selfTypeName
-		}
-		return substituteInterfaceDef(v, typeArgs, strBindings), nil
+		return instantiateInterfaceDef(v, typeArgs, env), nil
 
 	case *BuiltinFunc:
 		if v.TypeDef != nil {
@@ -1472,51 +1468,6 @@ func parseGenericTypeAnnot(annot string) (string, []string, bool) {
 	}
 	args := splitTopLevelCommas(inner)
 	return base, args, true
-}
-
-func substituteInterfaceDef(iface *InterfaceDefValue, typeArgs []string, initialMap ...map[string]string) *InterfaceDefValue {
-	substMap := make(map[string]string)
-	if len(initialMap) > 0 && initialMap[0] != nil {
-		for k, v := range initialMap[0] {
-			substMap[k] = v
-		}
-	}
-	fullArgs := make([]string, len(iface.TypeParams))
-	for i, tp := range iface.TypeParams {
-		if i < len(typeArgs) {
-			fullArgs[i] = typeArgs[i]
-		} else if tp.Default != "" {
-			fullArgs[i] = substituteTypeString(tp.Default, substMap)
-		}
-		if fullArgs[i] != "" {
-			substMap[tp.Name] = fullArgs[i]
-		}
-	}
-	var newEmbedded []string
-	for _, emb := range iface.Embedded {
-		newEmbedded = append(newEmbedded, substituteTypeString(emb, substMap))
-	}
-	res := &InterfaceDefValue{
-		Name:       iface.Name,
-		ModuleName: iface.ModuleName,
-		TypeParams: iface.TypeParams,
-		TypeArgs:   fullArgs,
-		Embedded:   newEmbedded,
-		Methods:    make(map[string]ast.MethodSig),
-	}
-	for mName, sig := range iface.Methods {
-		newSig := sig
-		newSig.ReturnType = substituteTypeString(sig.ReturnType, substMap)
-		newParams := make([]ast.FuncParam, len(sig.Params))
-		for i, p := range sig.Params {
-			newP := p
-			newP.TypeAnnot = substituteTypeString(p.TypeAnnot, substMap)
-			newParams[i] = newP
-		}
-		newSig.Params = newParams
-		res.Methods[mName] = newSig
-	}
-	return res
 }
 
 func isIdentStart(r rune) bool {
@@ -2408,6 +2359,7 @@ func (env *Environment) evalStmt(stmt ast.Stmt) (Value, error) {
 			TypeParams: s.TypeParams,
 			Embedded:   s.Embedded,
 			Methods:    make(map[string]ast.MethodSig),
+			Env:        env,
 		}
 		for _, m := range s.Methods {
 			iDef.Methods[m.Name] = m
@@ -3386,6 +3338,7 @@ func (env *Environment) evalCallWithCalleeValue(callNode ast.Expr, args []ast.Ex
 				if callT, ok := inf.ExprTypes[callNode]; ok {
 					if st, ok := callT.(*types.StructType); ok && len(st.TypeArgs) == len(targetDef.TypeParams) {
 						typeArgs := make([]string, len(st.TypeArgs))
+						argTypes := make([]types.Type, len(st.TypeArgs))
 						allKnown := true
 						for i, a := range st.TypeArgs {
 							resolvedA := a
@@ -3397,10 +3350,13 @@ func (env *Environment) evalCallWithCalleeValue(callNode ast.Expr, args []ast.Ex
 								break
 							}
 							typeArgs[i] = resolvedA.String()
+							argTypes[i] = resolvedA
 						}
 						if allKnown {
 							if sp, err := specializeGenericValue(targetDef, typeArgs, env); err == nil {
 								if spDef, ok := sp.(*StructDefValue); ok {
+									// The names in typeArgs may mean other types here.
+									spDef.StructType = types.InstantiateStruct(st, argTypes)
 									targetDef = spDef
 								}
 							}
@@ -4491,7 +4447,87 @@ func inspectString(s string) string {
 	return sb.String()
 }
 
+// builtinTypeOf returns the type of a built-in value; a part that is not known
+// is Unknown. part, if not nil, gives the types of the values that are not
+// built-in data. It forces nothing.
+func builtinTypeOf(v Value, part func(Value) types.Type) types.Type {
+	visitedTypes := make(map[any]bool)
+	var typeOfValWithDepth func(v Value, depth int) types.Type
+	typeOfValWithDepth = func(v Value, depth int) types.Type {
+		if thunk, ok := v.(*Thunk); ok {
+			if evaluated, isEval := PeekEvaluated(thunk); isEval {
+				v = evaluated
+			} else if thunk.InferredType != nil {
+				if t, ok := thunk.InferredType.(types.Type); ok && t != nil && t != types.TypeUnknown && !types.ContainsSelfOrParam(t) {
+					return t
+				}
+			}
+		}
+		switch val := v.(type) {
+		case IntValue:
+			return types.TypeInt
+		case FloatValue:
+			return types.TypeFloat
+		case StringValue:
+			return types.TypeString
+		case BytesValue:
+			return types.TypeBytes
+		case BoolValue:
+			return types.TypeBool
+		case NilValue:
+			return types.TypeNil
+		case *RegexValue:
+			return types.TypeRegex
+		case *MatchValue:
+			return types.TypeMatch
+		case *TupleValue:
+			if visitedTypes[val] || depth > 20 {
+				return &types.TupleType{Elems: []types.Type{}}
+			}
+			visitedTypes[val] = true
+			defer delete(visitedTypes, val)
+			elems := make([]types.Type, len(val.Elements))
+			for i, el := range val.Elements {
+				elems[i] = typeOfValWithDepth(el, depth+1)
+			}
+			return &types.TupleType{Elems: elems, IsVariadic: val.IsVariadic}
+		case *DictValue:
+			if visitedTypes[val] || depth > 20 {
+				return &types.DictType{Key: types.TypeUnknown, Value: types.TypeUnknown}
+			}
+			visitedTypes[val] = true
+			defer delete(visitedTypes, val)
+			var kList []types.Type
+			var vList []types.Type
+			val.ForEach(func(_ DictKey, origKey Value, v Value) bool {
+				if origKey != nil {
+					kList = append(kList, typeOfValWithDepth(origKey, depth+1))
+				}
+				vList = append(vList, typeOfValWithDepth(v, depth+1))
+				return true
+			})
+			var kT types.Type = types.TypeUnknown
+			if len(kList) > 0 {
+				kT = types.NewUnionType(kList...)
+			}
+			var vT types.Type = types.TypeUnknown
+			if len(vList) > 0 {
+				vT = types.NewUnionType(vList...)
+			}
+			return &types.DictType{Key: kT, Value: vT}
+		default:
+			if part != nil {
+				return part(v)
+			}
+			return types.TypeUnknown
+		}
+	}
+	return typeOfValWithDepth(v, 0)
+}
+
 func lookupBuiltinMember(val Value, member string, optEnv ...*Environment) (Value, error) {
+	typeOfVal := func(v Value) types.Type { return builtinTypeOf(v, nil) }
+
 	var env *Environment
 	if len(optEnv) > 0 {
 		env = optEnv[0]
@@ -5075,78 +5111,6 @@ func lookupBuiltinMember(val Value, member string, optEnv ...*Environment) (Valu
 			}
 			return bf, nil
 		}
-	}
-
-	visitedTypes := make(map[any]bool)
-	var typeOfValWithDepth func(v Value, depth int) types.Type
-	typeOfValWithDepth = func(v Value, depth int) types.Type {
-		if thunk, ok := v.(*Thunk); ok {
-			if evaluated, isEval := PeekEvaluated(thunk); isEval {
-				v = evaluated
-			} else if thunk.InferredType != nil {
-				if t, ok := thunk.InferredType.(types.Type); ok && t != nil && t != types.TypeUnknown && !types.ContainsSelfOrParam(t) {
-					return t
-				}
-			}
-		}
-		switch val := v.(type) {
-		case IntValue:
-			return types.TypeInt
-		case FloatValue:
-			return types.TypeFloat
-		case StringValue:
-			return types.TypeString
-		case BytesValue:
-			return types.TypeBytes
-		case BoolValue:
-			return types.TypeBool
-		case NilValue:
-			return types.TypeNil
-		case *RegexValue:
-			return types.TypeRegex
-		case *MatchValue:
-			return types.TypeMatch
-		case *TupleValue:
-			if visitedTypes[val] || depth > 20 {
-				return &types.TupleType{Elems: []types.Type{}}
-			}
-			visitedTypes[val] = true
-			defer delete(visitedTypes, val)
-			elems := make([]types.Type, len(val.Elements))
-			for i, el := range val.Elements {
-				elems[i] = typeOfValWithDepth(el, depth+1)
-			}
-			return &types.TupleType{Elems: elems, IsVariadic: val.IsVariadic}
-		case *DictValue:
-			if visitedTypes[val] || depth > 20 {
-				return &types.DictType{Key: types.TypeUnknown, Value: types.TypeUnknown}
-			}
-			visitedTypes[val] = true
-			defer delete(visitedTypes, val)
-			var kList []types.Type
-			var vList []types.Type
-			val.ForEach(func(_ DictKey, origKey Value, v Value) bool {
-				if origKey != nil {
-					kList = append(kList, typeOfValWithDepth(origKey, depth+1))
-				}
-				vList = append(vList, typeOfValWithDepth(v, depth+1))
-				return true
-			})
-			var kT types.Type = types.TypeUnknown
-			if len(kList) > 0 {
-				kT = types.NewUnionType(kList...)
-			}
-			var vT types.Type = types.TypeUnknown
-			if len(vList) > 0 {
-				vT = types.NewUnionType(vList...)
-			}
-			return &types.DictType{Key: kT, Value: vT}
-		default:
-			return types.TypeUnknown
-		}
-	}
-	typeOfVal := func(v Value) types.Type {
-		return typeOfValWithDepth(v, 0)
 	}
 
 	// Operator methods on built-in types
@@ -6646,17 +6610,7 @@ func checkValueMatchesTypeObserved(val Value, typeAnnot string, observed func(Va
 					}
 				}
 				if ifaceDef != nil {
-					strBindings := make(map[string]string)
-					forcedVal := Force(val)
-					selfName := typeNameOf(forcedVal)
-					if si, ok := forcedVal.(*StructInstance); ok && len(si.TypeArgs) > 0 {
-						selfName = fmt.Sprintf("%s[%s]", si.Def.Name, strings.Join(si.TypeArgs, ", "))
-					}
-					if selfName != "" && selfName != "Unknown" {
-						strBindings["Self"] = selfName
-					}
-					substIface := substituteInterfaceDef(ifaceDef, typeArgs, strBindings)
-					return valueImplementsInterfaceValue(val, substIface, searchEnv)
+					return valueImplementsInterfaceValue(val, instantiateInterfaceDef(ifaceDef, typeArgs, searchEnv), searchEnv)
 				}
 			}
 			return false
@@ -6890,442 +6844,6 @@ func splitTopLevelCommas(s string) []string {
 		}
 	}
 	return result
-}
-
-func valueImplementsInterfaceValue(val Value, iface *InterfaceDefValue, env *Environment) bool {
-	selfTypeName := typeNameOf(Force(val))
-	if len(iface.TypeArgs) == 0 && len(iface.TypeParams) > 0 {
-		allHaveDefault := true
-		for _, tp := range iface.TypeParams {
-			if tp.Default == "" {
-				allHaveDefault = false
-				break
-			}
-		}
-		if allHaveDefault {
-			var initMap map[string]string
-			if selfTypeName != "" && selfTypeName != "Unknown" {
-				initMap = map[string]string{"Self": selfTypeName}
-			}
-			iface = substituteInterfaceDef(iface, nil, initMap)
-		}
-	}
-	if selfTypeName != "" && selfTypeName != "Unknown" {
-		selfMap := map[string]string{"Self": selfTypeName}
-		var newEmbedded []string
-		for _, emb := range iface.Embedded {
-			newEmbedded = append(newEmbedded, substituteTypeString(emb, selfMap))
-		}
-		var newTypeArgs []string
-		if len(iface.TypeArgs) > 0 {
-			newTypeArgs = make([]string, len(iface.TypeArgs))
-			for i, a := range iface.TypeArgs {
-				newTypeArgs[i] = substituteTypeString(a, selfMap)
-			}
-		}
-		newMethods := make(map[string]ast.MethodSig, len(iface.Methods))
-		for mName, sig := range iface.Methods {
-			newSig := sig
-			newSig.ReturnType = substituteTypeString(sig.ReturnType, selfMap)
-			newParams := make([]ast.FuncParam, len(sig.Params))
-			for i, p := range sig.Params {
-				newP := p
-				newP.TypeAnnot = substituteTypeString(p.TypeAnnot, selfMap)
-				newParams[i] = newP
-			}
-			newSig.Params = newParams
-			newMethods[mName] = newSig
-		}
-		iface = &InterfaceDefValue{
-			Name:       iface.Name,
-			ModuleName: iface.ModuleName,
-			TypeParams: iface.TypeParams,
-			TypeArgs:   newTypeArgs,
-			Embedded:   newEmbedded,
-			Methods:    newMethods,
-		}
-	}
-	// Validate constraints for resolved type arguments
-	if len(iface.TypeArgs) > 0 && len(iface.TypeParams) > 0 {
-		strMap := make(map[string]string)
-		if selfTypeName != "" {
-			strMap["Self"] = selfTypeName
-		}
-		for j, tp := range iface.TypeParams {
-			if j < len(iface.TypeArgs) {
-				strMap[tp.Name] = iface.TypeArgs[j]
-			}
-		}
-		for i, tp := range iface.TypeParams {
-			if i < len(iface.TypeArgs) && tp.Constraint != "" {
-				cStr := substituteTypeString(tp.Constraint, strMap)
-				argStr := iface.TypeArgs[i]
-				var inf *types.Inferencer
-				if env != nil && env.Inferencer != nil {
-					if i, ok := env.Inferencer.(*types.Inferencer); ok {
-						inf = i
-					}
-				}
-				var argT, cT types.Type
-				if inf != nil {
-					argT, _ = inf.ParseTypeAnnot(argStr)
-					cT, _ = inf.ParseTypeAnnot(cStr)
-				}
-				if argT == nil {
-					argT, _ = types.ParseTypeAnnot(argStr)
-				}
-				if cT == nil {
-					cT, _ = types.ParseTypeAnnot(cStr)
-				}
-				if argT != nil && cT != nil && !types.IsAssignableTo(argT, cT) {
-					return false
-				}
-				if (argT == nil || cT == nil) && argStr == selfTypeName {
-					if !checkValueMatchesType(val, cStr, env) {
-						return false
-					}
-				}
-			}
-		}
-	}
-	hasUnboundTypeParam := func(annot string) bool {
-		if len(iface.TypeArgs) > 0 || len(iface.TypeParams) == 0 {
-			return false
-		}
-		runes := []rune(annot)
-		for i := 0; i < len(runes); {
-			if isIdentStart(runes[i]) {
-				start := i
-				for i < len(runes) && isIdentPart(runes[i]) {
-					i++
-				}
-				word := string(runes[start:i])
-				for _, tp := range iface.TypeParams {
-					if tp.Name == word {
-						return true
-					}
-				}
-			} else {
-				i++
-			}
-		}
-		return false
-	}
-
-	// Check all direct methods required by the interface
-	for mName, sig := range iface.Methods {
-		expectedCount := 0
-		for _, p := range sig.Params {
-			if p.Name != "self" {
-				expectedCount++
-			}
-		}
-		if sig.BlockParam != nil {
-			expectedCount++
-		}
-		var memberVal Value
-		var err error
-		if si, ok := val.(*StructInstance); ok {
-			memberVal, err = si.LookupMember(mName)
-		} else {
-			memberVal, err = lookupBuiltinMember(val, mName, env)
-		}
-		if err != nil {
-			return false
-		}
-		forced := Force(memberVal)
-		switch fn := forced.(type) {
-		case *Closure:
-			// Check param count (excluding self)
-			nonSelfCount := 0
-			for _, p := range fn.Params {
-				if p.Name != "self" {
-					nonSelfCount++
-				}
-			}
-			if fn.BlockParam != nil {
-				nonSelfCount++
-			}
-			if nonSelfCount != expectedCount {
-				return false
-			}
-			if ft, ok := fn.FuncType.(*types.FuncType); ok && ft != nil {
-				if sig.ReturnType != "" && sig.ReturnType != "Unknown" && ft.Ret != nil && !hasUnboundTypeParam(sig.ReturnType) {
-					var inf *types.Inferencer
-					if env != nil && env.Inferencer != nil {
-						if i, ok := env.Inferencer.(*types.Inferencer); ok {
-							inf = i
-						}
-					}
-					var expectedRetT types.Type
-					if inf != nil {
-						expectedRetT, _ = inf.ParseTypeAnnot(sig.ReturnType)
-					}
-					if expectedRetT == nil {
-						expectedRetT, _ = types.ParseTypeAnnot(sig.ReturnType)
-					}
-					if expectedRetT != nil && !types.IsAssignableTo(ft.Ret, expectedRetT) {
-						return false
-					}
-				}
-				if env != nil && env.Inferencer != nil {
-					if inf, ok := env.Inferencer.(*types.Inferencer); ok {
-						if srcTup, ok := ft.Arg.(*types.TupleType); ok {
-							paramIdx := 0
-							for _, p := range sig.Params {
-								if p.Name == "self" {
-									continue
-								}
-								if p.TypeAnnot != "" && p.TypeAnnot != "Unknown" && !hasUnboundTypeParam(p.TypeAnnot) {
-									if expectedParamT, err := inf.ParseTypeAnnot(p.TypeAnnot); err == nil {
-										if paramIdx < len(srcTup.Elems) {
-											if !types.IsAssignableTo(expectedParamT, srcTup.Elems[paramIdx]) {
-												return false
-											}
-										}
-									}
-								}
-								paramIdx++
-							}
-						}
-					}
-				}
-			}
-		case *BuiltinFunc:
-			if si, ok := val.(*StructInstance); ok {
-				if mName == "Type" {
-					if expectedCount != 0 || (sig.ReturnType != "" && sig.ReturnType != "String") {
-						return false
-					}
-				} else {
-					targetClosure, err := si.LookupMethod(mName, expectedCount)
-					if err != nil {
-						return false
-					}
-					if ft, ok := targetClosure.FuncType.(*types.FuncType); ok && ft != nil {
-						if sig.ReturnType != "" && sig.ReturnType != "Unknown" && ft.Ret != nil && !hasUnboundTypeParam(sig.ReturnType) {
-							var inf *types.Inferencer
-							if env != nil && env.Inferencer != nil {
-								if i, ok := env.Inferencer.(*types.Inferencer); ok {
-									inf = i
-								}
-							}
-							var expectedRetT types.Type
-							if inf != nil {
-								expectedRetT, _ = inf.ParseTypeAnnot(sig.ReturnType)
-							}
-							if expectedRetT == nil {
-								expectedRetT, _ = types.ParseTypeAnnot(sig.ReturnType)
-							}
-							if expectedRetT != nil && !types.IsAssignableTo(ft.Ret, expectedRetT) {
-								return false
-							}
-						}
-						if env != nil && env.Inferencer != nil {
-							if inf, ok := env.Inferencer.(*types.Inferencer); ok {
-								if srcTup, ok := ft.Arg.(*types.TupleType); ok {
-									paramIdx := 0
-									for _, p := range sig.Params {
-										if p.Name == "self" {
-											continue
-										}
-										if p.TypeAnnot != "" && p.TypeAnnot != "Unknown" && !hasUnboundTypeParam(p.TypeAnnot) {
-											if expectedParamT, err := inf.ParseTypeAnnot(p.TypeAnnot); err == nil {
-												if paramIdx < len(srcTup.Elems) {
-													if !types.IsAssignableTo(expectedParamT, srcTup.Elems[paramIdx]) {
-														return false
-													}
-												}
-											}
-										}
-										paramIdx++
-									}
-								}
-							}
-						}
-					}
-				}
-			} else {
-				if ft, ok := fn.FuncType.(*types.FuncType); ok && ft != nil {
-					minA := ft.MinArgs()
-					maxA := ft.MaxArgs()
-					if expectedCount < minA || (maxA >= 0 && expectedCount > maxA) {
-						return false
-					}
-					if sig.ReturnType != "" && sig.ReturnType != "Unknown" && ft.Ret != nil && !hasUnboundTypeParam(sig.ReturnType) {
-						if env != nil && env.Inferencer != nil {
-							if inf, ok := env.Inferencer.(*types.Inferencer); ok {
-								if expectedRetT, err := inf.ParseTypeAnnot(sig.ReturnType); err == nil {
-									if !types.IsAssignableTo(ft.Ret, expectedRetT) {
-										return false
-									}
-								}
-							}
-						}
-					}
-					if env != nil && env.Inferencer != nil {
-						if inf, ok := env.Inferencer.(*types.Inferencer); ok {
-							if srcTup, ok := ft.Arg.(*types.TupleType); ok {
-								paramIdx := 0
-								for _, p := range sig.Params {
-									if p.Name == "self" {
-										continue
-									}
-									if p.TypeAnnot != "" && p.TypeAnnot != "Unknown" && !hasUnboundTypeParam(p.TypeAnnot) {
-										if expectedParamT, err := inf.ParseTypeAnnot(p.TypeAnnot); err == nil {
-											if paramIdx < len(srcTup.Elems) {
-												if !types.IsAssignableTo(expectedParamT, srcTup.Elems[paramIdx]) {
-													return false
-												}
-											}
-										}
-									}
-									paramIdx++
-								}
-							}
-						}
-					}
-				}
-				if mName == "Inspect" || mName == "Type" {
-					if expectedCount != 0 || (sig.ReturnType != "" && sig.ReturnType != "String") {
-						return false
-					}
-				} else if mName == "Len" || mName == "Ord" {
-					if expectedCount != 0 || (sig.ReturnType != "" && sig.ReturnType != "Int") {
-						return false
-					}
-				} else if mName == "Chr" {
-					if expectedCount != 0 || (sig.ReturnType != "" && sig.ReturnType != "String") {
-						return false
-					}
-				} else if iface.Name == "Equatable" || iface.Name == "Equal" || iface.Name == "Comparable" {
-					if expectedCount != 1 || (sig.ReturnType != "" && sig.ReturnType != "Bool") {
-						return false
-					}
-				} else if iface.Name == "Numeric" {
-					if mName == "Int" {
-						if expectedCount != 0 || (sig.ReturnType != "" && sig.ReturnType != "Int") {
-							return false
-						}
-					} else if mName == "Float" {
-						if expectedCount != 0 || (sig.ReturnType != "" && sig.ReturnType != "Float") {
-							return false
-						}
-					} else if mName == "Abs" {
-						if expectedCount != 0 {
-							return false
-						}
-					} else if mName == "+" || mName == "-" || mName == "*" || mName == "/" {
-						if expectedCount != 1 {
-							return false
-						}
-					}
-				} else if iface.Name == "Indexable" {
-					if mName == "Len" {
-						if expectedCount != 0 || (sig.ReturnType != "" && sig.ReturnType != "Int") {
-							return false
-						}
-					} else if mName == "[]" {
-						if expectedCount != 1 {
-							return false
-						}
-					}
-				}
-			}
-		default:
-
-			return false
-		}
-	}
-	// Check embedded interfaces
-	for _, embName := range iface.Embedded {
-		var embDef *InterfaceDefValue
-		embBase, embArgs, isGen := parseGenericTypeAnnot(embName)
-		lookupName := embName
-		if isGen {
-			lookupName = embBase
-		}
-		asIface := func(v Value) *InterfaceDefValue {
-			forced := Force(v)
-			if bf, ok := forced.(*BuiltinFunc); ok && bf.TypeDef != nil {
-				forced = Force(bf.TypeDef)
-			}
-			if id, ok := forced.(*InterfaceDefValue); ok {
-				return id
-			}
-			return nil
-		}
-		if env != nil {
-			// If iface belongs to a specific module, resolve embedded interface from that owning module first
-			if iface.ModuleName != "" {
-				if mod, found := env.GetModule(iface.ModuleName); found {
-					if expVal, exists := mod.Exports[lookupName]; exists {
-						embDef = asIface(expVal)
-					}
-				}
-			}
-			if embDef == nil && strings.Contains(lookupName, "::") {
-				parts := strings.SplitN(lookupName, "::", 2)
-				if mod, found := env.GetModule(parts[0]); found {
-					if expVal, exists := mod.Exports[parts[1]]; exists {
-						embDef = asIface(expVal)
-					}
-				}
-			}
-			if embDef == nil {
-				if embVal, found := env.Get(lookupName); found {
-					embDef = asIface(embVal)
-				}
-			}
-			if embDef == nil {
-				// Try finding in imported modules across environment hierarchy
-				for cur := env; cur != nil; cur = cur.parent {
-					for _, mod := range cur.modules {
-						if expVal, exists := mod.Exports[lookupName]; exists {
-							if ed := asIface(expVal); ed != nil {
-								embDef = ed
-								break
-							}
-						}
-					}
-					if embDef != nil {
-						break
-					}
-				}
-			}
-		}
-		if embDef == nil {
-			return false
-		}
-		targetDef := embDef
-		if isGen {
-			if len(iface.TypeArgs) == 0 && len(iface.TypeParams) > 0 {
-				allUnbound := true
-				for _, arg := range embArgs {
-					isParam := false
-					for _, tp := range iface.TypeParams {
-						if tp.Name == arg {
-							isParam = true
-							break
-						}
-					}
-					if !isParam {
-						allUnbound = false
-						break
-					}
-				}
-				if !allUnbound {
-					targetDef = substituteInterfaceDef(embDef, embArgs)
-				}
-			} else {
-				targetDef = substituteInterfaceDef(embDef, embArgs)
-			}
-		}
-		if !valueImplementsInterfaceValue(val, targetDef, env) {
-			return false
-		}
-	}
-	return true
 }
 
 func structImplementsInterfaceValue(si *StructInstance, iface *InterfaceDefValue) bool {

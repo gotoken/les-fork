@@ -1095,12 +1095,14 @@ type InterfaceDefValue struct {
 	Name       string
 	ModuleName string
 	TypeParams []ast.TypeParam
-	TypeArgs   []string
 	Embedded   []string
 	Methods    map[string]ast.MethodSig
-	// InterfaceType is the *types.InterfaceType of a declaration that type
-	// inference completed.
+	// InterfaceType is the *types.InterfaceType, in which every name means
+	// what it means where it was written. Type inference provides it for a
+	// declaration it completed; for one made in Go it is built when needed.
 	InterfaceType any
+	// Env is where the interface was declared; nil for one made in Go.
+	Env *Environment
 }
 
 func (i *InterfaceDefValue) String() string {
@@ -1675,6 +1677,7 @@ type Environment struct {
 	ActiveLoopID       uint64                                  // 0 means not inside a loop
 	Filename           string                                  // source file name for error reporting
 	typeArgs           map[string]string                       // type parameters introduced by this scope -> runtime type arguments
+	literalTypes       bool                                    // see patternScope
 	isFieldScope       bool                                    // holds the fields of a struct instance for its methods (see calleeBeyondFields)
 	fieldScopes        map[string]*Environment                 // for captured field snapshots: maps field name to its originating field scope
 	ctrl               *evalControl                            // shared execution control for interrupt/signal cancellation

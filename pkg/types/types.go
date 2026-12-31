@@ -695,6 +695,27 @@ func substituteReceiverSelf(target *InterfaceType, selfType Type) *InterfaceType
 	return inst
 }
 
+// InterfaceArgsSatisfyConstraints checks the type arguments of resolved, which
+// is target resolved for selfType, against the constraints of target.
+func InterfaceArgsSatisfyConstraints(target, resolved *InterfaceType, selfType Type) bool {
+	return interfaceArgsSatisfyConstraints(target, resolved, selfType, nil)
+}
+
+func interfaceArgsSatisfyConstraints(target, resolved *InterfaceType, selfType Type, active *conformance) bool {
+	if len(resolved.TypeArgs) == 0 || len(target.TypeParams) == 0 {
+		return true
+	}
+	checkTPs := make([]TypeParamDef, len(target.TypeParams))
+	for i, tp := range target.TypeParams {
+		checkTPs[i] = TypeParamDef{
+			Name:       tp.Name,
+			Constraint: SubstituteSelf(tp.Constraint, selfType),
+			Default:    SubstituteSelf(tp.Default, selfType),
+		}
+	}
+	return validateTypeConstraints(checkTPs, resolved.TypeArgs, active) == nil
+}
+
 // ImplementsInterface checks if src type satisfies target interface.
 func ImplementsInterface(src Type, target *InterfaceType) bool {
 	return implementsInterface(src, target, nil)
@@ -723,18 +744,8 @@ func hasInterfaceMethods(src Type, target *InterfaceType, active *conformance) b
 
 	origTarget := target
 	target = ResolveInterfaceForReceiver(target, src)
-	if len(target.TypeArgs) > 0 && len(origTarget.TypeParams) > 0 {
-		checkTPs := make([]TypeParamDef, len(origTarget.TypeParams))
-		for i, tp := range origTarget.TypeParams {
-			checkTPs[i] = TypeParamDef{
-				Name:       tp.Name,
-				Constraint: SubstituteSelf(tp.Constraint, src),
-				Default:    SubstituteSelf(tp.Default, src),
-			}
-		}
-		if err := validateTypeConstraints(checkTPs, target.TypeArgs, active); err != nil {
-			return false
-		}
+	if !interfaceArgsSatisfyConstraints(origTarget, target, src, active) {
+		return false
 	}
 
 	// If src is itself an interface, check if it contains all required methods
@@ -1827,6 +1838,14 @@ type StructType struct {
 	AmbiguousFields map[string]bool
 	Methods         map[string]*FuncType
 	instCache       map[string]*StructType
+}
+
+// ByName returns a copy of s without the identity of its declaration, which is
+// therefore the same struct as others of its name.
+func (s *StructType) ByName() *StructType {
+	c := *s
+	c.DeclID, c.instCache = typeid.ID{}, nil
+	return &c
 }
 
 func (s *StructType) ClearInstCache() {
