@@ -851,6 +851,12 @@ func parseTypeAnnotInEnv(annot string, env *Environment) (types.Type, error) {
 			inf = i
 		}
 	}
+	// A local declaration hides one of the file, and inf knows only the latter.
+	if declared := env.declaredTypes(annot); len(declared) > 0 {
+		if t, err := inf.WithTypes(declared).ParseTypeAnnot(annot); err == nil {
+			return t, nil
+		}
+	}
 	if inf != nil {
 		if t, err := inf.ParseTypeAnnot(annot); err == nil {
 			return t, nil
@@ -881,9 +887,7 @@ func parseTypeAnnotInEnv(annot string, env *Environment) (types.Type, error) {
 					extraTypes[name] = &types.StructType{Name: sDef.Name}
 				} else if iDef, ok := v.(*InterfaceDefValue); ok {
 					if it, ok := iDef.InterfaceType.(*types.InterfaceType); ok {
-						// Only the name and identity: struct names in annot and in
-						// the methods may not mean the same declarations here.
-						extraTypes[name] = it.Unchecked()
+						extraTypes[name] = it
 						continue
 					}
 					extraTypes[name] = &types.InterfaceType{Name: iDef.Name}
@@ -6298,53 +6302,25 @@ func checkValueMatchesTypeObserved(val Value, typeAnnot string, observed func(Va
 			return false
 		}
 	default:
+		var env *Environment
+		if len(optEnv) > 0 {
+			env = optEnv[0]
+		}
+		var fnT *types.FuncType
 		switch fnVal := val.(type) {
 		case *Closure:
-			if fnT, ok := fnVal.FuncType.(*types.FuncType); ok {
-				var targetType types.Type
-				if len(optEnv) > 0 && optEnv[0] != nil && optEnv[0].Inferencer != nil {
-					if inf, ok := optEnv[0].Inferencer.(*types.Inferencer); ok {
-						targetType, _ = inf.ParseTypeAnnot(typeAnnot)
-					}
-				}
-				if targetType == nil {
-					targetType, _ = types.ParseTypeAnnot(typeAnnot)
-				}
-				if targetFT, ok := targetType.(*types.FuncType); ok {
-					return types.IsAssignableTo(fnT, targetFT)
-				}
-			}
+			fnT, _ = fnVal.FuncType.(*types.FuncType)
 		case *BuiltinFunc:
-			if fnT, ok := fnVal.FuncType.(*types.FuncType); ok {
-				var targetType types.Type
-				if len(optEnv) > 0 && optEnv[0] != nil && optEnv[0].Inferencer != nil {
-					if inf, ok := optEnv[0].Inferencer.(*types.Inferencer); ok {
-						targetType, _ = inf.ParseTypeAnnot(typeAnnot)
-					}
-				}
-				if targetType == nil {
-					targetType, _ = types.ParseTypeAnnot(typeAnnot)
-				}
-				if targetFT, ok := targetType.(*types.FuncType); ok {
-					return types.IsAssignableTo(fnT, targetFT)
-				}
-			}
+			fnT, _ = fnVal.FuncType.(*types.FuncType)
 		case *StructDefValue:
-			if st, ok := fnVal.StructType.(*types.StructType); ok && st.Methods != nil {
-				if fnT, exists := st.Methods["init"]; exists && fnT != nil {
-					var targetType types.Type
-					if len(optEnv) > 0 && optEnv[0] != nil && optEnv[0].Inferencer != nil {
-						if inf, ok := optEnv[0].Inferencer.(*types.Inferencer); ok {
-							targetType, _ = inf.ParseTypeAnnot(typeAnnot)
-						}
-					}
-					if targetType == nil {
-						targetType, _ = types.ParseTypeAnnot(typeAnnot)
-					}
-					if targetFT, ok := targetType.(*types.FuncType); ok {
-						return types.IsAssignableTo(fnT, targetFT)
-					}
-				}
+			if st, ok := fnVal.StructType.(*types.StructType); ok {
+				fnT = st.Methods["init"]
+			}
+		}
+		if fnT != nil {
+			targetType, _ := parseTypeAnnotInEnv(typeAnnot, env)
+			if targetFT, ok := targetType.(*types.FuncType); ok {
+				return types.IsAssignableTo(fnT, targetFT)
 			}
 		}
 		if ast.HasEnclosingDelims(typeAnnot, '{', '}') {
@@ -6564,7 +6540,7 @@ func checkValueMatchesTypeObserved(val Value, typeAnnot string, observed func(Va
 							if si.TypeArgs[i] == ta {
 								continue
 							}
-							actualT, err1 := parseTypeAnnotInEnv(si.TypeArgs[i], sEnv)
+							actualT, err1 := instanceTypeArg(si, i, sEnv)
 							targetT, err2 := parseTypeAnnotInEnv(ta, sEnv)
 							if err1 == nil && err2 == nil && types.IsAssignableTo(actualT, targetT) {
 								continue
@@ -6766,8 +6742,12 @@ func checkThunkInferredType(thunk *Thunk, targetAnnot string, optEnv ...*Environ
 
 	var targetType types.Type
 	var err error
-	if len(optEnv) > 0 && optEnv[0] != nil && optEnv[0].Inferencer != nil {
-		if inf, ok := optEnv[0].Inferencer.(*types.Inferencer); ok {
+	if len(optEnv) > 0 && optEnv[0] != nil {
+		inf, _ := optEnv[0].Inferencer.(*types.Inferencer)
+		if declared := optEnv[0].declaredTypes(targetAnnot); len(declared) > 0 {
+			inf = inf.WithTypes(declared)
+		}
+		if inf != nil {
 			targetType, _, err = inf.ParsePatternTypeAnnot(targetAnnot)
 		}
 	}

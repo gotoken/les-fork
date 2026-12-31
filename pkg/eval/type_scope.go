@@ -59,6 +59,23 @@ func (env *Environment) declaredType(name string) types.Type {
 	return nil
 }
 
+// instanceTypeArg returns the i-th type argument of si as a type. The text does
+// not tell which declaration a name means, and env need not be where it was
+// written. The type of a specialised struct tells; without it, the
+// declarations of the file come first.
+func instanceTypeArg(si *StructInstance, i int, env *Environment) (types.Type, error) {
+	text := si.TypeArgs[i]
+	if st, ok := si.Def.StructType.(*types.StructType); ok && i < len(st.TypeArgs) && st.TypeArgs[i].String() == text {
+		return st.TypeArgs[i], nil
+	}
+	if env != nil {
+		if t := env.fileType(text); t != nil {
+			return t, nil
+		}
+	}
+	return parseTypeAnnotInEnv(text, env)
+}
+
 // fileType returns the type that name has in the file, or nil.
 func (env *Environment) fileType(name string) types.Type {
 	if inf, ok := env.Inferencer.(*types.Inferencer); ok {

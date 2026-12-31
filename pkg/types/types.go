@@ -568,12 +568,6 @@ func newDeclTag() string {
 	return "#" + strconv.FormatUint(declTags.Add(1), 10) + "::"
 }
 
-// Unchecked returns an interface without methods that selects the same
-// instantiations as i when used as a type argument.
-func (i *InterfaceType) Unchecked() *InterfaceType {
-	return &InterfaceType{Name: i.Name, declTag: i.declTag}
-}
-
 func (i *InterfaceType) ClearInstCache() {
 	i.instCache = nil
 }

@@ -3890,26 +3890,26 @@ func ParseTypeAnnotWithParams(annot string, typeParams []ast.TypeParam, selfType
 
 // ParseTypeAnnotWithEnv parses a type annotation string using baseInf (or new Inferencer) with additional known types.
 func ParseTypeAnnotWithEnv(annot string, baseInf *Inferencer, extraTypes map[string]Type, selfType ...Type) (Type, error) {
-	var parentScope *Scope
-	var modules map[string]*ModuleType
-	var genericBuiltins map[string]*InterfaceType
-	if baseInf != nil {
-		parentScope = baseInf.scope
-		modules = baseInf.modules
-		genericBuiltins = baseInf.genericBuiltins
-	}
-	inf := &Inferencer{
-		scope:           NewScope(parentScope),
-		modules:         modules,
-		genericBuiltins: genericBuiltins,
-	}
-	for name, typ := range extraTypes {
-		_ = inf.scope.DeclareType(name, typ)
-	}
+	inf := baseInf.WithTypes(extraTypes)
 	if len(selfType) > 0 && selfType[0] != nil {
 		inf.selfType = selfType[0]
 	}
 	return inf.parseTypeAnnot(annot)
+}
+
+// WithTypes returns an Inferencer for reading annotations, in which extraTypes
+// hide the types of the same names known to inf. inf may be nil.
+func (inf *Inferencer) WithTypes(extraTypes map[string]Type) *Inferencer {
+	res := &Inferencer{scope: NewScope(nil)}
+	if inf != nil {
+		res.scope = NewScope(inf.scope)
+		res.modules = inf.modules
+		res.genericBuiltins = inf.genericBuiltins
+	}
+	for name, typ := range extraTypes {
+		_ = res.scope.DeclareType(name, typ)
+	}
+	return res
 }
 
 func (inf *Inferencer) ParseTypeAnnot(annot string) (Type, error) {
