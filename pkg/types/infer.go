@@ -2405,6 +2405,8 @@ func (inf *Inferencer) inferOtherStmt(stmt ast.Stmt) error {
 			}
 		}
 
+		st.completeInstances()
+
 		// Validate default type parameters against constraints now that methods and fields are registered
 		defaultBindings := make(map[string]Type)
 		for _, tp := range st.TypeParams {
@@ -2559,6 +2561,8 @@ func (inf *Inferencer) inferOtherStmt(stmt ast.Stmt) error {
 				if mirrorFn != nil {
 					mirrorFn.Ret = passBSelfType
 				}
+			} else if item.declaredRetType == TypeUnknown {
+				st.updateMethod(m.Name, pInst)
 			}
 		}
 		inf.selfType = prevPassBSelf
@@ -2574,6 +2578,7 @@ func (inf *Inferencer) inferOtherStmt(stmt ast.Stmt) error {
 				}
 				existing.Ret = ret
 				existing.OverloadUnion = fmt.Sprintf("%s | %s", unaryFT.String(), binaryFT.String())
+				st.updateMethod(opName, pInst)
 				if passBSelfType != st {
 					if pInst, ok := passBSelfType.(*StructType); ok {
 						if pExisting, pOk := pInst.Methods[opName]; pOk && pExisting != nil && len(pExisting.Overloads) == 2 {
@@ -2851,6 +2856,8 @@ func (inf *Inferencer) inferOtherStmt(stmt ast.Stmt) error {
 			}
 			iface.Methods[m.Name] = mSig
 		}
+
+		iface.completeInstances()
 
 		// Validate default type parameters against constraints now that interface methods are registered
 		defaultBindings := make(map[string]Type)

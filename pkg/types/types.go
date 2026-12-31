@@ -1834,10 +1834,13 @@ type StructType struct {
 	AmbiguousFields map[string]bool
 	Methods         map[string]*FuncType
 	instCache       map[string]*StructType
+	// expansion is used while the declaration is checked.
+	expansion *expansion
 }
 
 func (s *StructType) ClearInstCache() {
 	s.instCache = nil
+	s.expansion = nil
 }
 
 func (s *StructType) String() string {
@@ -2715,9 +2718,6 @@ func InstantiateStruct(s *StructType, typeArgs []Type) *StructType {
 		TypeParams:      origin.TypeParams,
 		TypeArgs:        typeArgs,
 		GenericOrigin:   origin,
-		FieldOrder:      origin.FieldOrder,
-		Fields:          make(map[string]Type),
-		Methods:         make(map[string]*FuncType),
 		DirectFields:    origin.DirectFields,
 		AmbiguousFields: origin.AmbiguousFields,
 	}
@@ -2725,25 +2725,38 @@ func InstantiateStruct(s *StructType, typeArgs []Type) *StructType {
 		origin.instCache = make(map[string]*StructType)
 	}
 	origin.instCache[cacheKey] = inst
+	inst.fill()
+	return inst
+}
 
+// typeBindings returns the type arguments of an instance by parameter name.
+func (inst *StructType) typeBindings() map[string]Type {
 	bindings := make(map[string]Type)
-	for i, tp := range origin.TypeParams {
-		if i < len(typeArgs) {
-			bindings[tp.Name] = typeArgs[i]
+	for i, tp := range inst.TypeParams {
+		if i < len(inst.TypeArgs) {
+			bindings[tp.Name] = inst.TypeArgs[i]
 		}
 	}
+	return bindings
+}
 
+// fill sets the members of an instance from those of its generic struct.
+func (inst *StructType) fill() {
+	origin := inst.GenericOrigin
+	bindings := inst.typeBindings()
+	inst.FieldOrder = origin.FieldOrder
+	inst.Fields = make(map[string]Type, len(origin.Fields))
 	for fName, fType := range origin.Fields {
 		inst.Fields[fName] = Substitute(fType, bindings)
 	}
+	inst.Methods = make(map[string]*FuncType, len(origin.Methods))
 	for mName, mType := range origin.Methods {
 		inst.Methods[mName] = Substitute(mType, bindings).(*FuncType)
 	}
+	inst.Embedded = nil
 	for _, emb := range origin.Embedded {
 		inst.Embedded = append(inst.Embedded, Substitute(emb, bindings).(*StructType))
 	}
-
-	return inst
 }
 
 // InstantiateInterface specializes a generic InterfaceType with concrete type arguments.
@@ -2784,28 +2797,33 @@ func InstantiateInterface(i *InterfaceType, typeArgs []Type) *InterfaceType {
 		TypeParams:    origin.TypeParams,
 		TypeArgs:      typeArgs,
 		GenericOrigin: origin,
-		Methods:       make(map[string]*FuncType),
 	}
 	if origin.instCache == nil {
 		origin.instCache = make(map[string]*InterfaceType)
 	}
 	origin.instCache[cacheKey] = inst
+	inst.fill()
+	return inst
+}
 
+// fill sets the members of an instance from those of its generic interface.
+func (inst *InterfaceType) fill() {
+	origin := inst.GenericOrigin
 	bindings := make(map[string]Type)
-	for j, tp := range origin.TypeParams {
-		if j < len(typeArgs) {
-			bindings[tp.Name] = typeArgs[j]
+	for i, tp := range origin.TypeParams {
+		if i < len(inst.TypeArgs) {
+			bindings[tp.Name] = inst.TypeArgs[i]
 		}
 	}
 
+	inst.Methods = make(map[string]*FuncType, len(origin.Methods))
 	for mName, mType := range origin.Methods {
 		inst.Methods[mName] = Substitute(mType, bindings).(*FuncType)
 	}
+	inst.Embedded = nil
 	for _, emb := range origin.Embedded {
 		inst.Embedded = append(inst.Embedded, Substitute(emb, bindings).(*InterfaceType))
 	}
-
-	return inst
 }
 
 // ValidateTypeConstraints validates type arguments against type parameter constraints.
