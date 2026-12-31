@@ -416,7 +416,7 @@ func TestInferredTypeArgsWithMemo(t *testing.T) {
 		Target: &ast.Identifier{Name: "holder"}, Member: "a",
 	}})
 	for _, v := range []*StructInstance{shared, cyclic, byName, byMember} {
-		if _, ok := inferredTypeArgs(v, typeArgsMemo{}); !ok || len(v.TypeArgs)+len(leaf.TypeArgs) != 0 {
+		if _, ok := inferredTypeArgs(v, &typeArgsMemo{}); !ok || len(v.TypeArgs)+len(leaf.TypeArgs) != 0 {
 			t.Errorf("ok=%v, type arguments %q, of the leaf %q", ok, v.TypeArgs, leaf.TypeArgs)
 		}
 	}

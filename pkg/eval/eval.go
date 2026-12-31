@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"math/big"
 	"regexp"
@@ -688,14 +689,46 @@ func (e *ExitError) Error() string {
 	return fmt.Sprintf("exit with code %d", e.Code)
 }
 
-// typeArgsMemo holds the type arguments inferred while a type name is computed
-// for a caller that must not modify existing instances. A nil entry means that
-// they could not all be determined, or are still being inferred. With a nil
-// typeArgsMemo they are recorded on the instances instead.
-type typeArgsMemo map[*StructInstance][]string
+// typeArgsMemo is the state of one traversal that infers the type arguments of
+// a struct instance and of the instances it reaches. Instances that contain each
+// other, directly or not, have no finite full names, so within such a group they
+// name each other without type arguments. Tarjan's algorithm for strongly
+// connected components finds the groups: unlike stopping wherever the traversal
+// meets an unfinished instance, it gives the same names whichever instance and
+// field are visited first. A completed group is then propagated: full type
+// arguments of its members are read, only to bind type parameters that the bare
+// names left unbound.
+type typeArgsMemo struct {
+	record bool // on the instances; otherwise none of them is modified
 
-// typeArgs returns the type arguments of si, inferring them if it has none.
-func (memo typeArgsMemo) typeArgs(si *StructInstance) []string {
+	first  visitedInstance // held here so that a lone instance needs no map
+	others map[*StructInstance]*visitedInstance
+
+	current  *visitedInstance // the one whose fields are being visited
+	lastOpen *visitedInstance // top of the stack of those whose group is incomplete
+}
+
+// visitedInstance is what a traversal knows about one instance.
+type visitedInstance struct {
+	inst     *StructInstance
+	index    int              // in the order of visits
+	lowest   int              // the lowest index of an open instance it is known to reach
+	prevOpen *visitedInstance // the one under it on the stack
+	closed   bool             // whether its group is complete
+
+	namedBareBy []*visitedInstance // those that named it without type arguments
+	fromFields  map[string]string  // if not determined, what the fields bound
+	typeArgs    []string           // those not determined are "Unknown"
+	determined  bool               // whether every type argument is
+}
+
+// typeArgs returns the type arguments of si, inferring them if it has none. It
+// returns none if they are not all determined, or while the group of si is
+// incomplete: then si and the instance that holds it are in the same group.
+// Propagation comes after that, so it reads the full type arguments of the
+// members of a group, to fill in unknown ones. With a nil typeArgsMemo they are
+// recorded on the instances.
+func (memo *typeArgsMemo) typeArgs(si *StructInstance) []string {
 	if len(si.TypeArgs) > 0 || si.Def == nil || len(si.Def.TypeParams) == 0 {
 		return si.TypeArgs
 	}
@@ -703,22 +736,115 @@ func (memo typeArgsMemo) typeArgs(si *StructInstance) []string {
 		inferStructInstanceTypeArgs(si)
 		return si.TypeArgs
 	}
-	args, seen := memo[si]
-	if !seen {
-		memo[si] = nil // cuts cycles
-		if inferred, ok := inferredTypeArgs(si, memo); ok {
-			args = inferred
-			memo[si] = args
+	in := &memo.first
+	if in.inst != si {
+		in = memo.others[si]
+	}
+	if in == nil {
+		in = memo.visit(si)
+	}
+	if !in.closed {
+		// si reaches the current instance, which holds it: the same group.
+		memo.current.lowest = min(memo.current.lowest, in.lowest)
+		in.namedBareBy = append(in.namedBareBy, memo.current)
+		return nil
+	}
+	if !in.determined {
+		return nil
+	}
+	return in.typeArgs
+}
+
+// visit infers the type arguments of si, which was not visited before.
+func (memo *typeArgsMemo) visit(si *StructInstance) *visitedInstance {
+	in := &memo.first
+	if in.inst != nil {
+		if memo.others == nil {
+			memo.others = make(map[*StructInstance]*visitedInstance)
+		}
+		in = &visitedInstance{index: len(memo.others) + 1}
+		memo.others[si] = in
+	}
+	in.inst, in.lowest = si, in.index
+	in.prevOpen, memo.lastOpen = memo.lastOpen, in
+
+	outer := memo.current
+	memo.current = in
+	bindings := make(map[string]string)
+	bindFieldTypeArgs(si, memo, bindings)
+	memo.current = outer
+	if slices.ContainsFunc(si.Def.TypeParams, func(tp ast.TypeParam) bool {
+		_, bound := bindings[tp.Name]
+		return !bound && tp.Default == ""
+	}) {
+		// Copied, so that the map of a determined instance stays on the stack.
+		in.fromFields = make(map[string]string, len(bindings))
+		maps.Copy(in.fromFields, bindings) // without what completing adds
+	}
+	in.typeArgs, in.determined = completeTypeArgs(si.Def, bindings)
+
+	if in.lowest == in.index {
+		// It reaches no open instance visited before it, so those from it to the
+		// top of the stack are a whole group.
+		memo.closeGroup(in)
+	}
+	return in
+}
+
+// closeGroup completes the group that consists of head and the open instances
+// visited after it. A member whose type arguments were not determined, because
+// its fields gave only bare names, may get them from the determined members, as
+// in a cycle of nodes of which one has a value of a known type.
+func (memo *typeArgsMemo) closeGroup(head *visitedInstance) {
+	var solved []*visitedInstance // those that may help others
+	for !head.closed {
+		in := memo.lastOpen
+		memo.lastOpen = in.prevOpen
+		in.closed = true
+		if in.determined && memo.record {
+			in.inst.TypeArgs = in.typeArgs
+		}
+		if in.determined && len(in.namedBareBy) > 0 {
+			solved = append(solved, in)
 		}
 	}
-	return args
+	// Each round looks again at the fields of those that hold a member solved in
+	// the previous one. Only parameters still unbound are bound: taking a full
+	// name for one that has a bare name would make names grow with every round.
+	for len(solved) > 0 {
+		round := make(map[*visitedInstance]map[string]string)
+		for _, in := range solved {
+			for _, holder := range in.namedBareBy {
+				if _, done := round[holder]; done || holder.determined {
+					continue
+				}
+				bindings := maps.Clone(holder.fromFields)
+				bindFieldTypeArgs(holder.inst, memo, bindings)
+				round[holder] = bindings
+			}
+		}
+		// The results are stored after the round, so that they do not depend on
+		// the order within it.
+		solved = nil
+		for holder, bindings := range round {
+			holder.fromFields = maps.Clone(bindings)
+			holder.typeArgs, holder.determined = completeTypeArgs(holder.inst.Def, bindings)
+			if !holder.determined {
+				continue
+			}
+			if memo.record {
+				holder.inst.TypeArgs = holder.typeArgs
+			}
+			solved = append(solved, holder)
+		}
+	}
 }
 
 func typeNameOf(val Value) string {
 	return typeNameWithDepth(val, 0, nil)
 }
 
-func valueOrThunkTypeNameWithDepth(val Value, depth int, memo typeArgsMemo) string {
+func valueOrThunkTypeNameWithDepth(val Value, depth int, memo *typeArgsMemo) string {
 	if evaluated, ok := PeekEvaluated(val); ok {
 		return typeNameWithDepth(evaluated, depth, memo)
 	}
@@ -742,7 +868,7 @@ func joinSortedTypeSet(typeSet map[string]bool) string {
 	return strings.Join(typesList, " | ")
 }
 
-func typeNameWithDepth(val Value, depth int, memo typeArgsMemo) string {
+func typeNameWithDepth(val Value, depth int, memo *typeArgsMemo) string {
 	if depth > 10 {
 		return "..."
 	}
@@ -938,11 +1064,11 @@ func resolveTypeParamFromEnv(t types.Type, env *Environment, inf *types.Inferenc
 	return t
 }
 
-func safeFieldTypeName(val Value, memo typeArgsMemo) string {
+func safeFieldTypeName(val Value, memo *typeArgsMemo) string {
 	return safeFieldTypeNameWithDepth(val, 0, memo)
 }
 
-func safeFieldTypeNameWithDepth(val Value, depth int, memo typeArgsMemo) string {
+func safeFieldTypeNameWithDepth(val Value, depth int, memo *typeArgsMemo) string {
 	if depth > 16 {
 		return ""
 	}
@@ -1113,17 +1239,20 @@ func inferStructInstanceTypeArgs(inst *StructInstance) {
 	if len(inst.TypeArgs) > 0 {
 		return
 	}
-	if args, ok := inferredTypeArgs(inst, nil); ok {
-		inst.TypeArgs = args
-	}
+	(&typeArgsMemo{record: true}).visit(inst)
 }
 
-// inferredTypeArgs infers type arguments from the fields of inst without
-// changing it. It reports whether every type argument was determined; those
-// that were not are "Unknown". See typeArgsMemo for the instances held by the
-// fields.
-func inferredTypeArgs(inst *StructInstance, memo typeArgsMemo) ([]string, bool) {
-	bindings := make(map[string]string)
+// inferredTypeArgs infers the type arguments of inst, which memo has not visited
+// yet. It reports whether every type argument was determined; those that were
+// not are "Unknown". No instance is changed unless memo records.
+func inferredTypeArgs(inst *StructInstance, memo *typeArgsMemo) ([]string, bool) {
+	in := memo.visit(inst)
+	return in.typeArgs, in.determined
+}
+
+// bindFieldTypeArgs adds to bindings the type arguments that the fields of inst
+// give for the type parameters not bound yet.
+func bindFieldTypeArgs(inst *StructInstance, memo *typeArgsMemo, bindings map[string]string) {
 	if inst.Def.StructType != nil {
 		if st, ok := inst.Def.StructType.(*types.StructType); ok {
 			for fName, fType := range st.Fields {
@@ -1151,11 +1280,17 @@ func inferredTypeArgs(inst *StructInstance, memo typeArgsMemo) ([]string, bool) 
 			}
 		}
 	}
-	res := make([]string, len(inst.Def.TypeParams))
+}
+
+// completeTypeArgs returns the type arguments of an instance of def whose fields
+// gave bindings, to which it adds the others: the default, or else "Unknown". It
+// reports whether there is none of the latter.
+func completeTypeArgs(def *StructDefValue, bindings map[string]string) ([]string, bool) {
+	res := make([]string, len(def.TypeParams))
 	allFound := true
-	for i, tp := range inst.Def.TypeParams {
-		if inst.Def != nil && inst.Def.Name != "" {
-			bindings["Self"] = inst.Def.Name
+	for i, tp := range def.TypeParams {
+		if def.Name != "" {
+			bindings["Self"] = def.Name
 		}
 		if b, ok := bindings[tp.Name]; ok {
 			res[i] = b
@@ -1208,7 +1343,7 @@ func fillEmbeddedTypeArgs(inst *StructInstance) {
 		}
 		typeArgs := sub.TypeArgs
 		if len(typeArgs) == 0 {
-			typeArgs, _ = inferredTypeArgs(sub, typeArgsMemo{})
+			typeArgs, _ = inferredTypeArgs(sub, &typeArgsMemo{})
 		} else if len(sub.typeArgsRep) == len(sub.Def.TypeParams) {
 			// Evidence exists only if the type checker determined every
 			// argument, even when one of them is a user type named Unknown.
