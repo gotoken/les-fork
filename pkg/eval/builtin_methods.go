@@ -62,7 +62,7 @@ func newSimpleError(env *Environment, msg string) Value {
 func indexStringRune(s string, idxVal Value) (StringValue, error) {
 	i, ok := idxVal.(IntValue)
 	if !ok {
-		return "", fmt.Errorf("string index must be Int, got %v", idxVal)
+		return "", fmt.Errorf("string index must be Int, got %s", diagString(idxVal))
 	}
 	idx, ok := i.ToInt()
 	if !ok {

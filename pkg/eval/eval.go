@@ -162,7 +162,7 @@ func (ev *Evaluator) callValue(calleeVal Value, args []Value) (Value, error) {
 	case *Closure:
 		return ev.globalEnv.invokeClosure(fn, args)
 	default:
-		return nil, fmt.Errorf("cannot call non-function value: %v", forced)
+		return nil, fmt.Errorf("cannot call non-function value: %s", diagString(forced))
 	}
 }
 
@@ -304,7 +304,7 @@ func (ev *Evaluator) registerBuiltins() {
 						code = 1
 					}
 				default:
-					return nil, fmt.Errorf("exit expects Int or Bool, got %v", val)
+					return nil, fmt.Errorf("exit expects Int or Bool, got %s", diagString(val))
 				}
 			} else {
 				return nil, fmt.Errorf("exit expects 0 or 1 argument, got %d", len(args))
@@ -2261,7 +2261,7 @@ func (env *Environment) evalStmt(stmt ast.Stmt) (Value, error) {
 		val := Force(NewThunk(s.Value, env))
 		tVal, ok := val.(*TupleValue)
 		if !ok {
-			return nil, fmt.Errorf("cannot unpack non-tuple value: %v", val)
+			return nil, fmt.Errorf("cannot unpack non-tuple value: %s", diagString(val))
 		}
 		reqCount := len(s.Pattern.Elements)
 		if s.Pattern.RestName != "" {
@@ -2414,7 +2414,7 @@ func (env *Environment) evalStmt(stmt ast.Stmt) (Value, error) {
 		targetVal := Force(NewThunk(s.Target, env))
 		si, ok := targetVal.(*StructInstance)
 		if !ok {
-			return nil, fmt.Errorf("cannot assign member '%s' on non-struct %s", s.Member, targetVal.String())
+			return nil, fmt.Errorf("cannot assign member '%s' on non-struct %s", s.Member, diagString(targetVal))
 		}
 		if !si.IsInitializing {
 			return nil, fmt.Errorf("cannot mutate field '%s' of immutable struct '%s'", s.Member, si.Def.Name)
@@ -2477,7 +2477,7 @@ func (env *Environment) evalStmt(stmt ast.Stmt) (Value, error) {
 				if len(v.Elements) == 0 && !v.IsVariadic {
 					code = 0
 				} else {
-					return nil, fmt.Errorf("return at top level expects Int or Bool, got %v", forced)
+					return nil, fmt.Errorf("return at top level expects Int or Bool, got %s", diagString(forced))
 				}
 			case IntValue:
 				if c, ok := v.ToInt(); ok {
@@ -2497,7 +2497,7 @@ func (env *Environment) evalStmt(stmt ast.Stmt) (Value, error) {
 					code = 1
 				}
 			default:
-				return nil, fmt.Errorf("return at top level expects Int or Bool, got %v", forced)
+				return nil, fmt.Errorf("return at top level expects Int or Bool, got %s", diagString(forced))
 			}
 			panic(&ExitError{Code: code})
 		}
@@ -2561,7 +2561,7 @@ func (env *Environment) evalStmt(stmt ast.Stmt) (Value, error) {
 		condVal := Force(NewThunk(s.Cond, env))
 		bVal, ok := condVal.(BoolValue)
 		if !ok {
-			return nil, fmt.Errorf("condition must be Bool, got %v", condVal)
+			return nil, fmt.Errorf("condition must be Bool, got %s", diagString(condVal))
 		}
 		if bool(bVal) {
 			return env.evalBlock(s.ThenBody)
@@ -2765,7 +2765,7 @@ func (env *Environment) evalForStmt(s *ast.ForStmt) (Value, error) {
 			condVal := Force(NewThunk(s.Cond, env))
 			bVal, ok := condVal.(BoolValue)
 			if !ok {
-				return nil, fmt.Errorf("for condition must be Bool, got %v", condVal)
+				return nil, fmt.Errorf("for condition must be Bool, got %s", diagString(condVal))
 			}
 			if !bool(bVal) {
 				break
@@ -2912,7 +2912,7 @@ func (env *Environment) evalExpr(expr ast.Expr) (Value, error) {
 			leftVal := Force(NewThunk(e.Left, env))
 			lb, ok := leftVal.(BoolValue)
 			if !ok {
-				return nil, fmt.Errorf("operator && expects Bool, got %v", leftVal)
+				return nil, fmt.Errorf("operator && expects Bool, got %s", diagString(leftVal))
 			}
 			if !bool(lb) {
 				return BoolValue(false), nil
@@ -2920,7 +2920,7 @@ func (env *Environment) evalExpr(expr ast.Expr) (Value, error) {
 			rightVal := Force(NewThunk(e.Right, env))
 			rb, ok := rightVal.(BoolValue)
 			if !ok {
-				return nil, fmt.Errorf("operator && expects Bool, got %v", rightVal)
+				return nil, fmt.Errorf("operator && expects Bool, got %s", diagString(rightVal))
 			}
 			return BoolValue(bool(rb)), nil
 		}
@@ -2928,7 +2928,7 @@ func (env *Environment) evalExpr(expr ast.Expr) (Value, error) {
 			leftVal := Force(NewThunk(e.Left, env))
 			lb, ok := leftVal.(BoolValue)
 			if !ok {
-				return nil, fmt.Errorf("operator || expects Bool, got %v", leftVal)
+				return nil, fmt.Errorf("operator || expects Bool, got %s", diagString(leftVal))
 			}
 			if bool(lb) {
 				return BoolValue(true), nil
@@ -2936,7 +2936,7 @@ func (env *Environment) evalExpr(expr ast.Expr) (Value, error) {
 			rightVal := Force(NewThunk(e.Right, env))
 			rb, ok := rightVal.(BoolValue)
 			if !ok {
-				return nil, fmt.Errorf("operator || expects Bool, got %v", rightVal)
+				return nil, fmt.Errorf("operator || expects Bool, got %s", diagString(rightVal))
 			}
 			return BoolValue(bool(rb)), nil
 		}
@@ -2985,7 +2985,7 @@ func (env *Environment) evalExpr(expr ast.Expr) (Value, error) {
 			if fv, ok := val.(FloatValue); ok {
 				return fv, nil
 			}
-			return nil, fmt.Errorf("unary + expects number, got %v", val)
+			return nil, fmt.Errorf("unary + expects number, got %s", diagString(val))
 		case "-":
 			if iv, ok := val.(IntValue); ok {
 				return iv.Neg(), nil
@@ -2993,17 +2993,17 @@ func (env *Environment) evalExpr(expr ast.Expr) (Value, error) {
 			if fv, ok := val.(FloatValue); ok {
 				return -fv, nil
 			}
-			return nil, fmt.Errorf("unary - expects number, got %v", val)
+			return nil, fmt.Errorf("unary - expects number, got %s", diagString(val))
 		case "!":
 			if bv, ok := val.(BoolValue); ok {
 				return !bv, nil
 			}
-			return nil, fmt.Errorf("unary ! expects Bool, got %v", val)
+			return nil, fmt.Errorf("unary ! expects Bool, got %s", diagString(val))
 		case "~":
 			if iv, ok := val.(IntValue); ok {
 				return iv.Not(), nil
 			}
-			return nil, fmt.Errorf("unary ~ expects Int, got %v", val)
+			return nil, fmt.Errorf("unary ~ expects Int, got %s", diagString(val))
 		default:
 			return nil, fmt.Errorf("unknown unary operator %s", e.Op)
 		}
@@ -3012,7 +3012,7 @@ func (env *Environment) evalExpr(expr ast.Expr) (Value, error) {
 		condVal := Force(NewThunk(e.Cond, env))
 		bVal, ok := condVal.(BoolValue)
 		if !ok {
-			return nil, fmt.Errorf("ternary condition must be Bool, got %v", condVal)
+			return nil, fmt.Errorf("ternary condition must be Bool, got %s", diagString(condVal))
 		}
 		if bool(bVal) {
 			return env.evalExpr(e.Then)
@@ -3230,7 +3230,7 @@ func (env *Environment) evalIndexOnValue(targetVal Value, idxExpr ast.Expr, type
 	case *TupleValue:
 		i, ok := idxVal.(IntValue)
 		if !ok {
-			return nil, fmt.Errorf("tuple index must be Int, got %v", idxVal)
+			return nil, fmt.Errorf("tuple index must be Int, got %s", diagString(idxVal))
 		}
 		idx, ok := i.ToInt()
 		if !ok {
@@ -3254,7 +3254,7 @@ func (env *Environment) evalIndexOnValue(targetVal Value, idxExpr ast.Expr, type
 	case BytesValue:
 		i, ok := idxVal.(IntValue)
 		if !ok {
-			return nil, fmt.Errorf("bytes index must be Int, got %v", idxVal)
+			return nil, fmt.Errorf("bytes index must be Int, got %s", diagString(idxVal))
 		}
 		data := []byte(t)
 		idx, ok := i.ToInt()
@@ -3276,7 +3276,7 @@ func (env *Environment) evalIndexOnValue(targetVal Value, idxExpr ast.Expr, type
 		if v, ok := t.Get(dk); ok {
 			return v, nil
 		}
-		return nil, fmt.Errorf("key not found in dict: %s", idxVal.String())
+		return nil, fmt.Errorf("key not found in dict: %s", diagString(idxVal))
 	case *MatchValue:
 		if iv, ok := idxVal.(IntValue); ok {
 			idx, ok := iv.ToInt()
@@ -3300,7 +3300,7 @@ func (env *Environment) evalIndexOnValue(targetVal Value, idxExpr ast.Expr, type
 		}
 		return nil, fmt.Errorf("match index must be Int or String, got %s", typeNameOf(idxVal))
 	default:
-		return nil, fmt.Errorf("cannot index non-tuple/non-string/non-bytes/non-dict value: %v", targetVal)
+		return nil, fmt.Errorf("cannot index non-tuple/non-string/non-bytes/non-dict value: %s", diagString(targetVal))
 	}
 }
 
@@ -3406,7 +3406,7 @@ func (env *Environment) evalCallWithCalleeValue(callNode ast.Expr, args []ast.Ex
 		return env.instantiateStruct(targetDef, args)
 
 	default:
-		return nil, fmt.Errorf("cannot call non-function value: %v", calleeVal)
+		return nil, fmt.Errorf("cannot call non-function value: %s", diagString(calleeVal))
 	}
 }
 
@@ -4120,7 +4120,7 @@ func valuesEqualWithVisited(left, right Value, visitedPairs map[eqPair]bool, dep
 	}
 	b, ok := eqVal.(BoolValue)
 	if !ok {
-		return false, fmt.Errorf("== operator must return Bool, got %v", eqVal)
+		return false, fmt.Errorf("== operator must return Bool, got %s", diagString(eqVal))
 	}
 	return bool(b), nil
 }
@@ -4151,7 +4151,7 @@ func evalBinaryWithVisited(op string, left, right Value, visitedPairs map[eqPair
 		if bVal, ok := eqVal.(BoolValue); ok {
 			return !bVal, nil
 		}
-		return nil, fmt.Errorf("== operator must return Bool, got %v", eqVal)
+		return nil, fmt.Errorf("== operator must return Bool, got %s", diagString(eqVal))
 	}
 
 	// Tuple operators (+, <<, ==, !=)
@@ -5571,7 +5571,7 @@ func lookupBuiltinMember(val Value, member string, optEnv ...*Environment) (Valu
 					idxVal := Force(args[0])
 					i, ok := idxVal.(IntValue)
 					if !ok {
-						return nil, fmt.Errorf("bytes index must be Int, got %v", idxVal)
+						return nil, fmt.Errorf("bytes index must be Int, got %s", diagString(idxVal))
 					}
 					data := []byte(t)
 					idx, ok := i.ToInt()
@@ -5602,7 +5602,7 @@ func lookupBuiltinMember(val Value, member string, optEnv ...*Environment) (Valu
 					idxVal := Force(args[0])
 					i, ok := idxVal.(IntValue)
 					if !ok {
-						return nil, fmt.Errorf("tuple index must be Int, got %v", idxVal)
+						return nil, fmt.Errorf("tuple index must be Int, got %s", diagString(idxVal))
 					}
 					idx, ok := i.ToInt()
 					if !ok {
@@ -5648,7 +5648,7 @@ func lookupBuiltinMember(val Value, member string, optEnv ...*Environment) (Valu
 					if v, ok := t.Get(dk); ok {
 						return Force(v), nil
 					}
-					return nil, fmt.Errorf("key not found in dict: %s", idxVal.String())
+					return nil, fmt.Errorf("key not found in dict: %s", diagString(idxVal))
 				},
 			}
 			if sig, ok := types.LookupBuiltinTypeMethod(typeOfVal(val), "[]"); ok {
@@ -6122,7 +6122,7 @@ func lookupBuiltinMember(val Value, member string, optEnv ...*Environment) (Valu
 		}
 	}
 
-	return nil, fmt.Errorf("cannot access member '%s' on %s value: %v", member, typeNameOf(val), val)
+	return nil, fmt.Errorf("cannot access member '%s' on %s value: %s", member, typeNameOf(val), diagString(val))
 }
 
 func isValidDigitForRadix(c byte, radix int) bool {
