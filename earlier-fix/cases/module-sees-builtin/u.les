@@ -1,0 +1,2 @@
+import json
+def G() -> String | Error: json::Stringify([1])

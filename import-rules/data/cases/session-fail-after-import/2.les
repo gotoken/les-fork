@@ -1,0 +1,2 @@
+import "q/x" as db
+print db::V()

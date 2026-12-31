@@ -1,0 +1,2 @@
+module my_mod
+def V() -> Int: 5

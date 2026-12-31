@@ -1,0 +1,3 @@
+import "a/x" as m
+import x
+def G() -> String: m::V().String() + x::V()

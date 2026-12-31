@@ -1,0 +1,2 @@
+module q
+def V() -> Int: 1

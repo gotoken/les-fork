@@ -1,0 +1,5 @@
+import x
+def f(v): v is x::T
+w = x::Mk()
+import "a/x" as x
+print f(w)

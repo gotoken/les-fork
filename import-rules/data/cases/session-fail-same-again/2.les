@@ -1,0 +1,2 @@
+import "p/x" as db
+print db::V()

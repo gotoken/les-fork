@@ -1,0 +1,3 @@
+import "a/../x" as p
+import x as q
+print p::V(), q::V()

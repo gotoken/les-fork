@@ -1,0 +1,4 @@
+import x
+import "a/x" as m
+n: String = x::V()
+print n

@@ -1,0 +1,5 @@
+def f():
+    import x
+    x::Mk()
+v: x::T = f()
+print v.P

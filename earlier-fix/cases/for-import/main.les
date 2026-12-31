@@ -1,0 +1,6 @@
+i = 0
+for i < 3:
+    import "a/x" as m
+    import x
+    print m::V(), x::V()
+    i = i + 1

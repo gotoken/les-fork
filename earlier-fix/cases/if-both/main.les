@@ -1,0 +1,5 @@
+if false:
+    import "a/x" as m
+else:
+    import "x" as m
+print m::V()

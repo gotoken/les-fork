@@ -1,0 +1,3 @@
+struct T:
+    P: String
+def Mk() -> T: T(P: "q")

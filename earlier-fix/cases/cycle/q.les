@@ -1,0 +1,2 @@
+import p
+def V() -> Int: 1

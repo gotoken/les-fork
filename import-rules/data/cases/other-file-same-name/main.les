@@ -1,0 +1,3 @@
+import x
+import u
+print x::V(), u::G()

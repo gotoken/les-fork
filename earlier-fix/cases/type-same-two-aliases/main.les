@@ -1,0 +1,4 @@
+import x as p
+import "./x" as q
+v: q::T = p::Mk()
+print v is q::T, v is p::T, p::Mk() is q::T

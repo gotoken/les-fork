@@ -1,0 +1,2 @@
+interface Base:
+    def Zed(self): Int

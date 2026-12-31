@@ -1,0 +1,2 @@
+module y
+def V() -> String: "oq"

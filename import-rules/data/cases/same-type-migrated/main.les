@@ -1,0 +1,4 @@
+import "p/x" as p
+import "q/x" as q
+def f() -> String: p::V()
+print f(), q::V()

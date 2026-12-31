@@ -1,0 +1,5 @@
+import "a/x"
+struct C:
+    v: String
+    def init(self, v: String = x::Mk().P):
+        self.v = v

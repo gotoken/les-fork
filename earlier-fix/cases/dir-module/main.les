@@ -1,0 +1,3 @@
+import d as p
+import "d/module" as q
+print p::V(), q::V()

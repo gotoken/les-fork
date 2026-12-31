@@ -1,0 +1,3 @@
+print json::Stringify([1])!
+import "a/json"
+print json::V()

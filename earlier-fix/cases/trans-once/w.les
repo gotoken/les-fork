@@ -1,0 +1,2 @@
+import "a/../x" as q
+def G() -> String: q::V()

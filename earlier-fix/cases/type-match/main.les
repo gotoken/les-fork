@@ -1,0 +1,9 @@
+import "a/x" as m
+import x
+def k(v: x::T | m::T):
+    match v:
+        case m::T:
+            "m"
+        case x::T:
+            "x"
+print k(x::Mk()), k(m::Mk())

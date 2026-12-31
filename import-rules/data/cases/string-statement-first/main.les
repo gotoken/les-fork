@@ -1,0 +1,3 @@
+"doc"
+import a
+print a::V()

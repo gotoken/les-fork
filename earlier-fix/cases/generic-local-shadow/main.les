@@ -1,0 +1,6 @@
+import x
+def id[T](v: T) -> T: v
+def f():
+    import "a/x" as x
+    id[x::T](x::Mk()).P
+print f(), id[x::T](x::Mk()).P

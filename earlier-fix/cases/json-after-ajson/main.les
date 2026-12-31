@@ -1,0 +1,3 @@
+import "a/json" as m
+import json
+print m::V(), json::Stringify([1])!

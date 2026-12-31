@@ -1,0 +1,3 @@
+def G() -> String:
+    import x
+    x::V()

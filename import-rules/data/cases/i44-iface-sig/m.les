@@ -1,0 +1,7 @@
+import "a/x"
+interface I:
+    def Get(self): x::T
+struct S:
+    P: Int
+    def Get(self) -> x::T: x::Mk()
+def Make(): S(P: 1)

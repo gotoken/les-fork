@@ -1,0 +1,1 @@
+import a; print a::V(); import b; print b::V()

@@ -1,0 +1,4 @@
+import m
+import x
+n: Int = m::F()
+print n

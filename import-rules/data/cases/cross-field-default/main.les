@@ -1,0 +1,4 @@
+import m
+import x
+n: String = m::C().v
+print n

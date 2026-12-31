@@ -1,0 +1,9 @@
+import "a/i" as m
+import i
+struct S:
+    P: Int
+    def Foo(self) -> Int: 1
+    def Bar(self) -> Int: 2
+def g(v): (v is i::Sub, v is m::Sub)
+a, b = g(S(P: 1))
+print a, b

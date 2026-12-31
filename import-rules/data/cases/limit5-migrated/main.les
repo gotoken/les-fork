@@ -1,0 +1,8 @@
+import "o/i" as oi
+import i
+struct S:
+    P: Int
+    def Foo(self) -> Int: 1
+    def Bar(self) -> Int: 2
+def f(v): v is oi::Sub
+print f(S(P: 1)), S(P: 1) is i::Sub

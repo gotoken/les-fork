@@ -1,0 +1,10 @@
+import x
+def f() -> String:
+    import "a/x" as x
+    def g() -> Int:
+        x::V()
+    def h() -> String:
+        import x
+        x::V()
+    g().Chr() + h()
+print f().Len(), x::V()

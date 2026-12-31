@@ -1,0 +1,6 @@
+import other as lz
+def f() -> Int:
+    import lz
+    lz::V()
+n: Int = f()
+print n

@@ -1,0 +1,2 @@
+import "./p" as z
+def V() -> Int: 1

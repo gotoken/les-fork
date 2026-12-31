@@ -1,0 +1,2 @@
+import q
+def V() -> Int: 1

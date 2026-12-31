@@ -1,0 +1,2 @@
+print "[b]"
+def V() -> Int: 2

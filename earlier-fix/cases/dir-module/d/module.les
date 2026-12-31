@@ -1,0 +1,2 @@
+print "[init d]"
+def V() -> Int: 1

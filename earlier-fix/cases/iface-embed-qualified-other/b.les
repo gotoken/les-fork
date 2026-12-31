@@ -1,0 +1,2 @@
+interface Base:
+    def Foo(self): Int

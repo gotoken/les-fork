@@ -1,0 +1,3 @@
+if true:
+    import "a/x" as m
+print m::V()

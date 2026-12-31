@@ -1,0 +1,3 @@
+import "a/x"
+def F(v): v is x::T
+def Mk(): x::Mk()

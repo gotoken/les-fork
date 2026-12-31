@@ -1,0 +1,4 @@
+import b
+interface Sub:
+    b::Base
+    def Bar(self): Int

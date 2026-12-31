@@ -1,0 +1,4 @@
+import "a/x" as m
+import "b/x" as k
+import x
+print m::V(), " ", k::V(), " ", x::V()

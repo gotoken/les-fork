@@ -1,0 +1,3 @@
+import "a/json" as math
+import math as mm
+print math::V(), mm::Abs(-3)

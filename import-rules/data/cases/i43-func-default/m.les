@@ -1,0 +1,2 @@
+import "a/x"
+def F(v: Int = x::V()) -> Int: v

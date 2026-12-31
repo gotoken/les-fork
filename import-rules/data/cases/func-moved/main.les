@@ -1,0 +1,4 @@
+import x
+print "start "
+def f() -> String: x::V()
+print f(), f()

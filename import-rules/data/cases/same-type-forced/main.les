@@ -1,0 +1,4 @@
+import "p/x" as db
+print db::V()
+import "q/x" as db
+print db::V()

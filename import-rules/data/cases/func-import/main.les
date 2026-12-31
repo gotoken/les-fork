@@ -1,0 +1,5 @@
+print "start "
+def f() -> String:
+    import x
+    x::V()
+print f(), f()

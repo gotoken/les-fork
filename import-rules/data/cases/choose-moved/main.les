@@ -1,0 +1,5 @@
+import x as real
+import "p/x" as fake
+debug = false
+V = debug ? real::V : fake::V
+print V()

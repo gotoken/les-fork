@@ -1,0 +1,7 @@
+import "a/x"
+interface I:
+    def Put(self, v: x::T): Int
+struct S:
+    P: Int
+    def Put(self, v: x::T) -> Int: 1
+def Make(): S(P: 1)

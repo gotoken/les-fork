@@ -1,0 +1,3 @@
+import "a/x"
+struct C:
+    v: String = x::Mk().P

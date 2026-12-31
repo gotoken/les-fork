@@ -1,0 +1,4 @@
+import other as lz
+import lz as q
+n: Int = q::V()
+print n

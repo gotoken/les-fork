@@ -1,0 +1,3 @@
+if false:
+    import x
+print x::V()

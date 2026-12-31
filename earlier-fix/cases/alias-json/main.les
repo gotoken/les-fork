@@ -1,0 +1,3 @@
+import "a/x" as json
+import json as j
+print json::V(), j::Stringify([1])!

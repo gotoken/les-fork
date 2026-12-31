@@ -1,0 +1,4 @@
+import "p/x" as db
+def f() -> String: db::V()
+import "q/x" as db
+print f()

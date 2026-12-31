@@ -1,0 +1,4 @@
+import "a/x" as io
+import bufio
+r = bufio::Reader(Stdin)
+print r.ReadLine()!, io::V()

@@ -1,0 +1,3 @@
+import "a/x" as json
+import u
+print u::G(), json::V()

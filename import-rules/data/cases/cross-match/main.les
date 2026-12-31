@@ -1,0 +1,3 @@
+import m
+import x
+print m::F(m::Mk()), " ", m::F(x::Mk())

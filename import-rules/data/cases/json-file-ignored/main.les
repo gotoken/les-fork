@@ -1,0 +1,2 @@
+import json
+print json::Stringify([1])!

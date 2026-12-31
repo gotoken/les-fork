@@ -1,0 +1,3 @@
+struct T:
+    P: Int
+def Mk() -> T: T(P: 1)

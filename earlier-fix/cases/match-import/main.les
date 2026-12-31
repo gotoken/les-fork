@@ -1,0 +1,6 @@
+import "a/x" as m
+match 1:
+    case Int:
+        import x
+        print x::V()
+print m::V()

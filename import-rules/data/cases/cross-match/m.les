@@ -1,0 +1,8 @@
+import "a/x"
+def F(v):
+    match v:
+        case x::T:
+            "mine"
+        case _:
+            "other"
+def Mk(): x::Mk()

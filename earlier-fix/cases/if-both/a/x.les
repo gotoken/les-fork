@@ -1,0 +1,2 @@
+print "[init a/x]"
+def V() -> Int: 1

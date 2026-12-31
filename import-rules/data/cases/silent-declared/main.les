@@ -1,0 +1,3 @@
+import "a/y"
+import q
+print y::V()

@@ -1,0 +1,5 @@
+import x
+def f(v: x::T) -> Int: v.P
+w = x::Mk()
+import "a/x" as x
+print f(w)

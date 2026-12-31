@@ -1,0 +1,3 @@
+import p as m
+import q as k
+print m::V(), " ", k::V()

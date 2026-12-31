@@ -1,0 +1,8 @@
+def f() -> Int:
+    import x
+    1
+print f()
+import "a/x" as m
+struct C:
+    x::T
+print C(P: "z").P

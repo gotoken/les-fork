@@ -1,0 +1,6 @@
+if false:
+    import x
+else:
+    import "a/x"
+n: Int = x::V()
+print n

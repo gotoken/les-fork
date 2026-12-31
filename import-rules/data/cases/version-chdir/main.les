@@ -1,0 +1,5 @@
+import os
+os::Chdir("d")!
+import g
+n: Int = g::V()
+print n

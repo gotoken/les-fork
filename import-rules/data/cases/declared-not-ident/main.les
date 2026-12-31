@@ -1,0 +1,2 @@
+import "my-mod"
+print my_mod::V()

@@ -1,0 +1,5 @@
+import x
+def f() -> String: x::V()
+import "a/x" as x
+n: String = f()
+print n

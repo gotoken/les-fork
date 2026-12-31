@@ -1,0 +1,5 @@
+interface base:
+    def Foo(self): Int
+interface Sub:
+    base
+    def Bar(self): Int

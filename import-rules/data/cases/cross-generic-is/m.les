@@ -1,0 +1,5 @@
+import "a/x"
+struct Box[U]:
+    V: U
+def F(v): v is Box[x::T]
+def Mk(): Box[x::T](V: x::Mk())

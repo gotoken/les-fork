@@ -1,0 +1,5 @@
+import "a/x" as m
+import x
+v = x::Mk()
+w = m::Mk()
+print v is x::T, v is m::T, w is x::T, w is m::T

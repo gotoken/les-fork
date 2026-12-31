@@ -1,0 +1,3 @@
+import "my-mod"
+import "d/module"
+print "ok"

@@ -1,0 +1,3 @@
+import "p/x" as m
+import "c/x" as k
+print m::V(), k::V()

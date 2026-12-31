@@ -1,0 +1,3 @@
+import x
+import x as y
+print x::V, y::V

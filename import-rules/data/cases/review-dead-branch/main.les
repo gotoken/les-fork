@@ -1,0 +1,5 @@
+if false:
+    import x
+import "a/x"
+n: String = x::V()
+print n

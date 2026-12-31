@@ -1,0 +1,7 @@
+import "a/x" as m
+import x
+struct C:
+    x::T
+c = C(P: 3)
+n: Int = c.P
+print n

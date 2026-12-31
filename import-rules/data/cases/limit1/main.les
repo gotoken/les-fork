@@ -1,0 +1,4 @@
+import "a/x" as x
+n: Int = x::V()
+import x
+print n

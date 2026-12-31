@@ -1,0 +1,5 @@
+import "a/x" as m
+import x
+v: x::T = x::T(P: 1)
+n: Int = v.P
+print n

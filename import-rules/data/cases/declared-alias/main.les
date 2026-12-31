@@ -1,0 +1,4 @@
+import "a/y"
+import q as m
+n: Int = y::V()
+print n, m::V()

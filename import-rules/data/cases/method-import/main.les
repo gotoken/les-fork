@@ -1,0 +1,6 @@
+struct Q:
+    P: Int
+    def F(self) -> Int:
+        import "a/x" as m
+        m::V()
+print Q(P: 1).F()

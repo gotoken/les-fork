@@ -1,0 +1,10 @@
+import x
+interface I:
+    def Get(self): x::T
+struct S:
+    P: Int
+    def Get(self) -> x::T: x::Mk()
+v = S(P: 1)
+r = v is I
+import "a/x" as x
+print r

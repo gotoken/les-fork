@@ -1,0 +1,3 @@
+import x
+import "X" as k
+print x::V(), k::V()

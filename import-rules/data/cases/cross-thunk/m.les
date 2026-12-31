@@ -1,0 +1,2 @@
+import "a/x"
+V = (x::Mk().P, 0)

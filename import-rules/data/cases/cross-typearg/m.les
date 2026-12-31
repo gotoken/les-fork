@@ -1,0 +1,3 @@
+import "a/x"
+def id[U](v: U) -> U: v
+def F(): id[x::T](x::Mk())

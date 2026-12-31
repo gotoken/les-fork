@@ -1,0 +1,2 @@
+print "[init x]"
+def V() -> String: "s"

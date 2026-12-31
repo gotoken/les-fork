@@ -1,0 +1,3 @@
+import "p/foo" as m
+import foo
+print m::V, " ", foo::V

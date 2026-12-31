@@ -1,0 +1,4 @@
+import "p/x"
+n: String = x::V()
+import "q/x"
+print n

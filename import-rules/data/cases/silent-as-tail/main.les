@@ -1,0 +1,3 @@
+import "p/x"
+import "q/x" as m
+print x::V()

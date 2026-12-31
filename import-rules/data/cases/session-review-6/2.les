@@ -1,0 +1,8 @@
+
+
+
+
+
+
+import "b/x"
+print f()

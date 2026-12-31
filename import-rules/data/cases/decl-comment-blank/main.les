@@ -1,0 +1,9 @@
+# c
+module m
+
+# c
+import a
+
+# c
+import b
+print a::V(), b::V()

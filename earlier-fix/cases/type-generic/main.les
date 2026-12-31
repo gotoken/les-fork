@@ -1,0 +1,4 @@
+import "a/g" as m
+import g
+v = g::Box[Int](V: 1)
+print v is g::Box[Int], v is m::Box[Int]

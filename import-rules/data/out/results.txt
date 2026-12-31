@@ -1,0 +1,791 @@
+## order-interleaved  a='[a]1[b]2' b='!position' model={'a': ['accept'], 'b': ['position'], 't': []}
+   base-t     0 ''
+   base       0 '[a]1[b]2'
+   base-api   0 '[a]1[b]2'
+   trial-t    0 ''
+   trial      0 '[a]1[b]2'
+   trial-api  0 '[a]1[b]2'
+## order-moved  a='[a][b]12' b='[a][b]12' model={'a': ['accept'], 'b': ['accept'], 't': []}
+   base-t     0 ''
+   base       0 '[a][b]12'
+   base-api   0 '[a][b]12'
+   trial-t    0 ''
+   trial      0 '[a][b]12'
+   trial-api  0 '[a][b]12'
+## input-interleaved  a='main=one b=two' b='!position' model={'a': ['accept'], 'b': ['position'], 't': []}
+   base-t     0 ''
+   base       0 'main=one b=two'
+   base-api   0 'main=one b=two'
+   trial-t    0 ''
+   trial      0 'main=one b=two'
+   trial-api  0 'main=one b=two'
+## input-moved  a='main=two b=one' b='main=two b=one' model={'a': ['accept'], 'b': ['accept'], 't': []}
+   base-t     0 ''
+   base       0 'main=two b=one'
+   base-api   0 'main=two b=one'
+   trial-t    0 ''
+   trial      0 'main=two b=one'
+   trial-api  0 'main=two b=one'
+## exit-before-import  a='[a]' b='!position' model={'a': ['accept'], 'b': ['position'], 't': []}
+   base-t     0 ''
+   base       0 '[a]'
+   base-api   1 '[a]<input 1 error: exit with code 0>'
+   trial-t    0 ''
+   trial      0 '[a]'
+   trial-api  1 '[a]<input 1 error: exit with code 0>'
+## exit-moved  a='[a][b]' b='[a][b]' model={'a': ['accept'], 'b': ['accept'], 't': []}
+   base-t     0 ''
+   base       0 '[a][b]'
+   base-api   1 '[a][b]<input 1 error: exit with code 0>'
+   trial-t    0 ''
+   trial      0 '[a][b]'
+   trial-api  1 '[a][b]<input 1 error: exit with code 0>'
+## decl-comment-blank  a='[a][b]12' b='[a][b]12' model={'a': ['accept'], 'b': ['accept'], 't': []}
+   base-t     0 ''
+   base       0 '[a][b]12'
+   base-api   0 '[a][b]12'
+   trial-t    0 ''
+   trial      0 '[a][b]12'
+   trial-api  0 '[a][b]12'
+## semicolons  a='[a]1[b]2' b='!position' model={'a': ['accept'], 'b': ['position'], 't': []}
+   base-t     0 ''
+   base       0 '[a]1[b]2'
+   base-api   0 '[a]1[b]2'
+   trial-t    0 ''
+   trial      0 '[a]1[b]2'
+   trial-api  0 '[a]1[b]2'
+## semicolons-head  a='[a][b]12' b='[a][b]12' model={'a': ['accept'], 'b': ['accept'], 't': []}
+   base-t     0 ''
+   base       0 '[a][b]12'
+   base-api   0 '[a][b]12'
+   trial-t    0 ''
+   trial      0 '[a][b]12'
+   trial-api  0 '[a][b]12'
+## explicit-indent  a='!block' b='!block' model={'a': ['block', 'unknown'], 'b': ['block', 'unknown'], 't': []}
+   base-t     0 ''
+   base       0 '[a]1'
+   base-api   0 '[a]1'
+   trial-t    0 ''
+   trial      0 '[a]1'
+   trial-api  0 '[a]1'
+## string-statement-first  a='[a]1' b='!position' model={'a': ['accept'], 'b': ['position'], 't': []}
+   base-t     0 ''
+   base       0 '[a]1'
+   base-api   0 '[a]1'
+   trial-t    0 ''
+   trial      0 '[a]1'
+   trial-api  0 '[a]1'
+## struct-first  a='[a]1' b='!position' model={'a': ['accept'], 'b': ['position'], 't': []}
+   base-t     0 ''
+   base       0 '[a]1'
+   base-api   0 '[a]1'
+   trial-t    0 ''
+   trial      0 '[a]1'
+   trial-api  0 '[a]1'
+## early-top  a='!early' b='!early' model={'a': ['early'], 'b': ['position', 'early'], 't': []}
+   base-t     1 '' Type Error: main.les:1: module 'b' not found or not imported at col 7
+   base       1 '' Type Error: main.les:1: module 'b' not found or not imported at col 7
+   base-api   1 "<input 1 error: main.les:1: module 'b' not found or not imported at col 7>"
+   trial-t    1 '' Type Error: main.les:1: module 'b' not found or not imported at col 7
+   trial      1 '' Type Error: main.les:1: module 'b' not found or not imported at col 7
+   trial-api  1 "<input 1 error: main.les:1: module 'b' not found or not imported at col 7>"
+## early-func  a='!early' b='!early' model={'a': ['early'], 'b': ['position', 'early'], 't': []}
+   base-t     1 '' Type Error: main.les:1: module 'b' not found or not imported at col 10
+   base       1 '' Type Error: main.les:1: module 'b' not found or not imported at col 10
+   base-api   0 '[b]2'
+   trial-t    1 '' Type Error: main.les:1: module 'b' not found or not imported at col 10
+   trial      1 '' Type Error: main.les:1: module 'b' not found or not imported at col 10
+   trial-api  0 '[b]2'
+## early-builtin  a='!conflict' b='!conflict' model={'a': ['conflict'], 'b': ['position', 'conflict'], 't': []}
+   base-t     0 ''
+   base       0 '[1]1'
+   base-api   0 '[1]1'
+   trial-t    0 ''
+   trial      0 '[1]1'
+   trial-api  0 '[1]1'
+## early-builtin-func  a='!conflict' b='!conflict' model={'a': ['conflict'], 'b': ['position', 'conflict'], 't': []}
+   base-t     0 ''
+   base       0 'mine'
+   base-api   0 'mine'
+   trial-t    0 ''
+   trial      0 '[1]'
+   trial-api  0 '[1]'
+## builtin-mid  a='11' b='!position' model={'a': ['accept'], 'b': ['position'], 't': []}
+   base-t     0 ''
+   base       0 '11'
+   base-api   0 '11'
+   trial-t    0 ''
+   trial      0 '11'
+   trial-api  0 '11'
+## issue65-func  a='!conflict' b='!conflict' model={'a': ['conflict'], 'b': ['position', 'conflict'], 't': []}
+   base-t     0 ''
+   base       0 '[x][a/x]1'
+   base-api   0 '[x][a/x]1'
+   trial-t    0 ''
+   trial      0 '[x][a/x]1'
+   trial-api  0 '[x][a/x]1'
+## issue65-thunk  a='!conflict' b='!conflict' model={'a': ['conflict'], 'b': ['position', 'conflict'], 't': []}
+   base-t     0 ''
+   base       0 '[x][a/x]1'
+   base-api   0 '[x][a/x]1'
+   trial-t    0 ''
+   trial      0 '[x][a/x]1'
+   trial-api  0 '[x][a/x]1'
+## same-type-func  a='!conflict' b='!conflict' model={'a': ['conflict'], 'b': ['position', 'conflict'], 't': []}
+   base-t     0 ''
+   base       0 '[p][q]q'
+   base-api   0 '[p][q]q'
+   trial-t    0 ''
+   trial      0 '[p][q]q'
+   trial-api  0 '[p][q]q'
+## same-type-thunk  a='!conflict' b='!conflict' model={'a': ['conflict'], 'b': ['position', 'conflict'], 't': []}
+   base-t     0 ''
+   base       0 '[p][q]q'
+   base-api   0 '[p][q]q'
+   trial-t    0 ''
+   trial      0 '[p][q]q'
+   trial-api  0 '[p][q]q'
+## same-type-forced  a='!conflict' b='!conflict' model={'a': ['conflict'], 'b': ['position', 'conflict'], 't': []}
+   base-t     0 ''
+   base       0 '[p]p[q]q'
+   base-api   0 '[p]p[q]q'
+   trial-t    0 ''
+   trial      0 '[p]p[q]q'
+   trial-api  0 '[p]p[q]q'
+## same-type-tail  a='!conflict' b='!conflict' model={'a': ['conflict'], 'b': ['position', 'conflict'], 't': []}
+   base-t     0 ''
+   base       0 '[p][q]q'
+   base-api   0 '[p][q]q'
+   trial-t    0 ''
+   trial      0 '[p][q]p'
+   trial-api  0 '[p][q]p'
+## same-type-migrated  a='[p][q]pq' b='[p][q]pq' model={'a': ['accept'], 'b': ['accept'], 't': []}
+   base-t     0 ''
+   base       0 '[p][q]pq'
+   base-api   0 '[p][q]pq'
+   trial-t    0 ''
+   trial      0 '[p][q]pq'
+   trial-api  0 '[p][q]pq'
+## annot-rebind  a='!conflict' b='!conflict' model={'a': ['conflict'], 'b': ['position', 'conflict'], 't': []}
+   base-t     0 ''
+   base       0 'q'
+   base-api   0 'q'
+   trial-t    0 ''
+   trial      0 'q'
+   trial-api  0 'q'
+## is-rebind  a='!conflict' b='!conflict' model={'a': ['conflict'], 'b': ['position', 'conflict'], 't': []}
+   base-t     0 ''
+   base       0 'false'
+   base-api   0 'true'
+   trial-t    0 ''
+   trial      0 'false'
+   trial-api  0 'true'
+## embed-rebind  a='!conflict' b='!conflict' model={'a': ['conflict'], 'b': ['position', 'conflict'], 't': []}
+   base-t     0 ''
+   base       0 '3'
+   base-api   0 '3'
+   trial-t    0 ''
+   trial      0 '3'
+   trial-api  0 '3'
+## default-rebind  a='!conflict' b='!conflict' model={'a': ['conflict'], 'b': ['position', 'conflict'], 't': []}
+   base-t     0 ''
+   base       0 '[x][a/x]1'
+   base-api   0 '[x][a/x]1'
+   trial-t    0 ''
+   trial      0 '[x][a/x]1'
+   trial-api  0 '[x][a/x]1'
+## generic-rebind  a='!conflict' b='!conflict' model={'a': ['conflict'], 'b': ['position', 'conflict'], 't': []}
+   base-t     0 ''
+   base       0 'q'
+   base-api   0 'q'
+   trial-t    0 ''
+   trial      0 'q'
+   trial-api  0 'q'
+## iface-sig-rebind  a='!conflict' b='!conflict' model={'a': ['conflict'], 'b': ['position', 'conflict'], 't': []}
+   base-t     0 ''
+   base       0 'false'
+   base-api   0 'false'
+   trial-t    0 ''
+   trial      0 'false'
+   trial-api  0 'false'
+## same-module-again  a='[x]ss' b='!position' model={'a': ['accept'], 'b': ['position', 'position'], 't': []}
+   base-t     0 ''
+   base       0 '[x]ss'
+   base-api   0 '[x]ss'
+   trial-t    0 ''
+   trial      0 '[x]ss'
+   trial-api  0 '[x]ss'
+## same-file-spellings  a='[x]s' b='[x]s' model={'a': ['accept'], 'b': ['accept'], 't': []}
+   base-t     0 ''
+   base       0 '[x][x][x]s'
+   base-api   0 '[x][x][x]s'
+   trial-t    0 ''
+   trial      0 '[x]s'
+   trial-api  0 '[x]s'
+## same-file-symlink  a='[x]s' b='[x]s' model={'a': ['accept'], 'b': ['accept'], 't': []}
+   base-t     0 ''
+   base       0 '[x][x]s'
+   base-api   0 '[x][x]s'
+   trial-t    0 ''
+   trial      0 '[x]s'
+   trial-api  0 '[x]s'
+## i64-ax-x  a='[a/x][x]1 s' b='[a/x][x]1 s' model={'a': ['accept'], 'b': ['accept'], 't': []}
+   base-t     0 ''
+   base       0 '[a/x]1 1'
+   base-api   0 '[a/x]1 1'
+   trial-t    0 ''
+   trial      0 '[a/x][x]1 s'
+   trial-api  0 '[a/x][x]1 s'
+## i64-x-ax  a='[x][a/x]1 s' b='[x][a/x]1 s' model={'a': ['accept'], 'b': ['accept'], 't': []}
+   base-t     0 ''
+   base       0 '[x][a/x]1 s'
+   base-api   0 '[x][a/x]1 s'
+   trial-t    0 ''
+   trial      0 '[x][a/x]1 s'
+   trial-api  0 '[x][a/x]1 s'
+## i64-lazy-alias  a='[x][a/x]s' b='!position' model={'a': ['accept'], 'b': ['position'], 't': []}
+   base-t     0 ''
+   base       0 '[x][a/x]1'
+   base-api   0 '[x][a/x]1'
+   trial-t    0 ''
+   trial      0 '[x][a/x]s'
+   trial-api  0 '[x][a/x]s'
+## review-dead-branch  a='!block' b='!block' model={'a': ['block'], 'b': ['block', 'position'], 't': []}
+   base-t     1 '' Type Error: main.les:4: type mismatch for variable 'n': expected String, got Int at col 1
+   base       1 '' Type Error: main.les:4: type mismatch for variable 'n': expected String, got Int at col 1
+   base-api   0 '[a/x]1'
+   trial-t    0 ''
+   trial      0 '[a/x]1'
+   trial-api  0 '[a/x]1'
+## limit1  a='!conflict' b='!conflict' model={'a': ['conflict'], 'b': ['position', 'conflict'], 't': []}
+   base-t     0 ''
+   base       0 '[a/x]1'
+   base-api   0 '[a/x]1'
+   trial-t    0 ''
+   trial      0 '[a/x][x]s'
+   trial-api  0 '[a/x][x]s'
+## limit2-false  a='!block' b='!block' model={'a': ['block', 'block', 'unknown'], 'b': ['block', 'block', 'unknown'], 't': []}
+   base-t     0 ''
+   base       0 '[a/x]1'
+   base-api   0 '[a/x]1'
+   trial-t    1 '' Type Error: main.les:5: type mismatch for variable 'n': expected Int, got String at col 1
+   trial      1 '' Type Error: main.les:5: type mismatch for variable 'n': expected Int, got String at col 1
+   trial-api  0 '[a/x]1'
+## limit2-true  a='!block' b='!block' model={'a': ['block', 'block', 'unknown'], 'b': ['block', 'block', 'unknown'], 't': []}
+   base-t     0 ''
+   base       0 '[x]s'
+   base-api   0 '[x]s'
+   trial-t    1 '' Type Error: main.les:5: type mismatch for variable 'n': expected Int, got String at col 1
+   trial      1 '' Type Error: main.les:5: type mismatch for variable 'n': expected Int, got String at col 1
+   trial-api  0 '[x]s'
+## limit3-loop  a='!block' b='!block' model={'a': ['block', 'block', 'unknown'], 'b': ['block', 'block', 'unknown'], 't': []}
+   base-t     0 ''
+   base       0 '[x][a/x]1'
+   base-api   0 '[x][a/x]1'
+   trial-t    0 ''
+   trial      0 '[x][a/x]s'
+   trial-api  0 '[x][a/x]s'
+## limit4-outside  a='!block' b='!block' model={'a': ['block', 'unknown', 'unknown'], 'b': ['block', 'unknown', 'unknown'], 't': []}
+   base-t     0 ''
+   base       1 '[a/x]' Runtime Error: main.les:4: module 'm' not found or not imported at col 12
+   base-api   1 "[a/x]<input 1 error: main.les:4: module 'm' not found or not imported at col 12>"
+   trial-t    0 ''
+   trial      1 '[a/x]' Runtime Error: main.les:4: module 'm' not found or not imported at col 12
+   trial-api  1 "[a/x]<input 1 error: main.les:4: module 'm' not found or not imported at col 12>"
+## limit4-embed  a='!block' b='!block' model={'a': ['block', 'unknown'], 'b': ['block', 'position', 'unknown'], 't': []}
+   base-t     0 ''
+   base       0 '1z'
+   base-api   0 '1z'
+   trial-t    0 ''
+   trial      0 '1z'
+   trial-api  0 '1z'
+## limit5-is  a='!conflict' b='!conflict' model={'a': ['conflict'], 'b': ['position', 'conflict'], 't': []}
+   base-t     0 ''
+   base       0 'false'
+   base-api   0 'false'
+   trial-t    0 ''
+   trial      0 'true'
+   trial-api  0 'true'
+## limit5-migrated  a='falsetrue' b='falsetrue' model={'a': ['accept'], 'b': ['accept'], 't': []}
+   base-t     0 ''
+   base       0 'falsefalse'
+   base-api   0 'falsefalse'
+   trial-t    0 ''
+   trial      0 'falsetrue'
+   trial-api  0 'falsetrue'
+## func-import  a='!block' b='!block' model={'a': ['block', 'unknown'], 'b': ['block', 'unknown'], 't': []}
+   base-t     0 ''
+   base       0 'start [x]ss'
+   base-api   0 'start [x]ss'
+   trial-t    0 ''
+   trial      0 'start [x]ss'
+   trial-api  0 'start [x]ss'
+## func-moved  a='[x]start ss' b='[x]start ss' model={'a': ['accept'], 'b': ['accept'], 't': []}
+   base-t     0 ''
+   base       0 '[x]start ss'
+   base-api   0 '[x]start ss'
+   trial-t    0 ''
+   trial      0 '[x]start ss'
+   trial-api  0 '[x]start ss'
+## func-shadow  a='!block' b='!block' model={'a': ['block'], 'b': ['block'], 't': []}
+   base-t     0 ''
+   base       0 '[x][a/x]1'
+   base-api   0 '[x][a/x]1'
+   trial-t    0 ''
+   trial      0 '[x][a/x]s'
+   trial-api  0 '[x][a/x]s'
+## lambda-import  a='!block' b='!block' model={'a': ['block'], 'b': ['block'], 't': []}
+   base-t     1 '' Type Error: main.les:5: type mismatch for variable 'n': expected String, got Int at col 1
+   base       1 '' Type Error: main.les:5: type mismatch for variable 'n': expected String, got Int at col 1
+   base-api   0 '[x][a/x]s1'
+   trial-t    0 ''
+   trial      0 '[x][a/x]s1'
+   trial-api  0 '[x][a/x]s1'
+## method-import  a='!block' b='!block' model={'a': ['block', 'unknown'], 'b': ['block', 'unknown'], 't': []}
+   base-t     0 ''
+   base       0 '[a/x]1'
+   base-api   0 '[a/x]1'
+   trial-t    0 ''
+   trial      0 '[a/x]1'
+   trial-api  0 '[a/x]1'
+## match-import  a='!block' b='!block' model={'a': ['block', 'unknown'], 'b': ['block', 'unknown'], 't': []}
+   base-t     0 ''
+   base       0 '[x]s'
+   base-api   0 '[x]s'
+   trial-t    0 ''
+   trial      0 '[x]s'
+   trial-api  0 '[x]s'
+## choose-init  a='!block' b='!block' model={'a': ['block', 'block', 'unknown'], 'b': ['block', 'block', 'unknown'], 't': []}
+   base-t     0 ''
+   base       0 '[p]p'
+   base-api   0 '[p]p'
+   trial-t    0 ''
+   trial      0 '[p]p'
+   trial-api  0 '[p]p'
+## choose-moved  a='[x][p]p' b='[x][p]p' model={'a': ['accept'], 'b': ['accept'], 't': []}
+   base-t     0 ''
+   base       0 '[x][p]p'
+   base-api   0 '[x][p]p'
+   trial-t    0 ''
+   trial      0 '[x][p]p'
+   trial-api  0 '[x][p]p'
+## uninitialized-branch  a='!block' b='!block' model={'a': ['block', 'unknown'], 'b': ['block', 'unknown'], 't': []}
+   base-t     0 ''
+   base       1 '' Runtime Error: main.les:3: module 'x' not found or not imported at col 7
+   base-api   1 "<input 1 error: main.les:3: module 'x' not found or not imported at col 7>"
+   trial-t    0 ''
+   trial      1 '' Runtime Error: main.les:3: module 'x' not found or not imported at col 7
+   trial-api  1 "<input 1 error: main.les:3: module 'x' not found or not imported at col 7>"
+## missing-in-dead-branch  a='!block' b='!block' model={'a': ['block'], 'b': ['block'], 't': []}
+   base-t     1 '' Type Error: main.les:1: module file not found: 'nox.les' or 'nox/module.les' at col 1
+   base       1 '' Type Error: main.les:1: module file not found: 'nox.les' or 'nox/module.les' at col 1
+   base-api   0 'ok'
+   trial-t    1 '' Type Error: main.les:1: module file not found: 'nox.les' or 'nox/module.les' at col 1
+   trial      1 '' Type Error: main.les:1: module file not found: 'nox.les' or 'nox/module.les' at col 1
+   trial-api  0 'ok'
+## cycle-in-func  a='!block' b='!block' model={'a': ['block', 'unknown'], 'b': ['block', 'unknown'], 't': []}
+   base-t     1 '' Type Error: type error in module 'u': type error in module 'w': w.les:1: circular import detected for module 'u' at col 1
+   base       1 '' Type Error: type error in module 'u': type error in module 'w': w.les:1: circular import detected for module 'u' at col 1
+   base-api   0 '3'
+   trial-t    1 '' Type Error: type error in module 'u': type error in module 'w': w.les:1: circular import detected for module 'u' at col 1
+   trial      1 '' Type Error: type error in module 'u': type error in module 'w': w.les:1: circular import detected for module 'u' at col 1
+   trial-api  0 '3'
+## block-in-module  a='!block' b='!block' model={'a': ['block', 'unknown'], 'b': ['position', 'block', 'unknown'], 't': []}
+   base-t     0 ''
+   base       0 'start end'
+   base-api   0 'start end'
+   trial-t    0 ''
+   trial      0 'start end'
+   trial-api  0 'start end'
+## declared-tail-used  a='q' b='q' model={'a': ['accept'], 'b': ['accept'], 't': ['accept']}
+   base-t     0 ''
+   base       0 'q'
+   base-api   0 'q'
+   trial-t    0 ''
+   trial      0 'q'
+   trial-api  0 'q'
+## declared-name-used  a='q' b='q' model={'a': ['accept'], 'b': ['accept'], 't': ['declared']}
+   base-t     0 ''
+   base       0 'q'
+   base-api   0 'q'
+   trial-t    0 ''
+   trial      0 'q'
+   trial-api  0 'q'
+## declared-path-tail  a='!unknown' b='!unknown' model={'a': ['unknown'], 'b': ['unknown'], 't': ['accept']}
+   base-t     1 '' Type Error: main.les:2: module 'q' not found or not imported at col 7
+   base       1 '' Type Error: main.les:2: module 'q' not found or not imported at col 7
+   base-api   1 "<input 1 error: main.les:2: module 'q' not found or not imported at col 7>"
+   trial-t    1 '' Type Error: main.les:2: module 'q' not found or not imported at col 7
+   trial      1 '' Type Error: main.les:2: module 'q' not found or not imported at col 7
+   trial-api  1 "<input 1 error: main.les:2: module 'q' not found or not imported at col 7>"
+## declared-path-decl  a='oq' b='oq' model={'a': ['accept'], 'b': ['accept'], 't': ['declared']}
+   base-t     0 ''
+   base       0 'oq'
+   base-api   0 'oq'
+   trial-t    0 ''
+   trial      0 'oq'
+   trial-api  0 'oq'
+## declared-no-clash  a='!conflict' b='!conflict' model={'a': ['conflict'], 'b': ['conflict'], 't': ['accept']}
+   base-t     1 '' Type Error: main.les:3: type mismatch for variable 'n': expected Int, got String at col 1
+   base       1 '' Type Error: main.les:3: type mismatch for variable 'n': expected Int, got String at col 1
+   base-api   0 'qq'
+   trial-t    1 '' Type Error: main.les:3: type mismatch for variable 'n': expected Int, got String at col 1
+   trial      1 '' Type Error: main.les:3: type mismatch for variable 'n': expected Int, got String at col 1
+   trial-api  0 'qq'
+## declared-alias  a='1q' b='1q' model={'a': ['accept'], 'b': ['accept'], 't': ['accept']}
+   base-t     1 '' Type Error: main.les:3: type mismatch for variable 'n': expected Int, got String at col 1
+   base       1 '' Type Error: main.les:3: type mismatch for variable 'n': expected Int, got String at col 1
+   base-api   0 'qq'
+   trial-t    0 ''
+   trial      0 '1q'
+   trial-api  0 '1q'
+## declared-not-ident  a='5' b='5' model={'a': ['accept'], 'b': ['accept'], 't': ['declared']}
+   base-t     0 ''
+   base       0 '5'
+   base-api   0 '5'
+   trial-t    0 ''
+   trial      0 '5'
+   trial-api  0 '5'
+## tail-clash  a='!conflict' b='!conflict' model={'a': ['conflict'], 'b': ['conflict'], 't': []}
+   base-t     0 ''
+   base       0 '[x][a/x]1'
+   base-api   0 '[x][a/x]1'
+   trial-t    1 '' Type Error: main.les:3: type mismatch for variable 'n': expected Int, got String at col 1
+   trial      1 '' Type Error: main.les:3: type mismatch for variable 'n': expected Int, got String at col 1
+   trial-api  0 '[x][a/x]s'
+## tail-not-ident  a='[m][d]ok' b='[m][d]ok' model={'a': ['accept'], 'b': ['accept'], 't': []}
+   base-t     0 ''
+   base       0 '[m][d]ok'
+   base-api   0 '[m][d]ok'
+   trial-t    0 ''
+   trial      0 '[m][d]ok'
+   trial-api  0 '[m][d]ok'
+## as-hides-tail  a='!unknown' b='!unknown' model={'a': ['unknown'], 'b': ['unknown'], 't': []}
+   base-t     0 ''
+   base       0 '[a/x]1'
+   base-api   0 '[a/x]1'
+   trial-t    1 '' Type Error: main.les:2: module 'x' not found or not imported at col 7
+   trial      1 '' Type Error: main.les:2: module 'x' not found or not imported at col 7
+   trial-api  1 "[a/x]<input 1 error: main.les:2: module 'x' not found or not imported at col 7>"
+## json-file-ignored  a='[1]' b='[1]' model={'a': ['accept'], 'b': ['accept'], 't': []}
+   base-t     0 ''
+   base       0 '[1]'
+   base-api   0 '[1]'
+   trial-t    0 ''
+   trial      0 '[1]'
+   trial-api  0 '[1]'
+## json-dot  a='7' b='7' model={'a': ['accept'], 'b': ['accept'], 't': []}
+   base-t     0 ''
+   base       0 '7'
+   base-api   0 '7'
+   trial-t    0 ''
+   trial      0 '7'
+   trial-api  0 '7'
+## json-shadow  a='1' b='1' model={'a': ['accept'], 'b': ['accept'], 't': []}
+   base-t     0 ''
+   base       0 '1'
+   base-api   0 '1'
+   trial-t    0 ''
+   trial      0 '1'
+   trial-api  0 '1'
+## json-both  a='!conflict' b='!conflict' model={'a': ['conflict'], 'b': ['conflict'], 't': []}
+   base-t     0 ''
+   base       0 '1'
+   base-api   0 '1'
+   trial-t    1 '' Type Error: main.les:3: undefined member 'V' in module 'json' at col 7
+   trial      1 '' Type Error: main.les:3: undefined member 'V' in module 'json' at col 7
+   trial-api  1 "<input 1 error: main.les:3: member 'V' not exported by module 'json' at col 7>"
+## json-alias-both  a='1[1]' b='1[1]' model={'a': ['accept'], 'b': ['accept'], 't': []}
+   base-t     0 ''
+   base       1 '' Runtime Error: main.les:3: member 'Stringify' not exported by module 'json' at col 15
+   base-api   1 "<input 1 error: main.les:3: member 'Stringify' not exported by module 'json' at col 15>"
+   trial-t    0 ''
+   trial      0 '1[1]'
+   trial-api  0 '1[1]'
+## json-as  a='1[1]' b='1[1]' model={'a': ['accept'], 'b': ['accept'], 't': []}
+   base-t     1 '' Type Error: main.les:3: undefined member 'Stringify' in module 'json' at col 15
+   base       1 '' Type Error: main.les:3: undefined member 'Stringify' in module 'json' at col 15
+   base-api   1 "<input 1 error: main.les:3: member 'Stringify' not exported by module 'json' at col 15>"
+   trial-t    0 ''
+   trial      0 '1[1]'
+   trial-api  0 '1[1]'
+## alias-over-builtin  a='13' b='13' model={'a': ['accept'], 'b': ['accept'], 't': []}
+   base-t     1 '' Type Error: main.les:3: undefined member 'V' in module 'math' at col 7
+   base       1 '' Type Error: main.les:3: undefined member 'V' in module 'math' at col 7
+   base-api   1 "<input 1 error: main.les:3: member 'Abs' not exported by module 'mm' at col 18>"
+   trial-t    0 ''
+   trial      0 '13'
+   trial-api  0 '13'
+## alias-over-io  a='[a/x]hi1' b='[a/x]hi1' model={'a': ['accept'], 'b': ['accept'], 't': []}
+   base-t     0 ''
+   base       0 '[a/x]hi1'
+   base-api   0 '[a/x]hi1'
+   trial-t    0 ''
+   trial      0 '[a/x]hi1'
+   trial-api  0 '[a/x]hi1'
+## silent-builtin  a='[1]' b='[1]' model={'a': ['accept'], 'b': ['accept'], 't': []}
+   base-t     0 ''
+   base       0 'mine'
+   base-api   0 'mine'
+   trial-t    0 ''
+   trial      0 '[1]'
+   trial-api  0 '[1]'
+## silent-as-tail  a='[p][q]p' b='[p][q]p' model={'a': ['accept'], 'b': ['accept'], 't': []}
+   base-t     0 ''
+   base       0 '[p][q]q'
+   base-api   0 '[p][q]q'
+   trial-t    0 ''
+   trial      0 '[p][q]p'
+   trial-api  0 '[p][q]p'
+## silent-declared  a='!conflict' b='!conflict' model={'a': ['conflict'], 'b': ['conflict'], 't': ['accept']}
+   base-t     0 ''
+   base       0 'q'
+   base-api   0 'q'
+   trial-t    0 ''
+   trial      0 'q'
+   trial-api  0 'q'
+## var-same-name  a='[x]5s' b='[x]5s' model={'a': ['accept'], 'b': ['accept'], 't': []}
+   base-t     0 ''
+   base       0 '[x]5s'
+   base-api   0 '[x]5s'
+   trial-t    0 ''
+   trial      0 '[x]5s'
+   trial-api  0 '[x]5s'
+## cycle  a='!cycle' b='!cycle' model={'a': ['cycle'], 'b': ['cycle'], 't': []}
+   base-t     1 '' Type Error: type error in module 'u': type error in module 'w': w.les:1: circular import detected for module 'u' at col 1
+   base       1 '' Type Error: type error in module 'u': type error in module 'w': w.les:1: circular import detected for module 'u' at col 1
+   base-api   1 "<input 1 error: failed to import module 'u': runtime error in module 'u': failed to import module 'w': runtime error in module 'w': w.les:1: failed to import module 'u': circular import detected for module 'u' at col 1>"
+   trial-t    1 '' Type Error: type error in module 'u': type error in module 'w': w.les:1: circular import detected for module 'u' at col 1
+   trial      1 '' Type Error: type error in module 'u': type error in module 'w': w.les:1: circular import detected for module 'u' at col 1
+   trial-api  1 "<input 1 error: failed to import module 'u': runtime error in module 'u': failed to import module 'w': runtime error in module 'w': w.les:1: failed to import module 'u': circular import detected for module 'u' at col 1>"
+## cycle-spelling  a='!cycle' b='!cycle' model={'a': ['cycle'], 'b': ['cycle'], 't': []}
+   base-t     1 '' Type Error: type error in module 'u': type error in module 'u': u.les:1: circular import detected for module './u' at col 1
+   base       1 '' Type Error: type error in module 'u': type error in module 'u': u.les:1: circular import detected for module './u' at col 1
+   base-api   1 "<input 1 error: failed to import module 'u': runtime error in module 'u': failed to import module './u': runtime error in module 'u': u.les:1: failed to import module './u': circular import detected for module './u' at col 1>"
+   trial-t    1 '' Type Error: type error in module 'u': type error in module 'u': u.les:1: circular import detected for module './u' at col 1
+   trial      1 '' Type Error: type error in module 'u': type error in module 'u': u.les:1: circular import detected for module './u' at col 1
+   trial-api  1 "<input 1 error: failed to import module 'u': runtime error in module 'u': failed to import module './u': runtime error in module 'u': u.les:1: failed to import module './u': circular import detected for module './u' at col 1>"
+## main-imported  a='!cycle' b='!cycle' model={'a': ['cycle'], 'b': ['cycle'], 't': []}
+   base-t     1 '' Type Error: type error in module 'u': type error in module 'main': main.les:1: circular import detected for module 'u' at col 1
+   base       1 '' Type Error: type error in module 'u': type error in module 'main': main.les:1: circular import detected for module 'u' at col 1
+   base-api   1 "<input 1 error: failed to import module 'u': runtime error in module 'u': failed to import module 'main': runtime error in module 'main': main.les:1: failed to import module 'u': circular import detected for module 'u' at col 1>"
+   trial-t    1 '' Type Error: type error in module 'u': type error in module 'main': main.les:1: circular import detected for module 'u' at col 1
+   trial      1 '' Type Error: type error in module 'u': type error in module 'main': main.les:1: circular import detected for module 'u' at col 1
+   trial-api  1 "<input 1 error: failed to import module 'u': runtime error in module 'u': failed to import module 'main': runtime error in module 'main': main.les:1: failed to import module 'u': circular import detected for module 'u' at col 1>"
+## other-file-same-name  a='[x][a/x]s1' b='[x][a/x]s1' model={'a': ['accept'], 'b': ['accept'], 't': []}
+   base-t     0 ''
+   base       0 '[x][a/x]s1'
+   base-api   0 '[x][a/x]s1'
+   trial-t    0 ''
+   trial      0 '[x][a/x]s1'
+   trial-api  0 '[x][a/x]s1'
+## path-from-main  a='[x]s' b='[x]s' model={'a': ['accept'], 'b': ['accept'], 't': []}
+   base-t     0 ''
+   base       0 '[x]s'
+   base-api   0 '[x]s'
+   trial-t    0 ''
+   trial      0 '[x]s'
+   trial-api  0 '[x]s'
+## hardlink-like-copy  a='[p][p]pp' b='[p][p]pp' model={'a': ['accept'], 'b': ['accept'], 't': []}
+   base-t     0 ''
+   base       0 '[p][p]pp'
+   base-api   0 '[p][p]pp'
+   trial-t    0 ''
+   trial      0 '[p][p]pp'
+   trial-api  0 '[p][p]pp'
+## i43-init-default  a='[a/x][x]1' b='[a/x][x]1' model={'a': ['accept'], 'b': ['accept'], 't': []}
+   base-t     0 ''
+   base       0 '[a/x][x]s'
+   base-api   0 '[a/x][x]s'
+   trial-t    0 ''
+   trial      0 '[a/x][x]s'
+   trial-api  0 '[a/x][x]s'
+## i43-func-default  a='[a/x][x]1' b='[a/x][x]1' model={'a': ['accept'], 'b': ['accept'], 't': []}
+   base-t     0 ''
+   base       0 '[a/x][x]1'
+   base-api   0 '[a/x][x]1'
+   trial-t    0 ''
+   trial      0 '[a/x][x]1'
+   trial-api  0 '[a/x][x]1'
+## i44-iface-sig  a='true' b='true' model={'a': ['accept'], 'b': ['accept'], 't': []}
+   base-t     0 ''
+   base       0 'false'
+   base-api   0 'false'
+   trial-t    0 ''
+   trial      0 'false'
+   trial-api  0 'false'
+## iface-embed-qualified  a='true' b='true' model={'a': ['accept'], 'b': ['accept'], 't': []}
+   base-t     0 ''
+   base       0 'false'
+   base-api   0 'false'
+   trial-t    0 ''
+   trial      0 'true'
+   trial-api  0 'true'
+## cross-is  a='truefalse' b='truefalse' model={'a': ['accept'], 'b': ['accept'], 't': []}
+   base-t     0 ''
+   base       0 'truefalse'
+   base-api   0 'truefalse'
+   trial-t    0 ''
+   trial      0 'truefalse'
+   trial-api  0 'truefalse'
+## cross-match  a='mine other' b='mine other' model={'a': ['accept'], 'b': ['accept'], 't': []}
+   base-t     0 ''
+   base       0 'mine other'
+   base-api   0 'mine other'
+   trial-t    0 ''
+   trial      0 'mine other'
+   trial-api  0 'mine other'
+## cross-embed  a='z' b='z' model={'a': ['accept'], 'b': ['accept'], 't': []}
+   base-t     0 ''
+   base       0 'z'
+   base-api   0 'z'
+   trial-t    0 ''
+   trial      0 'z'
+   trial-api  0 'z'
+## cross-field-default  a='q' b='q' model={'a': ['accept'], 'b': ['accept'], 't': []}
+   base-t     0 ''
+   base       0 'q'
+   base-api   0 'q'
+   trial-t    0 ''
+   trial      0 'q'
+   trial-api  0 'q'
+## cross-init-default  a='q' b='q' model={'a': ['accept'], 'b': ['accept'], 't': []}
+   base-t     0 ''
+   base       0 '1'
+   base-api   0 '1'
+   trial-t    0 ''
+   trial      0 '1'
+   trial-api  0 '1'
+## cross-typearg  a='q' b='q' model={'a': ['accept'], 'b': ['accept'], 't': []}
+   base-t     0 ''
+   base       0 'q'
+   base-api   0 'q'
+   trial-t    0 ''
+   trial      0 'q'
+   trial-api  0 'q'
+## cross-generic-is  a='true' b='true' model={'a': ['accept'], 'b': ['accept'], 't': []}
+   base-t     0 ''
+   base       0 'true'
+   base-api   0 'true'
+   trial-t    0 ''
+   trial      0 'true'
+   trial-api  0 'true'
+## cross-iface-param  a='true' b='true' model={'a': ['accept'], 'b': ['accept'], 't': []}
+   base-t     0 ''
+   base       0 'false'
+   base-api   0 'false'
+   trial-t    0 ''
+   trial      0 'false'
+   trial-api  0 'false'
+## cross-iface-constraint  a='q' b='q' model={'a': ['accept'], 'b': ['accept'], 't': []}
+   base-t     0 ''
+   base       0 'q'
+   base-api   0 'q'
+   trial-t    0 ''
+   trial      0 'q'
+   trial-api  0 'q'
+## cross-thunk  a='q' b='q' model={'a': ['accept'], 'b': ['accept'], 't': []}
+   base-t     0 ''
+   base       0 'q'
+   base-api   0 'q'
+   trial-t    0 ''
+   trial      0 'q'
+   trial-api  0 'q'
+## host-no-import  a='host' b='host' model={'a': ['accept'], 'b': ['accept'], 't': []}
+   base-api   0 'host'
+   trial-api  0 'host'
+## host-import  a='host' b='host' model={'a': ['accept'], 'b': ['accept'], 't': []}
+   base-api   0 'host'
+   trial-api  0 'host'
+## host-both  a='!conflict' b='!conflict' model={'a': ['conflict'], 'b': ['conflict'], 't': []}
+   base-api   0 '1'
+   trial-api  0 '1'
+## host-alias-then-import  a='host' b='host' model={'a': ['accept'], 'b': ['accept'], 't': []}
+   base-api   0 '1'
+   trial-api  0 'host'
+## host-use-then-alias  a='!conflict' b='!conflict' model={'a': ['conflict'], 'b': ['position', 'conflict'], 't': []}
+   base-api   0 '1'
+   trial-api  0 'host'
+## version-chdir  a='1' b='!position' model={'a': ['accept'], 'b': ['position'], 't': []}
+   base-t     0 ''
+   base       0 'zz'
+   base-api   0 'zz'
+   trial-t    0 ''
+   trial      0 'zz'
+   trial-api  0 'zz'
+## version-chdir-init  a='1' b='1' model={'a': ['accept'], 'b': ['accept'], 't': []}
+   base-t     0 ''
+   base       0 'zz'
+   base-api   0 'zz'
+   trial-t    0 ''
+   trial      0 'zz'
+   trial-api  0 'zz'
+## version-write  a='!version' b='!position' model={'a': ['accept'], 'b': ['position'], 't': []}
+   base-t     0 ''
+   base       0 'zz'
+   base-api   0 'zz'
+   trial-t    0 ''
+   trial      0 'zz'
+   trial-api  0 'zz'
+## version-write-init  a='!version' b='!version' model={'a': ['accept'], 'b': ['accept'], 't': []}
+   base-t     0 ''
+   base       0 'zz'
+   base-api   0 'zz'
+   trial-t    0 ''
+   trial      0 'zz'
+   trial-api  0 'zz'
+## write-new  a='!missing' b='!position' model={'a': ['missing', 'unknown'], 'b': ['position', 'missing', 'unknown'], 't': []}
+   base-t     1 '' Type Error: main.les:3: module file not found: 'g.les' or 'g/module.les' at col 1
+   base       1 '' Type Error: main.les:3: module file not found: 'g.les' or 'g/module.les' at col 1
+   base-api   0 'zz'
+   trial-t    1 '' Type Error: main.les:3: module file not found: 'g.les' or 'g/module.les' at col 1
+   trial      1 '' Type Error: main.les:3: module file not found: 'g.les' or 'g/module.les' at col 1
+   trial-api  0 'zz'
+## session-review-0  a='!conflict' b='!conflict' model={'a': ['conflict'], 'b': ['conflict'], 't': []}
+   base-api   0 'b/x <loader calls: ["a/x" "b/x"]>'
+   trial-api  0 'b/x <loader calls: ["a/x" "b/x"]>'
+## session-review-6  a='!conflict' b='!conflict' model={'a': ['conflict'], 'b': ['conflict'], 't': []}
+   base-api   0 'b/x <loader calls: ["a/x" "b/x"]>'
+   trial-api  0 'a/x <loader calls: ["a/x" "b/x"]>'
+## session-same-again  a='[x]ss' b='[x]ss' model={'a': ['accept'], 'b': ['accept'], 't': []}
+   base-api   0 '[x]ss'
+   trial-api  0 '[x]ss'
+## session-new-module  a='[a]1[b]2' b='[a]1[b]2' model={'a': ['accept'], 'b': ['accept'], 't': []}
+   base-api   0 '[a]1[b]2'
+   trial-api  0 '[a]1[b]2'
+## session-mid  a='[a]1[b]2' b='!position' model={'a': ['accept'], 'b': ['position'], 't': []}
+   base-api   0 '[a]1[b]2'
+   trial-api  0 '[a]1[b]2'
+## session-forward  a='[b]2' b='[b]2' model={'a': ['unknown'], 'b': ['unknown'], 't': []}
+   base-api   0 '[b]2'
+   trial-api  0 '[b]2'
+## session-builtin-flip  a='!conflict' b='!conflict' model={'a': ['conflict'], 'b': ['conflict'], 't': []}
+   base-api   0 'mine'
+   trial-api  0 'mine'
+## session-independent  a='!conflict' b='!conflict' model={'a': ['conflict'], 'b': ['conflict'], 't': []}
+   base-api   0 '[p]p[q]q'
+   trial-api  0 '[p]p[q]q'
+## session-fail-after-import  a='!conflict' b='!conflict' model={'a': ['conflict'], 'b': ['conflict'], 't': []}
+   base-api   1 '[p]<input 1 error: 1.les:2: division by zero at col 9>[q]q'
+   trial-api  1 '[p]<input 1 error: 1.les:2: division by zero at col 9>[q]q'
+## session-fail-same-again  a='[p]<input 1 error>p' b='[p]<input 1 error>p' model={'a': ['accept'], 'b': ['accept'], 't': []}
+   base-api   1 '[p]<input 1 error: 1.les:2: division by zero at col 9>p'
+   trial-api  1 '[p]<input 1 error: 1.les:2: division by zero at col 9>p'
+## session-fail-builtin  a='!conflict' b='!conflict' model={'a': ['conflict'], 'b': ['conflict'], 't': []}
+   base-api   1 '<input 1 error: 1.les:1: division by zero at col 9>1'
+   trial-api  1 '<input 1 error: 1.les:1: division by zero at col 9>1'
+## session-failed-import  a='<input 1 error>[x]s' b='<input 1 error>[x]s' model={'a': ['missing'], 'b': ['missing'], 't': []}
+   base-api   1 "<input 1 error: 1.les:1: failed to import module 'nox': module file not found: 'nox.les' or 'nox/module.les' at col 1>[x]s"
+   trial-api  1 "<input 1 error: 1.les:1: failed to import module 'nox': module file not found: 'nox.les' or 'nox/module.les' at col 1>[x]s"
+## loader-calls  a='xx' b='xx' model={'a': ['accept'], 'b': ['accept'], 't': []}
+   base-api   0 'xx <loader calls: ["x"]>'
+   trial-api  0 'xx <loader calls: ["x"]>'
+## loader-spelling  a='!conflict' b='!conflict' model={'a': ['conflict'], 'b': ['conflict'], 't': []}
+   base-api   0 './x <loader calls: ["x" "./x"]>'
+   trial-api  0 'x <loader calls: ["x" "./x"]>'
+## loader-spelling-as  a='x./x' b='x./x' model={'a': ['accept'], 'b': ['accept'], 't': []}
+   base-api   0 './x./x <loader calls: ["x" "./x"]>'
+   trial-api  0 'x./x <loader calls: ["x" "./x"]>'
+## loader-tail  a='p/foo foo' b='p/foo foo' model={'a': ['accept'], 'b': ['accept'], 't': []}
+   base-api   0 'p/foo p/foo <loader calls: ["p/foo"]>'
+   trial-api  0 'p/foo foo <loader calls: ["p/foo" "foo"]>'

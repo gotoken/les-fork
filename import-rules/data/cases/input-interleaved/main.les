@@ -1,0 +1,4 @@
+import a
+n = gets()!
+import b
+print "main=", n, " b=", b::V()

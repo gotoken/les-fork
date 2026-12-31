@@ -1,0 +1,4 @@
+import x
+import "./x"
+import "a/../x" as x
+print x::V()

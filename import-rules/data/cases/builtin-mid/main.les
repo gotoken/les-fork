@@ -1,0 +1,4 @@
+n = 1
+print math::Abs(-n)
+import math
+print math::Abs(-n)

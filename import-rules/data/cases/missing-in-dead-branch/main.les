@@ -1,0 +1,3 @@
+if false:
+    import nox
+print "ok"

@@ -1,0 +1,3 @@
+import other as lz
+import lz as q
+print lz::V()

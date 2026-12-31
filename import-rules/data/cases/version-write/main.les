@@ -1,0 +1,5 @@
+import fs
+fs::WriteFile("g.les", "def V() -> String: \"zz\"\n")!
+import g
+n: Int = g::V()
+print n

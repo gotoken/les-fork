@@ -1,0 +1,3 @@
+import math as json
+import json as j
+print j::Stringify([1])!

@@ -1,0 +1,6 @@
+match 1:
+    case Int:
+        import x
+        print x::V()
+    case _:
+        print "no"

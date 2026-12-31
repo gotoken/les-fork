@@ -1,0 +1,5 @@
+import "a/x"
+struct Box:
+    v: Int
+    def init(self, v: Int = x::V()):
+        self.v = v

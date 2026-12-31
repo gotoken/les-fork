@@ -1,0 +1,8 @@
+import "a/x"
+interface I:
+    def Get(self): x::T
+struct S:
+    P: Int
+    def Get(self) -> x::T: x::Mk()
+def F[U: I](v: U) -> String: v.Get().P
+def Make(): S(P: 1)

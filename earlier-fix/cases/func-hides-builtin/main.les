@@ -1,0 +1,4 @@
+def f() -> Int:
+    import "a/x" as json
+    json::V()
+print f(), json::Stringify([1])!

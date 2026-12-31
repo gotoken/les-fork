@@ -1,0 +1,4 @@
+import a
+import g
+n: Int = g::V()
+print n

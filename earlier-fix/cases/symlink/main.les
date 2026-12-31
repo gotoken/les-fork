@@ -1,0 +1,3 @@
+import x as p
+import y as q
+print p::V(), q::V(), y::V()

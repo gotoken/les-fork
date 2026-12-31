@@ -1,0 +1,5 @@
+def f() -> Int:
+    import "a/x" as m
+    m::V()
+print f()
+print m::V()

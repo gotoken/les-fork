@@ -1,0 +1,4 @@
+import x as p
+import y as q
+v: q::T = p::Mk()
+print v is q::T, v is p::T

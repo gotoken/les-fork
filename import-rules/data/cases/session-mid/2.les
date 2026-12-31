@@ -1,0 +1,3 @@
+print a::V()
+import b
+print b::V()

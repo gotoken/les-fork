@@ -1,0 +1,2 @@
+print "[init b/x]"
+def V() -> Float: 2.5

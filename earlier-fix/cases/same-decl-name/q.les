@@ -1,0 +1,2 @@
+module z
+def V() -> String: "s"

@@ -1,0 +1,4 @@
+struct S:
+    P: Int
+import a
+print a::V()

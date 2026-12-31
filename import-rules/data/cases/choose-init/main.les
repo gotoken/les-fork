@@ -1,0 +1,6 @@
+debug = false
+if debug:
+    import x as db
+else:
+    import "p/x" as db
+print db::V()

@@ -1,0 +1,4 @@
+import u
+print u::G()
+import "a/x" as x
+print u::G()

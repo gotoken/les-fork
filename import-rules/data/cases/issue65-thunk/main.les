@@ -1,0 +1,5 @@
+import x
+p = (x::V(), 0)
+import "a/x" as x
+s: String = p[0]
+print s

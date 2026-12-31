@@ -1,0 +1,3 @@
+import host
+import "a/h" as host
+def G(): host::V

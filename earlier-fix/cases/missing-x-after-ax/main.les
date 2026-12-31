@@ -1,0 +1,3 @@
+import "a/x" as m
+import x
+print x::V()

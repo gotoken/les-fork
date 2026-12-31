@@ -1,0 +1,2 @@
+import "a/m" as m
+print m::G()

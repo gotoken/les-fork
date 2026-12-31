@@ -1,0 +1,4 @@
+import u
+import w
+import "./x" as x
+print u::G(), w::G(), x::V()

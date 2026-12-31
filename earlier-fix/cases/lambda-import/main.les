@@ -1,0 +1,6 @@
+import x
+g = ||:
+    import "a/x" as x
+    x::V()
+n: String = x::V()
+print n, g()
