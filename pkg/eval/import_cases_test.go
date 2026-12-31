@@ -137,9 +137,6 @@ var importCases = append([]importCase{
 	{name: "use before import in a module", src: "import u\nprint u::G()\n", files: map[string]string{"u.les": "def G(): x::V()\nimport x\n"}, err: "u.les:2: module 'x' is used at u.les:1, before its import at col 1"},
 }, earlyUseCases()...)
 
-// Raised to runModes once the type checker applies the rules too.
-var importModes = runModes[1:]
-
 // earlyUseCases puts a use of x:: in every kind of place before the import. It
 // counts as a use there, even in code that never runs.
 func earlyUseCases() (cases []importCase) {
@@ -215,7 +212,7 @@ func makeLinks(t *testing.T, links map[string]string) bool {
 
 func TestImportRules(t *testing.T) {
 	for _, tc := range importCases {
-		for _, mode := range importModes {
+		for _, mode := range runModes {
 			t.Run(tc.name+"/"+mode.name, func(t *testing.T) {
 				if !tc.setup(t) {
 					t.Skip("symbolic links are not available")

@@ -220,10 +220,28 @@ def helper(x: Int) -> Int:
 - **Module Resolution Order & Bundled Standard Library (`std/`)**:
   1. **Go built-in modules** (`io`, `bufio`, `time`, `rand`, `os`, `fs`, `path`, `term`, `signal`, `strings`, `bytes`, `math`, `unicode`, `json`): highest priority, immutable.
   2. **Bundled Les standard library (`std/` prefix)**: embedded into the binary via `//go:embed` (e.g., `import "std/yaml" as yaml`). Explicit `import` is required. Modules inside `std/` execute with a restricted stdlib-only loader and cannot import files from the caller's script directory.
-  3. **Local script modules**: resolved relative to the script's `baseDir` as `<path>.les`, `<path>/module.les`, or `<path>/main.les`.
-- **Alias Binding**:
-  - When `as <alias>` is given (e.g., `import "std/yaml" as y`), the module is bound to `<alias>` without automatically claiming the module's declared canonical name (`yaml`).
-  - When `as` is omitted on a path import (e.g., `import "std/yaml"` or `import "utils/math"`), the module's declared name (or path basename) is bound.
+  3. **Local script modules**: resolved relative to the script's `baseDir` as `<path>.les`, `<path>/module.les`, or `<path>/main.les`. `baseDir` is fixed when the program starts; `os::Chdir` does not change it.
+- **Import Rules**: checked before the program runs; with `EvalProgram`, an imported file is checked when it is loaded. `les -c` checks only the first rule.
+  1. An import is written only at the top level of a file, not inside `if`, `for`, a function, a method, a lambda or a `match` case. It may follow other statements, and the module is initialized there.
+  2. Within one file a name stands for one module. The same module may be imported again and under several names; it is initialized once.
+  3. With `as <alias>` only the alias is introduced, not the path or the declared name (`import "std/yaml" as y` introduces `y`, not `yaml`). Without `as`, the path (when usable as a name) and the module's name are introduced: its `module` declaration, or else the last path element.
+  4. A name is not used before the import that introduces it, also inside a function body, a type annotation or a branch that does not run.
+  5. Built-in modules and modules registered from Go need no import. An import may give such a name to another module only if the file has not used it before.
+
+  ```python
+  import "app/db"
+  def Load(): db::Open()
+  import "test/db"
+  # main.les:3: 'db' already names module "app/db" imported at main.les:1; use 'as' to give "test/db" another name at col 1
+  ```
+
+  For programs embedding Les, all inputs given to one `Evaluator` or `Inferencer` count as one file.
+- **Migrating from earlier behavior**:
+  - To use two modules under one name, give them two aliases.
+  - Move an import in a function to the top level; the module is then initialized earlier.
+  - Instead of choosing an import with `if`, import both and choose a member: `V = debug ? fake::V : real::V`. Both modules are initialized. To initialize only the chosen one, move its side effects into an exported function; there is no other equivalent.
+  - After `import x as m`, write `m::`, or also `import x`.
+  - Two kinds of import change values without a diagnostic. After `import "a/x"`, `import x as m` now loads `x`, so `m::` means `x` (it was `a/x`). After `import "a/y"` and `import q as q`, where `q` declares `module y`, `y::` means `a/y` (it was `q`).
 - **Module Path Security**:
   - Both `std/` and local imports reject empty paths, null bytes, backslashes (`\`), colons (`:`), leading/trailing slashes, empty segments, `.`, and `..`.
   - Local imports also resolve symlinks and reject any target that escapes `baseDir`.

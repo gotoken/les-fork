@@ -2148,6 +2148,7 @@ type ModuleType struct {
 	Name    string
 	Exports map[string]Type // values/functions/constructors accessible via mod::Member
 	Types   map[string]Type // types accessible via mod::Type in type annotations
+	id      string          // canonical path of the file it was loaded from
 }
 
 func (m *ModuleType) String() string { return "Module<" + m.Name + ">" }

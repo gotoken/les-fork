@@ -134,7 +134,7 @@ les - arg1 arg2 < script.les
 # Run an inline script (one-liner)
 les -e "x = 10; y = 20; print x + y"
 
-# Check syntax only (-c)
+# Check syntax and the placement of imports only (-c)
 les -c script.les
 les -c -e "x = 10; y = 20"
 les -c < script.les
@@ -157,7 +157,7 @@ les - arg1 arg2 < script.les
 | Option | Description |
 |---|---|
 | `-v` | Display version and platform information, then exit. |
-| `-c` | Check syntax only without type checking or execution. |
+| `-c` | Check syntax and the placement of imports only, without type checking or execution. |
 | `-t` | Check syntax and static types (including resolving and verifying imported modules) without execution. |
 | `-e <code>` | Evaluate the inline script string directly. |
 

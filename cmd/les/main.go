@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"les/pkg/eval"
+	"les/pkg/imports"
 	"les/pkg/lexer"
 	"les/pkg/parser"
 	"les/pkg/types"
@@ -59,6 +60,12 @@ func runPipeline(codeBytes []byte, filename string, baseDir string, scriptArgs [
 	if len(p.Errors()) > 0 {
 		for _, parseErr := range p.Errors() {
 			fmt.Fprintf(os.Stderr, "Syntax Error: %s\n", parseErr)
+		}
+		return errors.New("syntax error")
+	}
+	if placeErrs := imports.CheckPlacement(prog); len(placeErrs) > 0 {
+		for _, placeErr := range placeErrs {
+			fmt.Fprintf(os.Stderr, "Syntax Error: %v\n", placeErr)
 		}
 		return errors.New("syntax error")
 	}
@@ -111,7 +118,7 @@ func runPipeline(codeBytes []byte, filename string, baseDir string, scriptArgs [
 
 func main() {
 	showVersion := flag.Bool("v", false, "display version and exit")
-	syntaxOnly := flag.Bool("c", false, "check syntax only")
+	syntaxOnly := flag.Bool("c", false, "check syntax and the placement of imports only")
 	typeOnly := flag.Bool("t", false, "check syntax and types only")
 	inlineCode := flag.String("e", "", "evaluate inline script")
 
@@ -121,7 +128,7 @@ func main() {
 		fmt.Println("       les [options] -e <code> [args...]")
 		fmt.Println("Options:")
 		fmt.Println("  -v         display version and exit")
-		fmt.Println("  -c         check syntax only")
+		fmt.Println("  -c         check syntax and the placement of imports only")
 		fmt.Println("  -t         check syntax and types only")
 		fmt.Println("  -e <code>  evaluate inline script")
 	}

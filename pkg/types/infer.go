@@ -2,11 +2,12 @@ package types
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 
 	"les/pkg/ast"
+	"les/pkg/imports"
 	"les/pkg/typeid"
-	"les/stdlib"
 )
 
 func removeNilFromType(t Type) Type {
@@ -514,7 +515,9 @@ type Inferencer struct {
 	nextVarID    int
 	scope        *Scope
 	modules           map[string]*ModuleType
-	registeredModules map[string]bool
+	registeredModules map[string]*ModuleType
+	importTable       *imports.Table
+	loadedImports     map[*ast.ImportStmt]loadedImport
 	moduleLoader      func(path string) (*ModuleType, error)
 	stdlibLoader      *FileModuleLoader
 	ExprTypes    map[ast.Expr]Type
@@ -823,7 +826,7 @@ func NewInferencer() *Inferencer {
 		nextVarID:      0,
 		scope:             fileScope,
 		modules:           make(map[string]*ModuleType),
-		registeredModules: make(map[string]bool),
+		registeredModules: make(map[string]*ModuleType),
 		ExprTypes:      make(map[ast.Expr]Type),
 		StmtTypes:      make(map[ast.Stmt]Type),
 		CallTypeArgs:   make(map[ast.Expr][]Type),
@@ -836,6 +839,7 @@ func NewInferencer() *Inferencer {
 	for name, factory := range builtinModuleFactories {
 		inf.modules[name] = factory(name)
 	}
+	inf.importTable = imports.NewTable(inf.isBuiltinModule)
 	return inf
 }
 
@@ -1054,9 +1058,9 @@ func (inf *Inferencer) SetModuleLoader(loader func(path string) (*ModuleType, er
 func (inf *Inferencer) RegisterModule(name string, mod *ModuleType) {
 	inf.modules[name] = mod
 	if inf.registeredModules == nil {
-		inf.registeredModules = make(map[string]bool)
+		inf.registeredModules = make(map[string]*ModuleType)
 	}
-	inf.registeredModules[name] = true
+	inf.registeredModules[name] = mod
 }
 
 func (inf *Inferencer) Scope() *Scope {
@@ -1565,11 +1569,26 @@ func (inf *Inferencer) InferProgram(prog *ast.Program) error {
 	if prog.Filename != "" {
 		inf.filename = prog.Filename
 	}
+	// The unchecked evaluator checks the imports itself, and keeps what this
+	// inference finds before its first error.
+	modules, table := inf.modules, inf.importTable
+	if !inf.legacyEvaluation {
+		defer func() { inf.loadedImports = nil }()
+		var err error
+		if table, err = inf.checkImports(prog); err != nil {
+			return err
+		}
+		inf.modules = maps.Clone(modules)
+	}
 	for _, stmt := range prog.Body {
 		if err := inf.inferStmt(stmt); err != nil {
+			if !inf.legacyEvaluation {
+				inf.modules = modules // a rejected input introduces no names
+			}
 			return inf.nodeErr(stmt, "%s", err.Error())
 		}
 	}
+	inf.importTable = table
 	if inf.PatternTypes != nil && !inf.legacyEvaluation {
 		inf.checkedProgram = prog
 	}
@@ -2849,47 +2868,15 @@ func (inf *Inferencer) inferOtherStmt(stmt ast.Stmt) error {
 		return nil
 
 	case *ast.ImportStmt:
-		if inf.registeredModules[s.Path] {
-			mod := inf.modules[s.Path]
-			if s.Alias != "" && mod != nil {
-				inf.modules[s.Alias] = mod
-			}
-			return nil
+		loaded, ok := inf.loadedImports[s]
+		if !ok {
+			loaded = inf.loadImport(s)
 		}
-		if factory, ok := builtinModuleFactories[s.Path]; ok {
-			alias := s.Alias
-			if alias == "" {
-				alias = s.Path
-			}
-			mod := factory(alias)
-			inf.modules[alias] = mod
-			inf.modules[s.Path] = mod
-		} else {
-			loader := inf.moduleLoader
-			if loader == nil && stdlib.IsStdlibPath(s.Path) {
-				if inf.stdlibLoader == nil {
-					inf.stdlibLoader = NewStdlibModuleLoader()
-					if inf.legacyEvaluation {
-						inf.stdlibLoader.UseLegacyEvaluation()
-					}
-				}
-				loader = inf.stdlibLoader.Load
-			}
-			if loader != nil {
-				mod, err := loader(s.Path)
-				if err != nil {
-					return err
-				}
-				if s.Alias != "" {
-					inf.modules[s.Alias] = mod
-				}
-				if s.Path != "" {
-					inf.modules[s.Path] = mod
-				}
-				if mod != nil && mod.Name != "" && (s.Alias == "" || s.Alias == s.Path) {
-					inf.modules[mod.Name] = mod
-				}
-			}
+		if loaded.err != nil || loaded.mod == nil {
+			return loaded.err
+		}
+		for _, name := range imports.Names(s, loaded.target.Name) {
+			inf.modules[name] = loaded.mod
 		}
 		return nil
 	case *ast.ModuleDecl:

@@ -13,6 +13,7 @@ import (
 
 	"les/pkg/lexer"
 	"les/pkg/parser"
+	"les/pkg/types"
 )
 
 // Inputs given one by one to one Evaluator. want is the output, with each
@@ -203,8 +204,19 @@ func splits(t *testing.T, src string) (plans [][]string) {
 }
 
 // Where a program is cut into inputs, and the blank lines before them, do not
-// change what it prints or which rule it breaks.
+// change what it prints or which rule it breaks, for EvalProgram and for
+// InferProgram.
 func TestImportRulesSplitIntoInputs(t *testing.T) {
+	// record keeps the first diagnostic, without positions in main.les.
+	record := func(first *string, err error) {
+		if err != nil && *first == "" {
+			*first = mainPosition.ReplaceAllString(err.Error(), "@")
+		}
+	}
+	// An input that already fails on the missing name is rejected too.
+	sameRejection := func(got, want string) bool {
+		return got == want || ruleDiagnostic.MatchString(want) && missingName.MatchString(got)
+	}
 	for _, tc := range importCases {
 		t.Run(tc.name, func(t *testing.T) {
 			run := func(inputs []string) (string, string) {
@@ -219,12 +231,7 @@ func TestImportRulesSplitIntoInputs(t *testing.T) {
 				var first string
 				for _, src := range inputs {
 					_, err := ev.EvalProgram(parseMain(t, src))
-					if err == nil {
-						continue
-					}
-					if first == "" {
-						first = mainPosition.ReplaceAllString(err.Error(), "@")
-					}
+					record(&first, err)
 					var exit *ExitError
 					if errors.As(err, &exit) {
 						break
@@ -232,18 +239,46 @@ func TestImportRulesSplitIntoInputs(t *testing.T) {
 				}
 				return out.String(), first
 			}
+			infer := func(inputs []string) (first string) {
+				if !tc.setup(t) {
+					t.Skip("symbolic links are not available")
+				}
+				inf := types.NewInferencer()
+				inf.SetModuleLoader(types.NewFileModuleLoader(".").Load)
+				for _, src := range inputs {
+					record(&first, inf.InferProgram(parseMain(t, src)))
+				}
+				return first
+			}
 			plans := splits(t, tc.src)
 			if plans == nil {
 				return
 			}
 			out, diag := run([]string{tc.src})
+			checked := infer([]string{tc.src})
 			for _, inputs := range plans {
 				o, d := run(inputs)
-				same := d == diag && (diag != "" && tc.err != "" || o == out)
-				// An input that already fails on the missing name is rejected too.
-				if !same && !(ruleDiagnostic.MatchString(diag) && missingName.MatchString(d)) {
-					t.Errorf("inputs %q\n got %q %q\nwant %q %q", inputs, o, d, out, diag)
+				if !sameRejection(d, diag) || diag == "" && o != out {
+					t.Errorf("EvalProgram, inputs %q\n got %q %q\nwant %q %q", inputs, o, d, out, diag)
 				}
+				if d := infer(inputs); !sameRejection(d, checked) {
+					t.Errorf("InferProgram, inputs %q\n got %q\nwant %q", inputs, d, checked)
+				}
+			}
+		})
+	}
+}
+
+// A module file rewritten after the check is still bound by the rules when it
+// is loaded, and the diagnostic names the file.
+func TestImportRulesAtRunTime(t *testing.T) {
+	const src = "import x\nimport fs\nfs::WriteFile(\"g.les\", \"module x\\n\")!\nimport g\n"
+	for _, mode := range runModes {
+		t.Run(mode.name, func(t *testing.T) {
+			writeFiles(t, map[string]string{"x.les": "V = 1\n", "g.les": "V = 2\n"})
+			_, err := runFiles(t, src, "", mode.checked)
+			if err == nil || !strings.Contains(err.Error(), "main.les:4: 'x' already names module") {
+				t.Fatalf("error %v", err)
 			}
 		})
 	}

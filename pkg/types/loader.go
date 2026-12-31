@@ -359,6 +359,7 @@ func (fml *FileModuleLoader) Load(modPath string) (*ModuleType, error) {
 		Name:    modName,
 		Exports: exports,
 		Types:   typesMap,
+		id:      canonicalKey,
 	}
 
 	fml.byCanonical[canonicalKey] = modVal

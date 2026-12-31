@@ -45,7 +45,9 @@ switch. Both alternatives use the same evidence transport.
 
 The existing `EvalProgram` entry point is best-effort unchecked execution:
 without a supplied inferencer, it performs the original internal inference and
-ignores inference errors. `SetInferencer` and `SetExprTypes` do not opt in to
+ignores inference errors. Violations of the import rules are not ignored: the
+program is rejected before it runs, and all inputs given to one evaluator count
+as one file. `SetInferencer` and `SetExprTypes` do not opt in to
 new nominal matching. They retain the legacy evaluation path; externally
 provided types can themselves reflect changed checker rules.
 
