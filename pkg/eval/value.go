@@ -536,10 +536,10 @@ func (t *TupleValue) Inspect() string {
 
 func (t *TupleValue) String() string {
 	visited := make(map[any]bool)
-	return t.stringWithVisited(visited, 0)
+	return t.stringWithVisited(visited, 0, false)
 }
 
-func (t *TupleValue) stringWithVisited(visited map[any]bool, depth int) string {
+func (t *TupleValue) stringWithVisited(visited map[any]bool, depth int, peek bool) string {
 	if visited[t] || depth > maxInspectDepth {
 		return "(...)"
 	}
@@ -552,16 +552,7 @@ func (t *TupleValue) stringWithVisited(visited map[any]bool, depth int) string {
 		if i > 0 {
 			sb.WriteString(", ")
 		}
-		val := Force(el)
-		if innerT, ok := val.(*TupleValue); ok {
-			sb.WriteString(innerT.stringWithVisited(visited, depth+1))
-		} else if innerD, ok := val.(*DictValue); ok {
-			sb.WriteString(innerD.stringWithVisited(visited, depth+1))
-		} else if innerS, ok := val.(*StructInstance); ok {
-			sb.WriteString(innerS.stringWithVisited(visited, depth+1))
-		} else {
-			sb.WriteString(val.String())
-		}
+		sb.WriteString(stringElement(el, visited, depth+1, peek))
 	}
 	if t.IsVariadic {
 		if len(t.Elements) > 0 {
@@ -574,6 +565,30 @@ func (t *TupleValue) stringWithVisited(visited map[any]bool, depth int) string {
 	}
 	sb.WriteString(")")
 	return sb.String()
+}
+
+// stringElement renders v, found at the given depth inside a container, for the
+// String methods. With peek nothing is evaluated: see diagString.
+func stringElement(v Value, visited map[any]bool, depth int, peek bool) string {
+	if !peek {
+		v = Force(v)
+	} else if evaluated, ok := PeekEvaluated(v); ok {
+		v = evaluated
+	} else {
+		return "<thunk>"
+	}
+	switch val := v.(type) {
+	case nil:
+		return "<nil>"
+	case *TupleValue:
+		return val.stringWithVisited(visited, depth, peek)
+	case *DictValue:
+		return val.stringWithVisited(visited, depth, peek)
+	case *StructInstance:
+		return val.stringWithVisited(visited, depth, peek)
+	default:
+		return val.String()
+	}
 }
 
 // DictKey uniquely identifies a dictionary key while strictly preserving its type and value.
@@ -980,10 +995,10 @@ func (d *DictValue) Inspect() string {
 
 func (d *DictValue) String() string {
 	visited := make(map[any]bool)
-	return d.stringWithVisited(visited, 0)
+	return d.stringWithVisited(visited, 0, false)
 }
 
-func (d *DictValue) stringWithVisited(visited map[any]bool, depth int) string {
+func (d *DictValue) stringWithVisited(visited map[any]bool, depth int, peek bool) string {
 	if visited[d] || depth > maxInspectDepth {
 		return "{...}"
 	}
@@ -1002,6 +1017,9 @@ func (d *DictValue) stringWithVisited(visited map[any]bool, depth int) string {
 		if e.keyVal != nil {
 			if _, isStr := e.keyVal.(StringValue); isStr {
 				kStr = fmt.Sprintf("%q", e.keyVal.String())
+			} else if peek {
+				// Not String, which would call a user Inspect in the key.
+				kStr = diagString(e.keyVal)
 			} else {
 				kStr = e.keyVal.String()
 			}
@@ -1012,17 +1030,7 @@ func (d *DictValue) stringWithVisited(visited map[any]bool, depth int) string {
 				kStr = e.key.Key
 			}
 		}
-		v := Force(e.val)
-		var vStr string
-		if innerT, ok := v.(*TupleValue); ok {
-			vStr = innerT.stringWithVisited(visited, depth+1)
-		} else if innerD, ok := v.(*DictValue); ok {
-			vStr = innerD.stringWithVisited(visited, depth+1)
-		} else if innerS, ok := v.(*StructInstance); ok {
-			vStr = innerS.stringWithVisited(visited, depth+1)
-		} else {
-			vStr = v.String()
-		}
+		vStr := stringElement(e.val, visited, depth+1, peek)
 		sb.WriteString(fmt.Sprintf("%s: %s", kStr, vStr))
 	}
 	sb.WriteString("}")
@@ -1084,6 +1092,7 @@ type StructDefValue struct {
 	Env             *Environment
 	StructType      any // Inferred *types.StructType
 	Origin          *StructDefValue
+	isSimpleError   bool // the built-in error struct, not one defined in Les
 }
 
 func (s *StructDefValue) String() string {
@@ -1128,17 +1137,21 @@ func (si *StructInstance) Inspect() string {
 
 func (si *StructInstance) String() string {
 	visited := make(map[any]bool)
-	return si.stringWithVisited(visited, 0)
+	return si.stringWithVisited(visited, 0, false)
 }
 
-func (si *StructInstance) stringWithVisited(visited map[any]bool, depth int) string {
+func (si *StructInstance) stringWithVisited(visited map[any]bool, depth int, peek bool) string {
 	if visited[si] || depth > maxInspectDepth {
 		return fmt.Sprintf("%s(...)", si.Def.Name)
 	}
 	visited[si] = true
 	defer delete(visited, si)
 
-	if m, err := si.LookupMember("Inspect"); err == nil {
+	if peek {
+		if s, ok := si.diagInspect(); ok {
+			return s
+		}
+	} else if m, err := si.LookupMember("Inspect"); err == nil {
 		forced := Force(m)
 		if fn, isClosure := forced.(*Closure); isClosure {
 			if res, err := fn.Env.invokeClosure(fn, nil); err == nil {
@@ -1160,18 +1173,7 @@ func (si *StructInstance) stringWithVisited(visited map[any]bool, depth int) str
 		}
 		val := si.Fields[fName]
 		if val != nil {
-			fVal := Force(val)
-			var fStr string
-			if innerT, ok := fVal.(*TupleValue); ok {
-				fStr = innerT.stringWithVisited(visited, depth+1)
-			} else if innerD, ok := fVal.(*DictValue); ok {
-				fStr = innerD.stringWithVisited(visited, depth+1)
-			} else if innerS, ok := fVal.(*StructInstance); ok {
-				fStr = innerS.stringWithVisited(visited, depth+1)
-			} else {
-				fStr = fVal.String()
-			}
-			sb.WriteString(fmt.Sprintf("%s: %s", fName, fStr))
+			sb.WriteString(fmt.Sprintf("%s: %s", fName, stringElement(val, visited, depth+1, peek)))
 		} else {
 			sb.WriteString(fmt.Sprintf("%s: ()", fName))
 		}

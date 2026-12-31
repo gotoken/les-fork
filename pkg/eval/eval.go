@@ -220,7 +220,8 @@ func (ev *Evaluator) initErrorStructDef() {
 				},
 			},
 		},
-		Env: ev.builtinsEnv,
+		Env:           ev.builtinsEnv,
+		isSimpleError: true,
 		StructType: &types.StructType{
 			Name: "SimpleError",
 			Fields: map[string]types.Type{
@@ -4454,7 +4455,7 @@ func evalBinaryWithVisited(op string, left, right Value, visitedPairs map[eqPair
 		}
 	}
 
-	return nil, fmt.Errorf("unsupported binary operation %v %s %v", left, op, right)
+	return nil, fmt.Errorf("unsupported binary operation %s %s %s", diagString(left), op, diagString(right))
 }
 
 func inspectString(s string) string {

@@ -38,7 +38,8 @@ func newSimpleError(env *Environment, msg string) Value {
 				"Inspect": {Name: "Inspect", Body: []ast.Stmt{&ast.ReturnStmt{Value: &ast.BinaryExpr{Op: "+", Left: &ast.StringLit{Value: "Error: "}, Right: &ast.Identifier{Name: "message"}}}}},
 				"Error":   {Name: "Error", Body: []ast.Stmt{&ast.ReturnStmt{Value: &ast.Identifier{Name: "message"}}}},
 			},
-			Env: NewEnvironment(nil),
+			Env:           NewEnvironment(nil),
+			isSimpleError: true,
 			StructType: &types.StructType{
 				Name:       "SimpleError",
 				Fields:     map[string]types.Type{"message": types.TypeString},
