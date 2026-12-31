@@ -516,6 +516,7 @@ type Inferencer struct {
 	modules           map[string]*ModuleType
 	registeredModules map[string]bool
 	moduleLoader      func(path string) (*ModuleType, error)
+	genericBuiltins   map[string]*InterfaceType // shared with the modules of the program
 	stdlibLoader      *FileModuleLoader
 	ExprTypes    map[ast.Expr]Type
 	StmtTypes    map[ast.Stmt]Type
@@ -769,7 +770,35 @@ var BuiltinIndexableIface = &InterfaceType{
 	Embedded: []*InterfaceType{},
 }
 
+// newGenericBuiltins returns copies of the generic built-in interfaces. An
+// interface holds its instantiations, so each program needs its own.
+func newGenericBuiltins() map[string]*InterfaceType {
+	copies := make(map[string]*InterfaceType)
+	// An interface follows those it embeds.
+	for _, b := range []*InterfaceType{BuiltinEquatableIface, BuiltinComparableIface, BuiltinNumericIface, BuiltinIndexableIface} {
+		c := &InterfaceType{Name: b.Name, TypeParams: b.TypeParams, Methods: b.Methods}
+		for _, emb := range b.Embedded {
+			c.Embedded = append(c.Embedded, copies[emb.Name])
+		}
+		copies[b.Name] = c
+	}
+	return copies
+}
+
+// genericBuiltin returns the program's generic built-in interface of that name.
+// Without an Inferencer there is no program, and the interface is a new one.
+func (inf *Inferencer) genericBuiltin(name string) *InterfaceType {
+	if inf == nil {
+		return newGenericBuiltins()[name]
+	}
+	if inf.genericBuiltins == nil {
+		inf.genericBuiltins = newGenericBuiltins()
+	}
+	return inf.genericBuiltins[name]
+}
+
 func NewInferencer() *Inferencer {
+	genericBuiltins := newGenericBuiltins()
 	rootScope := NewScope(nil)
 
 	// Built-in Error interface: Message(): String, Inspect(): String
@@ -779,12 +808,12 @@ func NewInferencer() *Inferencer {
 	_ = rootScope.DeclareType("Show", BuiltinShowIface)
 
 	// Built-in Equatable, Comparable & Numeric interfaces
-	_ = rootScope.DeclareType("Equatable", BuiltinEquatableIface)
-	_ = rootScope.DeclareType("Comparable", BuiltinComparableIface)
-	_ = rootScope.DeclareType("Numeric", BuiltinNumericIface)
+	_ = rootScope.DeclareType("Equatable", genericBuiltins["Equatable"])
+	_ = rootScope.DeclareType("Comparable", genericBuiltins["Comparable"])
+	_ = rootScope.DeclareType("Numeric", genericBuiltins["Numeric"])
 
 	// Built-in Indexable interface
-	_ = rootScope.DeclareType("Indexable", BuiltinIndexableIface)
+	_ = rootScope.DeclareType("Indexable", genericBuiltins["Indexable"])
 
 	// Built-in print: (*args: Show) -> ()
 	_ = rootScope.Declare("print", BuiltinPrintFuncType)
@@ -832,6 +861,7 @@ func NewInferencer() *Inferencer {
 		lambdaParamTypes: make(map[*ast.LambdaExpr][]Type),
 		warnUnknown:      true,
 		warnRedundant:  true,
+		genericBuiltins:   genericBuiltins,
 	}
 	for name, factory := range builtinModuleFactories {
 		inf.modules[name] = factory(name)
@@ -2614,6 +2644,7 @@ func (inf *Inferencer) inferOtherStmt(stmt ast.Stmt) error {
 			Methods:    make(map[string]*FuncType),
 			Embedded:   make([]*InterfaceType, 0),
 		}
+		iface.declTag = newDeclTag()
 
 		// First, collect methods and check for conflicts from embedded interfaces
 		for _, embName := range s.Embedded {
@@ -2843,6 +2874,9 @@ func (inf *Inferencer) inferOtherStmt(stmt ast.Stmt) error {
 		}
 
 		iface.ClearInstCache()
+		if inf.StmtTypes != nil {
+			inf.StmtTypes[s] = iface
+		}
 		if origScope != nil {
 			inf.scope = origScope
 		}
@@ -3858,13 +3892,16 @@ func ParseTypeAnnotWithParams(annot string, typeParams []ast.TypeParam, selfType
 func ParseTypeAnnotWithEnv(annot string, baseInf *Inferencer, extraTypes map[string]Type, selfType ...Type) (Type, error) {
 	var parentScope *Scope
 	var modules map[string]*ModuleType
+	var genericBuiltins map[string]*InterfaceType
 	if baseInf != nil {
 		parentScope = baseInf.scope
 		modules = baseInf.modules
+		genericBuiltins = baseInf.genericBuiltins
 	}
 	inf := &Inferencer{
-		scope:   NewScope(parentScope),
-		modules: modules,
+		scope:           NewScope(parentScope),
+		modules:         modules,
+		genericBuiltins: genericBuiltins,
 	}
 	for name, typ := range extraTypes {
 		_ = inf.scope.DeclareType(name, typ)
@@ -4039,14 +4076,8 @@ func (inf *Inferencer) parseTypeAnnot(annot string) (Type, error) {
 		return BuiltinErrorIface, nil
 	case "Show":
 		return BuiltinShowIface, nil
-	case "Equatable":
-		return BuiltinEquatableIface, nil
-	case "Comparable":
-		return BuiltinComparableIface, nil
-	case "Numeric":
-		return BuiltinNumericIface, nil
-	case "Indexable":
-		return BuiltinIndexableIface, nil
+	case "Equatable", "Comparable", "Numeric", "Indexable":
+		return inf.genericBuiltin(annot), nil
 	}
 
 	// Tuple annotation or grouping: (...) or (Int, ...) or (Int, String) or ((Int) -> String)

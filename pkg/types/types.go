@@ -3,7 +3,9 @@ package types
 import (
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"les/pkg/ast"
 	"les/pkg/typeid"
@@ -551,7 +553,25 @@ type InterfaceType struct {
 	GenericOrigin *InterfaceType
 	Methods       map[string]*FuncType
 	Embedded      []*InterfaceType
-	instCache     map[string]*InterfaceType
+	// declTag tells apart, in the keys of instantiation caches, interfaces of
+	// the same name: each declaration has its own, and so has a specialised
+	// copy, whose methods differ. An instance made by InstantiateInterface has
+	// none and is known by that of GenericOrigin. Interfaces built in Go have
+	// none either and are known by name.
+	declTag   string
+	instCache map[string]*InterfaceType
+}
+
+var declTags atomic.Uint64
+
+func newDeclTag() string {
+	return "#" + strconv.FormatUint(declTags.Add(1), 10) + "::"
+}
+
+// Unchecked returns an interface without methods that selects the same
+// instantiations as i when used as a type argument.
+func (i *InterfaceType) Unchecked() *InterfaceType {
+	return &InterfaceType{Name: i.Name, declTag: i.declTag}
 }
 
 func (i *InterfaceType) ClearInstCache() {
@@ -663,7 +683,7 @@ func substituteReceiverSelf(target *InterfaceType, selfType Type) *InterfaceType
 	if !changed {
 		return target
 	}
-	return &InterfaceType{
+	inst := &InterfaceType{
 		Name:          target.Name,
 		TypeParams:    target.TypeParams,
 		TypeArgs:      newArgs,
@@ -671,6 +691,8 @@ func substituteReceiverSelf(target *InterfaceType, selfType Type) *InterfaceType
 		Methods:       newMethods,
 		Embedded:      newEmbedded,
 	}
+	inst.declTag = newDeclTag()
+	return inst
 }
 
 // ImplementsInterface checks if src type satisfies target interface.
@@ -2004,6 +2026,8 @@ func formatQualifiedType(t Type, ambig map[string]bool, local ...map[string]bool
 	})
 }
 
+// instCacheKey returns the key of typeArgs in an instantiation cache. It tells
+// apart declarations of the same name, unlike the displayed types.
 func instCacheKey(typeArgs []Type) string {
 	parts := make([]string, len(typeArgs))
 	for i, a := range typeArgs {
@@ -2015,24 +2039,40 @@ func instCacheKey(typeArgs []Type) string {
 				return s.DeclModule + "::" + s.Name
 			}
 			return s.Name
-		}, func(p *TypeParamType) string {
-			if p.ParamID.Valid() {
-				return fmt.Sprintf("%q@%d:%d::%s", p.ParamID.Source, p.ParamID.Line, p.ParamID.Col, p.Name)
-			}
-			return p.Name
-		})
+		}, declKeyName)
 	}
 	return strings.Join(parts, ", ")
 }
 
-func formatTypeWith(t Type, structName func(*StructType) string, paramName ...func(*TypeParamType) string) string {
+// declKeyName returns the name of a type parameter or an interface in the keys
+// of instantiation caches. It does not visit methods, so it ends for an
+// interface that refers to itself.
+func declKeyName(t Type) string {
+	switch typ := t.(type) {
+	case *TypeParamType:
+		if typ.ParamID.Valid() {
+			return fmt.Sprintf("%q@%d:%d::%s", typ.ParamID.Source, typ.ParamID.Line, typ.ParamID.Col, typ.Name)
+		}
+		return typ.Name
+	case *InterfaceType:
+		if typ.declTag == "" && typ.GenericOrigin != nil {
+			return typ.GenericOrigin.declTag + typ.Name
+		}
+		return typ.declTag + typ.Name
+	}
+	return t.String()
+}
+
+// formatTypeWith formats t with the names of structs given by structName and,
+// if declName is given, those of type parameters and interfaces by it.
+func formatTypeWith(t Type, structName func(*StructType) string, declName ...func(Type) string) string {
 	if t == nil {
 		return ""
 	}
 	switch typ := t.(type) {
 	case *TypeParamType:
-		if len(paramName) != 0 {
-			return paramName[0](typ)
+		if len(declName) != 0 {
+			return declName[0](typ)
 		}
 		return typ.String()
 	case *StructType:
@@ -2040,20 +2080,24 @@ func formatTypeWith(t Type, structName func(*StructType) string, paramName ...fu
 		if len(typ.TypeArgs) > 0 {
 			args := make([]string, len(typ.TypeArgs))
 			for i, a := range typ.TypeArgs {
-				args[i] = formatTypeWith(a, structName, paramName...)
+				args[i] = formatTypeWith(a, structName, declName...)
 			}
 			return fmt.Sprintf("%s[%s]", name, strings.Join(args, ", "))
 		}
 		return name
 	case *InterfaceType:
+		name := typ.Name
+		if len(declName) != 0 {
+			name = declName[0](typ)
+		}
 		if len(typ.TypeArgs) > 0 {
 			args := make([]string, len(typ.TypeArgs))
 			for i, a := range typ.TypeArgs {
-				args[i] = formatTypeWith(a, structName, paramName...)
+				args[i] = formatTypeWith(a, structName, declName...)
 			}
-			return fmt.Sprintf("%s[%s]", typ.Name, strings.Join(args, ", "))
+			return fmt.Sprintf("%s[%s]", name, strings.Join(args, ", "))
 		}
-		return typ.Name
+		return name
 	case *TupleType:
 		if typ.IsVariadic && (len(typ.Elems) == 0 || (len(typ.Elems) == 1 && typ.Elems[0] == TypeUnknown)) {
 			return "(...)"
@@ -2064,7 +2108,7 @@ func formatTypeWith(t Type, structName func(*StructType) string, paramName ...fu
 			if i > 0 {
 				b.WriteString(", ")
 			}
-			b.WriteString(formatTypeWith(el, structName, paramName...))
+			b.WriteString(formatTypeWith(el, structName, declName...))
 		}
 		if typ.IsVariadic {
 			if len(typ.Elems) > 0 {
@@ -2079,25 +2123,25 @@ func formatTypeWith(t Type, structName func(*StructType) string, paramName ...fu
 		if typ.Key == TypeUnknown && typ.Value == TypeUnknown {
 			return "{...}"
 		}
-		return fmt.Sprintf("{%s: %s}", formatTypeWith(typ.Key, structName, paramName...), formatTypeWith(typ.Value, structName, paramName...))
+		return fmt.Sprintf("{%s: %s}", formatTypeWith(typ.Key, structName, declName...), formatTypeWith(typ.Value, structName, declName...))
 	case *FuncType:
 		if len(typ.Overloads) > 0 {
 			parts := make([]string, len(typ.Overloads))
 			for i, ov := range typ.Overloads {
-				parts[i] = formatTypeWith(ov, structName, paramName...)
+				parts[i] = formatTypeWith(ov, structName, declName...)
 			}
 			return strings.Join(parts, " | ")
 		}
 		if typ.OverloadUnion != "" {
 			return typ.OverloadUnion
 		}
-		argStr := formatTypeWith(typ.Arg, structName, paramName...)
+		argStr := formatTypeWith(typ.Arg, structName, declName...)
 		if typ.BlockParam != nil {
-			bpStr := formatTypeWith(typ.BlockParam, structName, paramName...)
+			bpStr := formatTypeWith(typ.BlockParam, structName, declName...)
 			if tup, ok := typ.Arg.(*TupleType); ok {
 				parts := make([]string, 0, len(tup.Elems)+2)
 				for _, el := range tup.Elems {
-					parts = append(parts, formatTypeWith(el, structName, paramName...))
+					parts = append(parts, formatTypeWith(el, structName, declName...))
 				}
 				if tup.IsVariadic {
 					parts = append(parts, "...")
@@ -2105,14 +2149,14 @@ func formatTypeWith(t Type, structName func(*StructType) string, paramName ...fu
 				parts = append(parts, bpStr)
 				argStr = "(" + strings.Join(parts, ", ") + ")"
 			} else {
-				argStr = fmt.Sprintf("(%s, %s)", formatTypeWith(typ.Arg, structName, paramName...), bpStr)
+				argStr = fmt.Sprintf("(%s, %s)", formatTypeWith(typ.Arg, structName, declName...), bpStr)
 			}
 		}
-		return fmt.Sprintf("%s -> %s", argStr, formatTypeWith(typ.Ret, structName, paramName...))
+		return fmt.Sprintf("%s -> %s", argStr, formatTypeWith(typ.Ret, structName, declName...))
 	case *UnionType:
 		parts := make([]string, len(typ.Members))
 		for i, m := range typ.Members {
-			parts[i] = formatTypeWith(m, structName, paramName...)
+			parts[i] = formatTypeWith(m, structName, declName...)
 		}
 		return strings.Join(parts, " | ")
 	default:
@@ -2605,6 +2649,7 @@ func replaceType(t Type, target Type, replacement Type, copies map[*InterfaceTyp
 			GenericOrigin: typ.GenericOrigin,
 			Methods:       make(map[string]*FuncType, len(typ.Methods)),
 		}
+		inst.declTag = newDeclTag()
 		copies[typ] = inst
 		for _, a := range typ.TypeArgs {
 			inst.TypeArgs = append(inst.TypeArgs, replaceType(a, target, replacement, copies))

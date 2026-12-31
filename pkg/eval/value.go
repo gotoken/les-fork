@@ -1098,6 +1098,9 @@ type InterfaceDefValue struct {
 	TypeArgs   []string
 	Embedded   []string
 	Methods    map[string]ast.MethodSig
+	// InterfaceType is the *types.InterfaceType of a declaration that type
+	// inference completed.
+	InterfaceType any
 }
 
 func (i *InterfaceDefValue) String() string {

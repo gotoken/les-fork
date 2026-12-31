@@ -880,6 +880,12 @@ func parseTypeAnnotInEnv(annot string, env *Environment) (types.Type, error) {
 					}
 					extraTypes[name] = &types.StructType{Name: sDef.Name}
 				} else if iDef, ok := v.(*InterfaceDefValue); ok {
+					if it, ok := iDef.InterfaceType.(*types.InterfaceType); ok {
+						// Only the name and identity: struct names in annot and in
+						// the methods may not mean the same declarations here.
+						extraTypes[name] = it.Unchecked()
+						continue
+					}
 					extraTypes[name] = &types.InterfaceType{Name: iDef.Name}
 				}
 			}
@@ -2405,6 +2411,11 @@ func (env *Environment) evalStmt(stmt ast.Stmt) (Value, error) {
 		}
 		for _, m := range s.Methods {
 			iDef.Methods[m.Name] = m
+		}
+		if inf, ok := env.Inferencer.(*types.Inferencer); ok {
+			if it, ok := inf.StmtTypes[s].(*types.InterfaceType); ok {
+				iDef.InterfaceType = it
+			}
 		}
 		env.Set(s.Name, iDef)
 		return nil, nil
