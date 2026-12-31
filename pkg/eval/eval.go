@@ -4028,7 +4028,19 @@ func (env *Environment) instantiateStructWithInit(sDef *StructDefValue, initDef 
 				}
 			}
 		} else if param.DefaultValue != nil {
-			val := env.newThunk(param.DefaultValue)
+			// A default belongs to the struct definition, not to the call site.
+			// It sees the struct's type arguments, as a method does. The call
+			// depth stays the caller's, so recursion remains bounded.
+			defaultEnv := env
+			if sDef.Env != nil {
+				defaultEnv = NewEnvironment(sDef.Env)
+				defaultEnv.callDepth = env.callDepth
+				defaultEnv.extendTypeBindings(sDef.typeParamsRep, reps)
+				if len(sDef.TypeArgs) > 0 {
+					defaultEnv.typeArgs = typeParamBindings(sDef.TypeParams, sDef.TypeArgs, defaultEnv)
+				}
+			}
+			val := defaultEnv.newThunk(param.DefaultValue)
 			argValues = append(argValues, val)
 			for _, fName := range sDef.FieldOrder {
 				if fName == param.Name {
