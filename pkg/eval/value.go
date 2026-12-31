@@ -1098,6 +1098,7 @@ type InterfaceDefValue struct {
 	TypeArgs   []string
 	Embedded   []string
 	Methods    map[string]ast.MethodSig
+	Env        *Environment // where it was declared; nil for one made in Go
 }
 
 func (i *InterfaceDefValue) String() string {

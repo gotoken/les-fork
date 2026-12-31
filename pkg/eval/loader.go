@@ -199,9 +199,6 @@ func (fml *FileModuleLoader) Load(modPath string) (*ModuleValue, error) {
 	exports := make(map[string]Value)
 	for name, val := range modEnv.store {
 		if len(name) > 0 && name[0] >= 'A' && name[0] <= 'Z' {
-			if idv, ok := val.(*InterfaceDefValue); ok && idv.ModuleName == "" {
-				idv.ModuleName = modPath
-			}
 			exports[name] = val
 		}
 	}

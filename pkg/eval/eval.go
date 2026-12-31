@@ -1497,6 +1497,7 @@ func substituteInterfaceDef(iface *InterfaceDefValue, typeArgs []string, initial
 		TypeArgs:   fullArgs,
 		Embedded:   newEmbedded,
 		Methods:    make(map[string]ast.MethodSig),
+		Env:        iface.Env,
 	}
 	for mName, sig := range iface.Methods {
 		newSig := sig
@@ -2402,6 +2403,7 @@ func (env *Environment) evalStmt(stmt ast.Stmt) (Value, error) {
 			TypeParams: s.TypeParams,
 			Embedded:   s.Embedded,
 			Methods:    make(map[string]ast.MethodSig),
+			Env:        env,
 		}
 		for _, m := range s.Methods {
 			iDef.Methods[m.Name] = m
@@ -6932,6 +6934,7 @@ func valueImplementsInterfaceValue(val Value, iface *InterfaceDefValue, env *Env
 			TypeArgs:   newTypeArgs,
 			Embedded:   newEmbedded,
 			Methods:    newMethods,
+			Env:        iface.Env,
 		}
 	}
 	// Validate constraints for resolved type arguments
@@ -7244,10 +7247,14 @@ func valueImplementsInterfaceValue(val Value, iface *InterfaceDefValue, env *Env
 			}
 			return nil
 		}
-		if env != nil {
-			// If iface belongs to a specific module, resolve embedded interface from that owning module first
-			if iface.ModuleName != "" {
-				if mod, found := env.GetModule(iface.ModuleName); found {
+		// The names in an interface belong to the file that declares it.
+		declEnv := iface.Env
+		if declEnv == nil {
+			declEnv = env
+		}
+		if declEnv != nil {
+			if iface.Env == nil && iface.ModuleName != "" {
+				if mod, found := declEnv.GetModule(iface.ModuleName); found {
 					if expVal, exists := mod.Exports[lookupName]; exists {
 						embDef = asIface(expVal)
 					}
@@ -7255,20 +7262,20 @@ func valueImplementsInterfaceValue(val Value, iface *InterfaceDefValue, env *Env
 			}
 			if embDef == nil && strings.Contains(lookupName, "::") {
 				parts := strings.SplitN(lookupName, "::", 2)
-				if mod, found := env.GetModule(parts[0]); found {
+				if mod, found := declEnv.GetModule(parts[0]); found {
 					if expVal, exists := mod.Exports[parts[1]]; exists {
 						embDef = asIface(expVal)
 					}
 				}
 			}
 			if embDef == nil {
-				if embVal, found := env.Get(lookupName); found {
+				if embVal, found := declEnv.Get(lookupName); found {
 					embDef = asIface(embVal)
 				}
 			}
-			if embDef == nil {
-				// Try finding in imported modules across environment hierarchy
-				for cur := env; cur != nil; cur = cur.parent {
+			if embDef == nil && iface.Env == nil {
+				// An interface made in Go has no declaring file: try the registered modules.
+				for cur := declEnv; cur != nil; cur = cur.parent {
 					for _, mod := range cur.modules {
 						if expVal, exists := mod.Exports[lookupName]; exists {
 							if ed := asIface(expVal); ed != nil {
