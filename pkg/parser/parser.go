@@ -1001,7 +1001,9 @@ func (p *Parser) parseForStmt() *ast.ForStmt {
 	pos := p.curPos()
 	p.nextToken() // consume 'for'
 	var cond ast.Expr
-	if !p.curTokenIs(lexer.TokenColon) && !p.peekTokenIs(lexer.TokenColon) {
+	// Only a bare `for:` has no condition. A colon in the next token ends a
+	// one-token condition such as `for running:`.
+	if !p.curTokenIs(lexer.TokenColon) {
 		cond = p.parseExpr(PREC_LOWEST)
 	}
 
