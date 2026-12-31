@@ -2105,6 +2105,14 @@ func (env *Environment) evalCallee(callee ast.Expr) (Value, error) {
 		} else if handled {
 			return v, nil
 		}
+	case *ast.MemberAccessExpr:
+		// As the Force below, including how errors are reported, but without
+		// computing the type of a built-in method, which a call does not use.
+		thunk := NewThunk(callee, env)
+		thunk.Producer = func() (Value, error) {
+			return evalCalleeMember(Force(NewThunk(e.Target, env)), e.Member, env)
+		}
+		return Force(thunk), nil
 	}
 	return Force(NewThunk(callee, env)), nil
 }
@@ -3201,6 +3209,16 @@ func evalMemberOnValue(targetVal Value, member string, optEnv ...*Environment) (
 	return lookupBuiltinMember(targetVal, member, optEnv...)
 }
 
+// evalCalleeMember is evalMemberOnValue for a member that is only called and
+// never observed as a value. The type of a built-in method can depend on every
+// element of its receiver, so it is not computed for such a member.
+func evalCalleeMember(targetVal Value, member string, optEnv ...*Environment) (Value, error) {
+	if _, ok := targetVal.(*StructInstance); ok {
+		return evalMemberOnValue(targetVal, member, optEnv...)
+	}
+	return lookupBuiltinMemberTyped(targetVal, member, false, optEnv...)
+}
+
 func (env *Environment) evalIndexOnValue(targetVal Value, idxExpr ast.Expr, typeArg string) (Value, error) {
 	if typeArg != "" {
 		switch targetVal.(type) {
@@ -3426,16 +3444,23 @@ func (env *Environment) evalOptionalChainExpr(e *ast.OptionalChainExpr) (Value, 
 	if err != nil {
 		return nil, err
 	}
-	for _, step := range steps {
+	for i, step := range steps {
+		// A member that the next step calls is a callee, as in evalCallee.
+		memberOf := evalMemberOnValue
+		if i+1 < len(steps) {
+			if _, called := steps[i+1].(*ast.CallExpr); called {
+				memberOf = evalCalleeMember
+			}
+		}
 		switch s := step.(type) {
 		case *ast.SafeMemberAccessExpr:
 			forced, stop := isShortCircuitValue(curVal, env)
 			if stop {
 				return forced, nil
 			}
-			curVal, err = evalMemberOnValue(forced, s.Member, env)
+			curVal, err = memberOf(forced, s.Member, env)
 		case *ast.MemberAccessExpr:
-			curVal, err = evalMemberOnValue(Force(curVal), s.Member, env)
+			curVal, err = memberOf(Force(curVal), s.Member, env)
 		case *ast.SafeIndexExpr:
 			forced, stop := isShortCircuitValue(curVal, env)
 			if stop {
@@ -4481,6 +4506,13 @@ func inspectString(s string) string {
 }
 
 func lookupBuiltinMember(val Value, member string, optEnv ...*Environment) (Value, error) {
+	return lookupBuiltinMemberTyped(val, member, true, optEnv...)
+}
+
+// lookupBuiltinMemberTyped is lookupBuiltinMember with a choice about typing.
+// Without typed, a FuncType derived from the value of val is left out or
+// incomplete, so the result must only be called.
+func lookupBuiltinMemberTyped(val Value, member string, typed bool, optEnv ...*Environment) (Value, error) {
 	var env *Environment
 	if len(optEnv) > 0 {
 		env = optEnv[0]
@@ -5135,6 +5167,9 @@ func lookupBuiltinMember(val Value, member string, optEnv ...*Environment) (Valu
 		}
 	}
 	typeOfVal := func(v Value) types.Type {
+		if !typed {
+			return types.TypeUnknown
+		}
 		return typeOfValWithDepth(v, 0)
 	}
 
