@@ -374,8 +374,15 @@ func isAssignableTo(src, target Type, active *conformance) bool {
 		if tpTarget, ok := target.(*TypeParamType); ok && tpSrc.Name == tpTarget.Name {
 			return true
 		}
-		if tpSrc.Constraint != nil {
-			return isAssignableTo(tpSrc.Constraint, target, active)
+		if tpSrc.Constraint != nil && isAssignableTo(tpSrc.Constraint, target, active) {
+			return true
+		}
+		if uTarget, ok := target.(*UnionType); ok {
+			for _, m := range uTarget.Members {
+				if isAssignableTo(src, m, active) {
+					return true
+				}
+			}
 		}
 		return false
 	}
