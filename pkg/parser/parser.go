@@ -1050,6 +1050,19 @@ func (p *Parser) parseMatchExpr() *ast.MatchExpr {
 		if p.curTokenIs(lexer.TokenCase) {
 			cPos := p.curPos()
 			p.nextToken() // consume 'case'
+
+			// A clause that ends right after 'case' has no pattern. Report it
+			// and drop the whole clause; otherwise its empty pattern would
+			// match every value and shadow the clauses that follow.
+			switch p.curToken.Type {
+			case lexer.TokenNewline, lexer.TokenSemicolon, lexer.TokenDedent, lexer.TokenEOF:
+				p.addError(p.curToken.Line, p.curToken.Col, "expected pattern after 'case', got %s", lexer.FormatToken(p.curToken))
+				p.skipBadMatchLine()
+				// A '-;' marker leaves a second newline behind.
+				p.skipNewlines()
+				continue
+			}
+
 			caseErrors := len(p.errors)
 			var pattern string
 			var tuplePat *ast.TuplePattern
