@@ -16,6 +16,7 @@ import (
 // A loader with an empty baseDir resolves only bundled standard library modules.
 type FileModuleLoader struct {
 	baseDir     string
+	searchDir   string // absolute baseDir, fixed when the loader is made
 	catalog     *elab.Catalog
 	parentEnv   *Environment
 	cache       map[string]*ModuleValue
@@ -26,6 +27,7 @@ type FileModuleLoader struct {
 func NewFileModuleLoader(baseDir string) *FileModuleLoader {
 	return &FileModuleLoader{
 		baseDir:     baseDir,
+		searchDir:   types.AbsSearchDir(baseDir),
 		cache:       make(map[string]*ModuleValue),
 		byCanonical: make(map[string]*ModuleValue),
 		loading:     make(map[string]bool),
@@ -106,7 +108,7 @@ func (fml *FileModuleLoader) Load(modPath string) (*ModuleValue, error) {
 			_, ok := fml.byCanonical[key]
 			return ok || fml.loading[key]
 		}
-		targetFile, canonicalKey, contentBytes, cached, err = types.ReadLocalModuleFileIfUncached(fml.baseDir, modPath, isCached)
+		targetFile, canonicalKey, contentBytes, cached, err = types.ReadLocalModuleFileAt(fml.baseDir, fml.searchDir, modPath, isCached)
 		if err != nil {
 			return nil, err
 		}
@@ -155,7 +157,7 @@ func (fml *FileModuleLoader) Load(modPath string) (*ModuleValue, error) {
 		subStaticLoader = types.NewStdlibModuleLoader()
 	} else {
 		subEvalLoader = fml
-		subStaticLoader = types.NewFileModuleLoader(fml.baseDir)
+		subStaticLoader = types.NewFileModuleLoaderAt(fml.baseDir, fml.searchDir)
 	}
 
 	modEnv := NewEnvironment(fml.parentEnv)

@@ -1768,7 +1768,7 @@ func (ev *Evaluator) evalProgram(prog *ast.Program) (val Value, err error) {
 		inf := types.NewInferencer()
 		inf.UseLegacyEvaluation()
 		if ev.fileModuleLoader != nil {
-			tl := types.NewFileModuleLoader(ev.fileModuleLoader.baseDir)
+			tl := types.NewFileModuleLoaderAt(ev.fileModuleLoader.baseDir, ev.fileModuleLoader.searchDir)
 			tl.UseLegacyEvaluation()
 			inf.SetModuleLoader(tl.Load)
 		} else {

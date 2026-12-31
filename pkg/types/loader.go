@@ -19,6 +19,7 @@ import (
 // A loader with an empty baseDir resolves only bundled standard library modules.
 type FileModuleLoader struct {
 	baseDir          string
+	searchDir        string // absolute baseDir, fixed when the loader is made
 	legacyEvaluation bool
 	cache            map[string]*ModuleType
 	byCanonical      map[string]*ModuleType
@@ -26,12 +27,32 @@ type FileModuleLoader struct {
 }
 
 func NewFileModuleLoader(baseDir string) *FileModuleLoader {
+	return NewFileModuleLoaderAt(baseDir, AbsSearchDir(baseDir))
+}
+
+// NewFileModuleLoaderAt returns a loader that searches searchDir and reports
+// file names under baseDir. The evaluator uses it to share its search directory.
+func NewFileModuleLoaderAt(baseDir, searchDir string) *FileModuleLoader {
 	return &FileModuleLoader{
 		baseDir:     baseDir,
+		searchDir:   searchDir,
 		cache:       make(map[string]*ModuleType),
 		byCanonical: make(map[string]*ModuleType),
 		loading:     make(map[string]bool),
 	}
+}
+
+// AbsSearchDir returns the absolute path of baseDir, so that a later change of
+// the working directory does not move the modules found from it.
+func AbsSearchDir(baseDir string) string {
+	if baseDir == "" {
+		return ""
+	}
+	abs, err := filepath.Abs(baseDir)
+	if err != nil {
+		return baseDir // reported when a module is read
+	}
+	return abs
 }
 
 // NewStdlibModuleLoader returns a loader restricted to bundled std/ modules.
@@ -101,6 +122,12 @@ func resolveCandidatePath(root *os.Root, realBase, modPath, cand string) (realTa
 // file body is not read. Otherwise, it opens and reads the resolved relative
 // path through os.OpenRoot to prevent symlink escapes and TOCTOU races.
 func ReadLocalModuleFileIfUncached(baseDir, modPath string, isCached func(canonicalKey string) bool) (targetFile, canonicalKey string, content []byte, cached bool, err error) {
+	return ReadLocalModuleFileAt(baseDir, baseDir, modPath, isCached)
+}
+
+// ReadLocalModuleFileAt is ReadLocalModuleFileIfUncached with the module
+// searched in searchDir. targetFile keeps the spelling of baseDir.
+func ReadLocalModuleFileAt(baseDir, searchDir, modPath string, isCached func(canonicalKey string) bool) (targetFile, canonicalKey string, content []byte, cached bool, err error) {
 	if baseDir == "" {
 		return "", "", nil, false, fmt.Errorf("module not found: '%s' (no base directory configured)", modPath)
 	}
@@ -108,7 +135,7 @@ func ReadLocalModuleFileIfUncached(baseDir, modPath string, isCached func(canoni
 		return "", "", nil, false, err
 	}
 
-	absBase, err := filepath.Abs(baseDir)
+	absBase, err := filepath.Abs(searchDir)
 	if err != nil {
 		return "", "", nil, false, fmt.Errorf("failed to resolve base directory %q: %w", baseDir, err)
 	}
@@ -237,7 +264,7 @@ func (fml *FileModuleLoader) Load(modPath string) (*ModuleType, error) {
 			_, ok := fml.byCanonical[key]
 			return ok || fml.loading[key]
 		}
-		targetFile, canonicalKey, contentBytes, cached, err = ReadLocalModuleFileIfUncached(fml.baseDir, modPath, isCached)
+		targetFile, canonicalKey, contentBytes, cached, err = ReadLocalModuleFileAt(fml.baseDir, fml.searchDir, modPath, isCached)
 		if err != nil {
 			return nil, err
 		}
