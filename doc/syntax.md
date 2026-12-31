@@ -175,6 +175,7 @@ header_stream: (String, Int, ...) = ("data", 1, 2, 3, ...)
         def Clone() -> Self:
             Vec2(@x, @y)
     ```
+  - When a method type mentions another interface, `Self` inside that interface is that interface's own receiver, not the outer one. `Self` in an embedded interface is the receiver of the interface that embeds it.
   - Type parameters can declare a default type using `[T = Default]` (or `[T: Constraint = Default]`), commonly `[T = Self]` for symmetric operations:
     ```python
     interface Addable[T = Self]:

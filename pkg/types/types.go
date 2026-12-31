@@ -328,7 +328,7 @@ func (u *UnionType) Equals(other Type) bool {
 }
 
 // sameStructAssignable reports whether sSrc is sTarget, respecting type arguments.
-func sameStructAssignable(sSrc, sTarget *StructType, active map[[2]*StructType]bool) bool {
+func sameStructAssignable(sSrc, sTarget *StructType, active *conformance) bool {
 	if !sameStructDecl(sSrc, sTarget) {
 		return false
 	}
@@ -360,7 +360,7 @@ func IsAssignableTo(src, target Type) bool {
 	return isAssignableTo(src, target, nil)
 }
 
-func isAssignableTo(src, target Type, active map[[2]*StructType]bool) bool {
+func isAssignableTo(src, target Type, active *conformance) bool {
 	if src == TypeUnknown || target == TypeUnknown {
 		return true
 	}
@@ -627,11 +627,50 @@ func ResolveInterfaceForReceiver(target *InterfaceType, selfType Type) *Interfac
 		}
 	}
 	if selfType != nil {
-		if sub, ok := SubstituteSelf(resolved, selfType).(*InterfaceType); ok {
-			resolved = sub
-		}
+		resolved = substituteReceiverSelf(resolved, selfType)
 	}
 	return resolved
+}
+
+// substituteReceiverSelf replaces Self with selfType in the methods of target
+// and of the interfaces embedded in it.
+func substituteReceiverSelf(target *InterfaceType, selfType Type) *InterfaceType {
+	changed := false
+	var newArgs []Type
+	for _, a := range target.TypeArgs {
+		subA := SubstituteSelf(a, selfType)
+		if subA != a {
+			changed = true
+		}
+		newArgs = append(newArgs, subA)
+	}
+	newMethods := make(map[string]*FuncType, len(target.Methods))
+	for mName, mSig := range target.Methods {
+		subSig := SubstituteSelf(mSig, selfType).(*FuncType)
+		if subSig != mSig {
+			changed = true
+		}
+		newMethods[mName] = subSig
+	}
+	var newEmbedded []*InterfaceType
+	for _, emb := range target.Embedded {
+		subEmb := substituteReceiverSelf(emb, selfType)
+		if subEmb != emb {
+			changed = true
+		}
+		newEmbedded = append(newEmbedded, subEmb)
+	}
+	if !changed {
+		return target
+	}
+	return &InterfaceType{
+		Name:          target.Name,
+		TypeParams:    target.TypeParams,
+		TypeArgs:      newArgs,
+		GenericOrigin: target.GenericOrigin,
+		Methods:       newMethods,
+		Embedded:      newEmbedded,
+	}
 }
 
 // ImplementsInterface checks if src type satisfies target interface.
@@ -639,7 +678,15 @@ func ImplementsInterface(src Type, target *InterfaceType) bool {
 	return implementsInterface(src, target, nil)
 }
 
-func implementsInterface(src Type, target *InterfaceType, active map[[2]*StructType]bool) bool {
+func implementsInterface(src Type, target *InterfaceType, active *conformance) bool {
+	if active == nil {
+		active = &conformance{}
+	}
+	return active.check(src, target)
+}
+
+// hasInterfaceMethods checks the methods and embedded interfaces of target one by one.
+func hasInterfaceMethods(src Type, target *InterfaceType, active *conformance) bool {
 	if tpSrc, ok := src.(*TypeParamType); ok {
 		if tpSrc.Constraint != nil {
 			resolvedConstraint := tpSrc.Constraint
@@ -663,7 +710,7 @@ func implementsInterface(src Type, target *InterfaceType, active map[[2]*StructT
 				Default:    SubstituteSelf(tp.Default, src),
 			}
 		}
-		if err := ValidateTypeConstraints(checkTPs, target.TypeArgs); err != nil {
+		if err := validateTypeConstraints(checkTPs, target.TypeArgs, active); err != nil {
 			return false
 		}
 	}
@@ -2287,7 +2334,9 @@ func Substitute(t Type, bindings map[string]Type) Type {
 	}
 }
 
-// SubstituteSelf replaces all SelfType occurrences in t with selfType.
+// SubstituteSelf replaces all SelfType occurrences in t with selfType. Self in
+// the methods of an interface mentioned in t is the receiver of that interface,
+// so only the type arguments of the interface are substituted.
 func SubstituteSelf(t Type, selfType Type) Type {
 	if t == nil || selfType == nil {
 		return t
@@ -2403,48 +2452,19 @@ func SubstituteSelf(t Type, selfType Type) Type {
 		}
 		return typ
 	case *InterfaceType:
-		var newArgs []Type
 		changed := false
-		if len(typ.TypeArgs) > 0 {
-			newArgs = make([]Type, len(typ.TypeArgs))
-			for i, a := range typ.TypeArgs {
-				subA := SubstituteSelf(a, selfType)
-				if subA != a {
-					changed = true
-				}
-				newArgs[i] = subA
-			}
-		}
-		newMethods := make(map[string]*FuncType, len(typ.Methods))
-		for mName, mSig := range typ.Methods {
-			subSig := SubstituteSelf(mSig, selfType).(*FuncType)
-			if subSig != mSig {
+		newArgs := make([]Type, len(typ.TypeArgs))
+		for i, a := range typ.TypeArgs {
+			subA := SubstituteSelf(a, selfType)
+			if subA != a {
 				changed = true
 			}
-			newMethods[mName] = subSig
-		}
-		var newEmbedded []*InterfaceType
-		if len(typ.Embedded) > 0 {
-			newEmbedded = make([]*InterfaceType, len(typ.Embedded))
-			for i, emb := range typ.Embedded {
-				subEmb := SubstituteSelf(emb, selfType).(*InterfaceType)
-				if subEmb != emb {
-					changed = true
-				}
-				newEmbedded[i] = subEmb
-			}
+			newArgs[i] = subA
 		}
 		if !changed {
 			return typ
 		}
-		return &InterfaceType{
-			Name:          typ.Name,
-			TypeParams:    typ.TypeParams,
-			TypeArgs:      newArgs,
-			GenericOrigin: typ.GenericOrigin,
-			Methods:       newMethods,
-			Embedded:      newEmbedded,
-		}
+		return InstantiateInterface(typ, newArgs)
 	default:
 		return t
 	}
@@ -2452,6 +2472,12 @@ func SubstituteSelf(t Type, selfType Type) Type {
 
 // ReplaceType recursively replaces all occurrences of target type with replacement in t.
 func ReplaceType(t Type, target Type, replacement Type) Type {
+	return replaceType(t, target, replacement, make(map[*InterfaceType]*InterfaceType))
+}
+
+// replaceType implements ReplaceType. An interface can refer to itself, so its
+// copy is recorded in copies before the types in it are replaced.
+func replaceType(t Type, target Type, replacement Type, copies map[*InterfaceType]*InterfaceType) Type {
 	if t == nil || target == nil || replacement == nil {
 		return t
 	}
@@ -2463,7 +2489,7 @@ func ReplaceType(t Type, target Type, replacement Type) Type {
 		changed := false
 		newElems := make([]Type, len(typ.Elems))
 		for i, el := range typ.Elems {
-			subEl := ReplaceType(el, target, replacement)
+			subEl := replaceType(el, target, replacement, copies)
 			if subEl != el {
 				changed = true
 			}
@@ -2474,23 +2500,23 @@ func ReplaceType(t Type, target Type, replacement Type) Type {
 		}
 		return &TupleType{Elems: newElems, IsVariadic: typ.IsVariadic}
 	case *DictType:
-		subKey := ReplaceType(typ.Key, target, replacement)
-		subVal := ReplaceType(typ.Value, target, replacement)
+		subKey := replaceType(typ.Key, target, replacement, copies)
+		subVal := replaceType(typ.Value, target, replacement, copies)
 		if subKey == typ.Key && subVal == typ.Value {
 			return typ
 		}
 		return &DictType{Key: subKey, Value: subVal}
 	case *FuncType:
-		subArg := ReplaceType(typ.Arg, target, replacement)
-		subBlock := ReplaceType(typ.BlockParam, target, replacement)
-		subRet := ReplaceType(typ.Ret, target, replacement)
+		subArg := replaceType(typ.Arg, target, replacement, copies)
+		subBlock := replaceType(typ.BlockParam, target, replacement, copies)
+		subRet := replaceType(typ.Ret, target, replacement, copies)
 		changed := subArg != typ.Arg || subBlock != typ.BlockParam || subRet != typ.Ret
 		var newTPs []TypeParamDef
 		if len(typ.TypeParams) > 0 {
 			newTPs = make([]TypeParamDef, len(typ.TypeParams))
 			for i, tp := range typ.TypeParams {
-				subC := ReplaceType(tp.Constraint, target, replacement)
-				subD := ReplaceType(tp.Default, target, replacement)
+				subC := replaceType(tp.Constraint, target, replacement, copies)
+				subD := replaceType(tp.Default, target, replacement, copies)
 				if subC != tp.Constraint || subD != tp.Default {
 					changed = true
 				}
@@ -2505,7 +2531,7 @@ func ReplaceType(t Type, target Type, replacement Type) Type {
 		if len(typ.Overloads) > 0 {
 			newOverloads = make([]*FuncType, len(typ.Overloads))
 			for i, ov := range typ.Overloads {
-				subOv := ReplaceType(ov, target, replacement).(*FuncType)
+				subOv := replaceType(ov, target, replacement, copies).(*FuncType)
 				if subOv != ov {
 					changed = true
 				}
@@ -2535,7 +2561,7 @@ func ReplaceType(t Type, target Type, replacement Type) Type {
 		changed := false
 		newMembers := make([]Type, len(typ.Members))
 		for i, m := range typ.Members {
-			subM := ReplaceType(m, target, replacement)
+			subM := replaceType(m, target, replacement, copies)
 			if subM != m {
 				changed = true
 			}
@@ -2550,7 +2576,7 @@ func ReplaceType(t Type, target Type, replacement Type) Type {
 			changed := false
 			newArgs := make([]Type, len(typ.TypeArgs))
 			for i, a := range typ.TypeArgs {
-				subA := ReplaceType(a, target, replacement)
+				subA := replaceType(a, target, replacement, copies)
 				if subA != a {
 					changed = true
 				}
@@ -2567,48 +2593,29 @@ func ReplaceType(t Type, target Type, replacement Type) Type {
 		}
 		return typ
 	case *InterfaceType:
-		var newArgs []Type
-		changed := false
-		if len(typ.TypeArgs) > 0 {
-			newArgs = make([]Type, len(typ.TypeArgs))
-			for i, a := range typ.TypeArgs {
-				subA := ReplaceType(a, target, replacement)
-				if subA != a {
-					changed = true
-				}
-				newArgs[i] = subA
-			}
+		if inst, ok := copies[typ]; ok {
+			return inst
 		}
-		newMethods := make(map[string]*FuncType, len(typ.Methods))
-		for mName, mSig := range typ.Methods {
-			subSig := ReplaceType(mSig, target, replacement).(*FuncType)
-			if subSig != mSig {
-				changed = true
-			}
-			newMethods[mName] = subSig
-		}
-		var newEmbedded []*InterfaceType
-		if len(typ.Embedded) > 0 {
-			newEmbedded = make([]*InterfaceType, len(typ.Embedded))
-			for i, emb := range typ.Embedded {
-				subEmb := ReplaceType(emb, target, replacement).(*InterfaceType)
-				if subEmb != emb {
-					changed = true
-				}
-				newEmbedded[i] = subEmb
-			}
-		}
-		if !changed {
+		if !mentionsType(typ, target) {
 			return typ
 		}
-		return &InterfaceType{
+		inst := &InterfaceType{
 			Name:          typ.Name,
 			TypeParams:    typ.TypeParams,
-			TypeArgs:      newArgs,
 			GenericOrigin: typ.GenericOrigin,
-			Methods:       newMethods,
-			Embedded:      newEmbedded,
+			Methods:       make(map[string]*FuncType, len(typ.Methods)),
 		}
+		copies[typ] = inst
+		for _, a := range typ.TypeArgs {
+			inst.TypeArgs = append(inst.TypeArgs, replaceType(a, target, replacement, copies))
+		}
+		for mName, mSig := range typ.Methods {
+			inst.Methods[mName] = replaceType(mSig, target, replacement, copies).(*FuncType)
+		}
+		for _, emb := range typ.Embedded {
+			inst.Embedded = append(inst.Embedded, replaceType(emb, target, replacement, copies).(*InterfaceType))
+		}
+		return inst
 	default:
 		return t
 	}
@@ -2751,6 +2758,10 @@ func InstantiateInterface(i *InterfaceType, typeArgs []Type) *InterfaceType {
 
 // ValidateTypeConstraints validates type arguments against type parameter constraints.
 func ValidateTypeConstraints(typeParams []TypeParamDef, typeArgs []Type) error {
+	return validateTypeConstraints(typeParams, typeArgs, nil)
+}
+
+func validateTypeConstraints(typeParams []TypeParamDef, typeArgs []Type, active *conformance) error {
 	if len(typeArgs) > len(typeParams) {
 		return fmt.Errorf("expected at most %d type arguments, got %d", len(typeParams), len(typeArgs))
 	}
@@ -2775,7 +2786,7 @@ func ValidateTypeConstraints(typeParams []TypeParamDef, typeArgs []Type) error {
 		if tp.Constraint != nil {
 			subConstraint := Substitute(tp.Constraint, bindings)
 			if !ContainsSelfOrParam(fullArgs[i]) && !ContainsSelfOrParam(subConstraint) {
-				if !IsAssignableTo(fullArgs[i], subConstraint) {
+				if !isAssignableTo(fullArgs[i], subConstraint, active) {
 					return fmt.Errorf("type %s does not satisfy constraint %s for type parameter %s", qual(fullArgs[i], subConstraint), qual(subConstraint, fullArgs[i]), tp.Name)
 				}
 			}
