@@ -55,7 +55,13 @@ func (m *ModuleDecl) Pos() Position { return m.Position }
 type ImportStmt struct {
 	Position Position
 	Path     string
-	Alias    string
+	Alias    string // name after 'as'; the same as Path without one
+	HasAs    bool   // true when written with 'as'
+}
+
+// HasAlias reports whether the import names its module with 'as'.
+func (imp *ImportStmt) HasAlias() bool {
+	return imp.HasAs || imp.Alias != "" && imp.Alias != imp.Path
 }
 
 func (imp *ImportStmt) node()         {}

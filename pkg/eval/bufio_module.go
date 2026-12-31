@@ -319,7 +319,7 @@ func (ev *Evaluator) initBufioModule() {
 			}
 
 			var getReader func() *bufio.Reader
-			ioMod, _ := ev.globalEnv.GetModule("io")
+			ioMod, _ := ev.builtinsEnv.GetModule("io")
 			if ioMod != nil && target == ioMod.Exports["Stdin"] {
 				getReader = func() *bufio.Reader { return ev.globalEnv.GetStdinReader() }
 			} else {
@@ -361,7 +361,7 @@ func (ev *Evaluator) initBufioModule() {
 
 			var getWriter func() *bufio.Writer
 			var getUnderlying func() io.Writer
-			ioMod, _ := ev.globalEnv.GetModule("io")
+			ioMod, _ := ev.builtinsEnv.GetModule("io")
 			if ioMod != nil && target == ioMod.Exports["Stdout"] {
 				getWriter = func() *bufio.Writer { return ev.globalEnv.GetStdoutWriter() }
 				getUnderlying = func() io.Writer { return ev.globalEnv.GetRawStdout() }

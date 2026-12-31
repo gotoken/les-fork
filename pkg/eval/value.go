@@ -17,6 +17,7 @@ import (
 
 	"les/pkg/ast"
 	"les/pkg/elab"
+	"les/pkg/imports"
 	"les/pkg/typerep"
 	"les/pkg/types"
 )
@@ -1061,6 +1062,7 @@ type ModuleValue struct {
 	Name    string
 	Exports map[string]Value
 	Types   map[string]Value
+	id      string // canonical path of the file it was loaded from
 }
 
 func (m *ModuleValue) String() string { return fmt.Sprintf("<module %s>", m.Name) }
@@ -1658,6 +1660,7 @@ type Environment struct {
 	evidence           *evidenceScope
 	store              map[string]Value
 	modules            map[string]*ModuleValue
+	imports            *fileImports // modules imported by the file whose top level this is
 	parent             *Environment
 	Inferencer         any                                     // *types.Inferencer if available
 	RawStdin           io.Reader                               // raw standard input
@@ -1668,6 +1671,7 @@ type Environment struct {
 	ActiveBufioWriters []*bufio.Writer                         // all active bufio.Writers created in this environment tree
 	bufioUnderlying    map[*bufio.Writer]io.Writer             // underlying target writer for custom bufio writers
 	Loader             func(path string) (*ModuleValue, error) // module loader callback
+	describe           func(path string) imports.Target        // tells which module Loader would load, without running it; nil if unknown
 	EnclosingFuncID    uint64                                  // 0 means top-level
 	ActiveClosureID    uint64                                  // 0 means not directly inside a closure call
 	ActiveLoopID       uint64                                  // 0 means not inside a loop
@@ -1688,6 +1692,7 @@ func NewEnvironment(parent *Environment) *Environment {
 	}
 	if parent != nil {
 		env.Loader = parent.Loader
+		env.describe = parent.describe
 		env.Inferencer = parent.Inferencer
 		env.evidence = parent.evidence
 		env.EnclosingFuncID = parent.EnclosingFuncID
@@ -1901,6 +1906,11 @@ func (env *Environment) RegisterModule(mod *ModuleValue) {
 }
 
 func (env *Environment) GetModule(name string) (*ModuleValue, bool) {
+	if env.imports != nil {
+		if m, ok := env.imports.names[name]; ok {
+			return m, true
+		}
+	}
 	if m, ok := env.modules[name]; ok {
 		return m, true
 	}

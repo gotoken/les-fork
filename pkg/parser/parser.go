@@ -251,6 +251,7 @@ func (p *Parser) parseImportStmt() *ast.ImportStmt {
 		return nil
 	}
 	alias := path
+	hasAs := false
 	if p.peekTokenIs(lexer.TokenIdent) && p.peekToken.Literal == "as" {
 		p.nextToken() // advance to 'as'
 		if !p.expectPeek(lexer.TokenIdent) {
@@ -258,6 +259,7 @@ func (p *Parser) parseImportStmt() *ast.ImportStmt {
 			return nil
 		}
 		alias = p.curToken.Literal
+		hasAs = true
 	}
 
 	p.consumeStmtEnd(false)
@@ -265,7 +267,21 @@ func (p *Parser) parseImportStmt() *ast.ImportStmt {
 		Position: pos,
 		Path:     path,
 		Alias:    alias,
+		HasAs:    hasAs,
 	}
+}
+
+// DeclaredModuleName returns the name in the module declaration at the top of
+// src, or "" if there is none. It does not parse the rest of src.
+func DeclaredModuleName(src string) string {
+	p := NewParser(lexer.NewLexer(src))
+	p.skipNewlines()
+	if p.curTokenIs(lexer.TokenModule) {
+		if decl := p.parseModuleDecl(); decl != nil {
+			return decl.Name
+		}
+	}
+	return ""
 }
 
 func (p *Parser) parseModuleDecl() *ast.ModuleDecl {

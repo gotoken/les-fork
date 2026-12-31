@@ -17,6 +17,7 @@ import (
 
 	"les/pkg/ast"
 	"les/pkg/elab"
+	"les/pkg/imports"
 	"les/pkg/typerep"
 	"les/pkg/types"
 )
@@ -167,19 +168,22 @@ func (ev *Evaluator) callValue(calleeVal Value, args []Value) (Value, error) {
 }
 
 func (ev *Evaluator) SetModuleLoader(loader func(path string) (*ModuleValue, error)) {
-	ev.builtinsEnv.Loader = loader
-	ev.globalEnv.Loader = loader
+	ev.setLoader(loader, nil)
+}
+
+func (ev *Evaluator) setLoader(loader func(path string) (*ModuleValue, error), describe func(path string) imports.Target) {
+	for _, env := range []*Environment{ev.builtinsEnv, ev.globalEnv} {
+		env.Loader, env.describe = loader, describe
+	}
 }
 
 func (ev *Evaluator) SetFileModuleLoader(fml *FileModuleLoader) {
 	ev.fileModuleLoader = fml
 	if fml != nil {
 		fml.SetParentEnv(ev.builtinsEnv)
-		ev.builtinsEnv.Loader = fml.Load
-		ev.globalEnv.Loader = fml.Load
+		ev.setLoader(fml.Load, fml.describe)
 	} else {
-		ev.builtinsEnv.Loader = nil
-		ev.globalEnv.Loader = nil
+		ev.setLoader(nil, nil)
 	}
 }
 
@@ -1719,8 +1723,7 @@ func (ev *Evaluator) ensureStdlibLoader(cat *elab.Catalog) {
 	if cat != nil {
 		ev.stdlibLoader.setTypeCatalog(cat)
 	}
-	ev.builtinsEnv.Loader = ev.stdlibLoader.Load
-	ev.globalEnv.Loader = ev.stdlibLoader.Load
+	ev.setLoader(ev.stdlibLoader.Load, ev.stdlibLoader.describe)
 }
 
 // EvalCheckedProgram evaluates a single, successfully checked AST. The caller
@@ -1765,6 +1768,12 @@ func (ev *Evaluator) evalProgram(prog *ast.Program) (val Value, err error) {
 		}
 	}
 	ev.ensureStdlibLoader(nil)
+	if ev.checkedRun {
+		// The inferencer has checked the imports; only name the file for Bind.
+		ev.globalEnv.fileImports().table.Begin(prog.Filename)
+	} else if err := ev.globalEnv.checkImports(prog); err != nil {
+		return nil, err
+	}
 	if ev.inferencer == nil {
 		inf := types.NewInferencer()
 		inf.UseLegacyEvaluation()
@@ -1834,7 +1843,7 @@ func (ev *Evaluator) evalProgram(prog *ast.Program) (val Value, err error) {
 
 	var lastVal Value = &TupleValue{Elements: []Value{}}
 	for _, stmt := range prog.Body {
-		v, e := ev.globalEnv.evalStmt(stmt)
+		v, e := ev.globalEnv.evalTopLevel(stmt)
 		if e != nil {
 			return nil, FormatRuntimeError(ev.globalEnv.Filename, stmt.Pos(), e)
 		}
@@ -2598,39 +2607,7 @@ func (env *Environment) evalStmt(stmt ast.Stmt) (Value, error) {
 		return nil, nil
 
 	case *ast.ImportStmt:
-		alias := s.Alias
-		if existingMod, ok := env.GetModule(s.Path); ok {
-			if alias != "" && alias != existingMod.Name {
-				aliasedMod := &ModuleValue{
-					Name:    alias,
-					Exports: existingMod.Exports,
-					Types:   existingMod.Types,
-				}
-				env.RegisterModule(aliasedMod)
-			}
-			return nil, nil
-		}
-		if env.Loader == nil {
-			return nil, fmt.Errorf("module loader not configured")
-		}
-		modVal, err := env.Loader(s.Path)
-		if err != nil {
-			return nil, fmt.Errorf("failed to import module '%s': %w", s.Path, err)
-		}
-		canonicalName := modVal.Name
-		if alias == "" {
-			alias = modVal.Name
-		}
-		// Register module with alias name
-		// Register module with alias name without mutating cached modVal
-		env.RegisterModule(&ModuleValue{Name: alias, Exports: modVal.Exports, Types: modVal.Types})
-		if s.Path != alias {
-			env.RegisterModule(&ModuleValue{Name: s.Path, Exports: modVal.Exports, Types: modVal.Types})
-		}
-		if canonicalName != "" && (s.Alias == "" || s.Alias == s.Path) && canonicalName != alias && canonicalName != s.Path {
-			env.RegisterModule(&ModuleValue{Name: canonicalName, Exports: modVal.Exports, Types: modVal.Types})
-		}
-		return nil, nil
+		return nil, env.evalImport(s)
 
 	default:
 		return nil, fmt.Errorf("unknown statement: %T", stmt)
@@ -7254,7 +7231,7 @@ func valueImplementsInterfaceValue(val Value, iface *InterfaceDefValue, env *Env
 		}
 		if declEnv != nil {
 			if iface.Env == nil && iface.ModuleName != "" {
-				if mod, found := declEnv.GetModule(iface.ModuleName); found {
+				if mod, found := declEnv.registeredModule(iface.ModuleName); found {
 					if expVal, exists := mod.Exports[lookupName]; exists {
 						embDef = asIface(expVal)
 					}

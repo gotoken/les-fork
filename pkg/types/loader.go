@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"les/pkg/imports"
 	"les/pkg/lexer"
 	"les/pkg/parser"
 	"les/pkg/typeid"
@@ -213,6 +214,28 @@ func ReadLocalModuleFileAt(baseDir, searchDir, modPath string, isCached func(can
 func ReadLocalModuleFile(baseDir, modPath string) (targetFile, canonicalKey string, content []byte, err error) {
 	targetFile, canonicalKey, content, _, err = ReadLocalModuleFileIfUncached(baseDir, modPath, nil)
 	return targetFile, canonicalKey, content, err
+}
+
+// DescribeModule says which module the file loaders find for modPath and what
+// it is called, without parsing or running it. The zero Target means that it
+// was not found.
+func DescribeModule(baseDir, searchDir, modPath string) imports.Target {
+	var id string
+	var content []byte
+	var err error
+	if stdlib.IsStdlibPath(modPath) {
+		id, content, err = stdlib.Resolve(modPath)
+	} else {
+		_, id, content, _, err = ReadLocalModuleFileAt(baseDir, searchDir, modPath, nil)
+	}
+	if err != nil {
+		return imports.Target{}
+	}
+	name := parser.DeclaredModuleName(string(content))
+	if name == "" {
+		name = path.Base(modPath)
+	}
+	return imports.Target{ID: id, Name: name, Known: true}
 }
 
 // Load resolves, parses, and type-checks a module, returning its ModuleType with exported symbols.

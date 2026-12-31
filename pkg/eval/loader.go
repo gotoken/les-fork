@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"les/pkg/elab"
+	"les/pkg/imports"
 	"les/pkg/lexer"
 	"les/pkg/parser"
 	"les/pkg/types"
@@ -57,6 +58,14 @@ func (fml *FileModuleLoader) SetParentEnv(env *Environment) {
 // setTypeCatalog opts into module elaboration. Use the same catalog with the
 // caller's static loader and install it before loading any modules.
 func (fml *FileModuleLoader) setTypeCatalog(c *elab.Catalog) { fml.catalog = c }
+
+// describe says which module Load would return for modPath, without running it.
+func (fml *FileModuleLoader) describe(modPath string) imports.Target {
+	if mod, ok := fml.cache[modPath]; ok {
+		return moduleTarget(mod)
+	}
+	return types.DescribeModule(fml.baseDir, fml.searchDir, modPath)
+}
 
 // Load loads the module from path (e.g. "std/yaml" or "math" -> baseDir/math.les).
 func (fml *FileModuleLoader) Load(modPath string) (*ModuleValue, error) {
@@ -162,8 +171,12 @@ func (fml *FileModuleLoader) Load(modPath string) (*ModuleValue, error) {
 
 	modEnv := NewEnvironment(fml.parentEnv)
 	modEnv.Loader = subEvalLoader.Load
+	modEnv.describe = subEvalLoader.describe
 	modEnv.Filename = targetFile
 	modEnv.Set("scriptName", StringValue(targetFile))
+	if err := modEnv.checkImports(prog); err != nil {
+		return nil, fmt.Errorf("import error in module '%s': %w", modName, err)
+	}
 
 	modInf := types.NewInferencer()
 	modInf.SetModuleLoader(subStaticLoader.Load)
@@ -190,7 +203,7 @@ func (fml *FileModuleLoader) Load(modPath string) (*ModuleValue, error) {
 	modEnv.Inferencer = modInf
 
 	for _, stmt := range prog.Body {
-		if _, err := modEnv.evalStmt(stmt); err != nil {
+		if _, err := modEnv.evalTopLevel(stmt); err != nil {
 			return nil, fmt.Errorf("runtime error in module '%s': %w", modName, FormatRuntimeError(modEnv.Filename, stmt.Pos(), err))
 		}
 	}
@@ -206,6 +219,7 @@ func (fml *FileModuleLoader) Load(modPath string) (*ModuleValue, error) {
 	modVal := &ModuleValue{
 		Name:    modName,
 		Exports: exports,
+		id:      canonicalKey,
 	}
 
 	fml.byCanonical[canonicalKey] = modVal
