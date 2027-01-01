@@ -578,8 +578,6 @@ func stringElement(v Value, visited map[any]bool, depth int, peek bool) string {
 		return "<thunk>"
 	}
 	switch val := v.(type) {
-	case nil:
-		return "<nil>"
 	case *TupleValue:
 		return val.stringWithVisited(visited, depth, peek)
 	case *DictValue:
@@ -587,6 +585,9 @@ func stringElement(v Value, visited map[any]bool, depth int, peek bool) string {
 	case *StructInstance:
 		return val.stringWithVisited(visited, depth, peek)
 	default:
+		if peek {
+			return diagLeaf(val)
+		}
 		return val.String()
 	}
 }
@@ -1121,6 +1122,7 @@ type StructInstance struct {
 	Fields         map[string]Value
 	Embedded       map[string]*StructInstance
 	IsInitializing bool
+	handle         *handleInspect // for a built-in handle, its own Inspect
 }
 
 // typeRep returns optional observed identity, not a runtime type check.

@@ -159,6 +159,7 @@ func (c *evalControl) deliverSignal(kind signalKind) (emergency bool, code int) 
 }
 
 // bindOpaqueInstanceMethods attaches identity ==, Inspect, and Type to an opaque module singleton/handle.
+// Runtime errors show the handle with inspectFn too, which must not evaluate anything.
 func bindOpaqueInstanceMethods(inst *StructInstance, typeName string, inspectFn func() string, showFuncType *types.FuncType) {
 	inst.Fields["=="] = &BuiltinFunc{
 		Name: "==",
@@ -170,13 +171,15 @@ func bindOpaqueInstanceMethods(inst *StructInstance, typeName string, inspectFn 
 			return BoolValue(ok && other == inst), nil
 		},
 	}
-	inst.Fields["Inspect"] = &BuiltinFunc{
+	inspect := &BuiltinFunc{
 		Name:     "Inspect",
 		FuncType: showFuncType,
 		Fn: func(args []Value) (Value, error) {
 			return StringValue(inspectFn()), nil
 		},
 	}
+	inst.Fields["Inspect"] = inspect
+	inst.handle = &handleInspect{fn: inspect, text: inspectFn}
 	inst.Fields["Type"] = &BuiltinFunc{
 		Name:     "Type",
 		FuncType: showFuncType,
