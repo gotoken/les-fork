@@ -2653,6 +2653,12 @@ func (env *Environment) invokeClosure(fn *Closure, argValues []Value, optBlock .
 	callEnv := NewEnvironment(fn.Env)
 	if env != nil {
 		callEnv.callDepth = env.callDepth + 1
+		// The callee works for the default that the caller is evaluating. A
+		// caller outside any leaves fn the one it was defined in, as when a
+		// method value bound earlier calls a block written in a default.
+		if env.inDefault != nil {
+			callEnv.inDefault = env.inDefault
+		}
 	} else {
 		callEnv.callDepth = 1
 	}
@@ -3723,7 +3729,7 @@ func (env *Environment) instantiateStructWithEvidence(sDef *StructDefValue, args
 		}
 		if _, ok := fields[fName]; !ok {
 			if defExpr, hasDef := sDef.FieldDefaults[fName]; hasDef {
-				fields[fName] = sDef.Env.newThunk(defExpr)
+				fields[fName] = env.trackDefault(sDef.Env.newThunk(defExpr), sDef.Env)
 			} else {
 				fields[fName] = &TupleValue{Elements: []Value{}}
 			}
@@ -3826,7 +3832,7 @@ func (env *Environment) instantiateStructWithEvidence(sDef *StructDefValue, args
 			if targetDef.Env != nil {
 				targetEnv = targetDef.Env
 			}
-			subInst, err := targetEnv.instantiateStruct(targetDef, []ast.Expr{})
+			subInst, err := targetEnv.within(env).instantiateStruct(targetDef, []ast.Expr{})
 			if err == nil {
 				embedded[lookupName] = subInst
 				fields[lookupName] = subInst
@@ -3875,7 +3881,7 @@ func (env *Environment) instantiateStructWithInit(sDef *StructDefValue, initDef 
 			continue
 		}
 		if defExpr, hasDef := sDef.FieldDefaults[fName]; hasDef {
-			fields[fName] = newCapturedThunk(defExpr, sDef.Env)
+			fields[fName] = env.trackDefault(newCapturedThunk(defExpr, sDef.Env), sDef.Env)
 		} else {
 			fields[fName] = &TupleValue{Elements: []Value{}}
 		}
@@ -3931,7 +3937,7 @@ func (env *Environment) instantiateStructWithInit(sDef *StructDefValue, initDef 
 				if targetDef.Env != nil {
 					targetEnv = targetDef.Env
 				}
-				subInst, err := targetEnv.instantiateStruct(targetDef, []ast.Expr{})
+				subInst, err := targetEnv.within(env).instantiateStruct(targetDef, []ast.Expr{})
 				if err == nil {
 					embedded[lookupName] = subInst
 					fields[lookupName] = subInst
@@ -4049,7 +4055,7 @@ func (env *Environment) instantiateStructWithInit(sDef *StructDefValue, initDef 
 					}
 				}
 			}
-			val := defaultEnv.newThunk(param.DefaultValue)
+			val := env.trackDefault(defaultEnv.newThunk(param.DefaultValue), defaultEnv)
 			argValues = append(argValues, val)
 			for _, fName := range sDef.FieldOrder {
 				if fName == param.Name {

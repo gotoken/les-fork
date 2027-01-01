@@ -1619,9 +1619,13 @@ func thunkRuntimePanic(thunk *Thunk, err error) string {
 
 // Force drives evaluation of Thunk until a concrete non-Thunk value is reached.
 func Force(v Value) Value {
+	// Defaults started here last until the final value is reached, as one may
+	// return the next one unevaluated.
+	var started *defaultEval
 	for {
 		thunk, ok := v.(*Thunk)
 		if !ok {
+			started.end()
 			return v
 		}
 		if thunk.Evaluated {
@@ -1630,6 +1634,14 @@ func Force(v Value) Value {
 		}
 		if thunk.Evaluating {
 			panic(thunkRuntimePanic(thunk, errors.New("blackhole: circular reference detected in lazy thunk")))
+		}
+		// Other thunks made during a default's evaluation inherit its mark.
+		if thunk.Env != nil && thunk.Env.inDefault != nil && thunk.Env.inDefault.thunk == thunk {
+			d := thunk.Env.inDefault
+			if err := d.start(); err != nil {
+				panic(thunkRuntimePanic(thunk, err))
+			}
+			d.next, started = started, d
 		}
 		thunk.Evaluating = true
 		var val Value
@@ -1650,6 +1662,71 @@ func Force(v Value) Value {
 		thunk.Env = nil // release the captured scope (and the old bindings it holds)
 		v = thunk.Value
 	}
+}
+
+// maxDefaultDepth limits how deeply struct defaults nest. Ordinary programs use
+// defaults in each call of a recursive function, so it is above maxCallDepth:
+// two in each call still reach the limit on calls. It is not far above, as the
+// error takes time in proportion to the square of the depth to come out of
+// nested calls with Go 1.26.
+const maxDefaultDepth = 10_000
+
+// defaultEval tracks the evaluation of one struct default, to end a default that
+// makes another instance and reads the same default there, endlessly. callDepth
+// does not see this: a default starts from the scope of the struct or of the
+// caller, and one that returns the next default unevaluated does not even grow
+// the Go stack.
+//
+// A default is a level deeper than the default that made its instance only while
+// that one is still being evaluated. Otherwise a long list built by defaults
+// could not be walked, nor could defaults read instances made before.
+type defaultEval struct {
+	thunk *Thunk       // the default; nil once started
+	outer *defaultEval // the evaluation that made the instance, if any; nil once started
+	depth int          // level while being evaluated, else 0
+	next  *defaultEval // the one started before in the same Force
+}
+
+// trackDefault records that th, the thunk of a default evaluated under scope,
+// belongs to an instance made in env.
+func (env *Environment) trackDefault(th *Thunk, scope *Environment) *Thunk {
+	// A thunk that captured nothing shares scope. Its default names nothing
+	// there that could lead back, and scope must not be marked.
+	if !th.Evaluated && th.Env != scope {
+		th.Env.inDefault = &defaultEval{thunk: th, outer: env.inDefault}
+	}
+	return th
+}
+
+func (d *defaultEval) start() error {
+	depth := 1
+	if d.outer != nil {
+		depth += d.outer.depth
+	}
+	if depth > maxDefaultDepth {
+		return fmt.Errorf("maximum call depth exceeded (%d)", maxDefaultDepth)
+	}
+	d.thunk, d.outer, d.depth = nil, nil, depth
+	return nil
+}
+
+// end ends d and the evaluations started before it in the same Force.
+func (d *defaultEval) end() {
+	for d != nil {
+		d.depth = 0
+		d, d.next = d.next, nil
+	}
+}
+
+// within returns the scope in which to make an embedded struct of an instance
+// made in maker: env, marked as part of the default evaluation of maker, if any.
+func (env *Environment) within(maker *Environment) *Environment {
+	if maker.inDefault == nil || env == maker {
+		return env
+	}
+	child := NewEnvironment(env)
+	child.inDefault = maker.inDefault
+	return child
 }
 
 // Environment stores bindings in current scope.
@@ -1676,6 +1753,7 @@ type Environment struct {
 	fieldScopes        map[string]*Environment                 // for captured field snapshots: maps field name to its originating field scope
 	ctrl               *evalControl                            // shared execution control for interrupt/signal cancellation
 	callDepth          int                                     // dynamic closure invocation depth for stack overflow protection
+	inDefault          *defaultEval                            // the evaluation of a struct default that this scope is part of, if any
 }
 
 func NewEnvironment(parent *Environment) *Environment {
@@ -1695,6 +1773,7 @@ func NewEnvironment(parent *Environment) *Environment {
 		env.Filename = parent.Filename
 		env.ctrl = parent.ctrl
 		env.callDepth = parent.callDepth
+		env.inDefault = parent.inDefault
 	}
 	return env
 }
