@@ -2058,7 +2058,7 @@ func declKeyName(t Type) string {
 		if typ.ParamID.Valid() {
 			return fmt.Sprintf("%q@%d:%d::%s", typ.ParamID.Source, typ.ParamID.Line, typ.ParamID.Col, typ.Name)
 		}
-		return typ.Name
+		return "[" + typ.Name + "]" // not a struct of that name without a DeclID
 	case *InterfaceType:
 		if typ.declTag == "" && typ.GenericOrigin != nil {
 			return typ.GenericOrigin.declTag + typ.Name

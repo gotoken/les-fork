@@ -107,6 +107,11 @@ func TestTypeArgumentsKeepTheirMeaning(t *testing.T) {
 			src:  "interface I[X]:\n    def Get(self): X\nstruct R[V]:\n    w: V\n    def Get(self) -> V: self.w\nstruct A:\n    z: Int = 1\ndef F[A](x, a: A):\n    t = (A().z, R(x) is I[A])\n    print t[0], t[1]\nF(1, 1)\n",
 			want: "1 true",
 		},
+		{
+			name: "struct with the name of a parameter of another declaration",
+			src:  "struct S:\n    P: Int = 1\n    def H(self) -> S: self.H()\nstruct T:\n    P: Int = 1\ninterface I[A]:\n    def H(self): A\nstruct B[T]:\n    v: T\n    def H(self, a: I[T]) -> Int: 1\nprint S() is I[T], S() is I[S]\n",
+			want: "false true",
+		},
 	} {
 		for _, mode := range runModes {
 			t.Run(tc.name+"/"+mode.name, func(t *testing.T) {
