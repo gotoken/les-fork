@@ -1302,6 +1302,83 @@ func (env *Environment) embeddedStructDef(sDef *StructDefValue, lookupName strin
 	return embDef
 }
 
+// promotedFrom returns the entry of sDef.EmbeddedNames that the field name is
+// promoted from, or "" if name is not a promoted field or is ambiguous. It
+// follows the rules of StructInstance.LookupMember.
+func (env *Environment) promotedFrom(sDef *StructDefValue, name string) string {
+	type embedding struct {
+		def  *StructDefValue
+		from string            // the entry of sDef.EmbeddedNames that leads to def
+		path []*StructDefValue // the definitions down to def, to end cycles
+	}
+	if slices.Contains(sDef.FieldOrder, name) || len(sDef.AllMethods[name]) > 0 {
+		return ""
+	}
+	visited := map[*StructDefValue]bool{sDef: true}
+	for level := []embedding{{def: sDef, path: []*StructDefValue{sDef}}}; len(level) > 0; {
+		var next []embedding
+		found, candidates := "", 0
+		for _, e := range level {
+			for _, embName := range e.def.EmbeddedNames {
+				lookupName, _, isGen := parseGenericTypeAnnot(embName)
+				if !isGen {
+					lookupName = embName
+				}
+				def := env.embeddedStructDef(e.def, lookupName)
+				if def == nil || visited[def] || slices.Contains(e.path, def) {
+					continue
+				}
+				// Each specialization of a generic struct is a definition of its own.
+				visited[def] = !isGen
+				from := e.from
+				if from == "" {
+					from = embName
+				}
+				if slices.Contains(def.FieldOrder, name) {
+					found = from
+					candidates++
+				} else if len(def.AllMethods[name]) > 0 {
+					candidates++
+				}
+				next = append(next, embedding{def: def, from: from, path: append(slices.Clip(e.path), def)})
+			}
+		}
+		if candidates > 0 {
+			if candidates > 1 {
+				return ""
+			}
+			return found
+		}
+		level = next
+	}
+	return ""
+}
+
+// takePromoted removes the promoted fields of sDef from fields and returns them
+// by the entry of sDef.EmbeddedNames that they are promoted from. A promoted
+// field is stored in the embedded value only, where the outer value finds it.
+func (env *Environment) takePromoted(sDef *StructDefValue, fields map[string]Value) map[string]map[string]Value {
+	if len(sDef.EmbeddedNames) == 0 {
+		return nil
+	}
+	var promoted map[string]map[string]Value
+	for name, v := range fields {
+		embName := env.promotedFrom(sDef, name)
+		if embName == "" {
+			continue
+		}
+		if promoted == nil {
+			promoted = make(map[string]map[string]Value)
+		}
+		if promoted[embName] == nil {
+			promoted[embName] = make(map[string]Value)
+		}
+		promoted[embName][name] = v
+		delete(fields, name)
+	}
+	return promoted
+}
+
 func specializeGenericValue(val Value, typeArgs []string, env *Environment) (Value, error) {
 	parseArgType := func(s string) types.Type {
 		if env != nil {
@@ -3452,7 +3529,7 @@ func (env *Environment) evalCallWithCalleeValue(callNode ast.Expr, args []ast.Ex
 		}
 		if reps := env.typeInfo().Constructor(callNode, env.typeBindings()); len(reps) > 0 && len(reps) == len(targetDef.typeParamsRep) {
 			// Preserve existing struct-definition identity: pass evidence separately.
-			return env.instantiateStructWithEvidence(targetDef, args, reps)
+			return env.instantiateStructWithEvidence(targetDef, args, reps, nil)
 		}
 		return env.instantiateStruct(targetDef, args)
 
@@ -3517,10 +3594,12 @@ func (env *Environment) evalOptionalChainExpr(e *ast.OptionalChainExpr) (Value, 
 }
 
 func (env *Environment) instantiateStruct(sDef *StructDefValue, args []ast.Expr) (*StructInstance, error) {
-	return env.instantiateStructWithEvidence(sDef, args, nil)
+	return env.instantiateStructWithEvidence(sDef, args, nil, nil)
 }
 
-func (env *Environment) instantiateStructWithEvidence(sDef *StructDefValue, args []ast.Expr, reps []typerep.Rep) (*StructInstance, error) {
+// instantiateStructWithEvidence also accepts named arguments as the values in
+// given: those for the promoted fields of an embedded struct.
+func (env *Environment) instantiateStructWithEvidence(sDef *StructDefValue, args []ast.Expr, reps []typerep.Rep, given map[string]Value) (*StructInstance, error) {
 	fields := make(map[string]Value)
 	embedded := make(map[string]*StructInstance)
 
@@ -3683,8 +3762,10 @@ func (env *Environment) instantiateStructWithEvidence(sDef *StructDefValue, args
 	}
 
 	if initDef, hasInit := sDef.Methods["init"]; hasInit {
-		return env.instantiateStructWithInit(sDef, initDef, args, reps)
+		return env.instantiateStructWithInit(sDef, initDef, args, reps, given)
 	}
+
+	maps.Copy(fields, given)
 
 	// Positional index for non-named arguments
 	posIdx := 0
@@ -3702,6 +3783,8 @@ func (env *Environment) instantiateStructWithEvidence(sDef *StructDefValue, args
 			}
 		}
 	}
+
+	promoted := env.takePromoted(sDef, fields)
 
 	isEmbeddedField := make(map[string]bool)
 	for _, embName := range sDef.EmbeddedNames {
@@ -3803,16 +3886,18 @@ func (env *Environment) instantiateStructWithEvidence(sDef *StructDefValue, args
 			if targetDef.Env != nil {
 				targetEnv = targetDef.Env
 			}
-			subInst, err := targetEnv.instantiateStruct(targetDef, []ast.Expr{})
+			subInst, err := targetEnv.instantiateStructWithEvidence(targetDef, nil, nil, promoted[embName])
 			if err == nil {
 				embedded[lookupName] = subInst
 				fields[lookupName] = subInst
 				if _, exists := fields[fName]; !exists {
 					fields[fName] = subInst
 				}
+				delete(promoted, embName)
 			}
 		}
 	}
+	env.updateEmbedded(sDef, fields, embedded, promoted)
 
 	inst := &StructInstance{
 		typeArgsRep: reps,
@@ -3835,6 +3920,7 @@ func (env *Environment) copyStructWith(base *StructInstance, sDef *StructDefValu
 	// Not maps.Clone: the maps of base may be nil
 	fields := make(map[string]Value)
 	maps.Copy(fields, base.Fields)
+	promoted := env.takePromoted(sDef, updates)
 	maps.Copy(fields, updates)
 	embedded := make(map[string]*StructInstance)
 	maps.Copy(embedded, base.Embedded)
@@ -3861,6 +3947,8 @@ func (env *Environment) copyStructWith(base *StructInstance, sDef *StructDefValu
 			}
 		}
 	}
+	env.dropPromoted(sDef, fields, embedded)
+	env.updateEmbedded(sDef, fields, embedded, promoted)
 	inst := &StructInstance{
 		typeArgsRep: reps,
 		Def:         sDef,
@@ -3878,7 +3966,61 @@ func (env *Environment) copyStructWith(base *StructInstance, sDef *StructDefValu
 	return inst
 }
 
-func (env *Environment) instantiateStructWithInit(sDef *StructDefValue, initDef *ast.FuncDef, args []ast.Expr, reps []typerep.Rep) (*StructInstance, error) {
+// dropPromoted removes from fields the promoted fields of sDef. They are there
+// only if the embedded value could not be created, and stay until there is one.
+func (env *Environment) dropPromoted(sDef *StructDefValue, fields map[string]Value, embedded map[string]*StructInstance) {
+	for embName, promoted := range env.takePromoted(sDef, fields) {
+		if lookupName, _ := embeddedKeys(embName); embedded[lookupName] == nil {
+			maps.Copy(fields, promoted)
+		}
+	}
+}
+
+// updateEmbedded replaces the embedded values that promoted has fields for (see
+// takePromoted) by copies with these fields. It goes in the order of the
+// embeddings, as making a copy can evaluate arguments.
+func (env *Environment) updateEmbedded(sDef *StructDefValue, fields map[string]Value, embedded map[string]*StructInstance, promoted map[string]map[string]Value) {
+	for _, embName := range sDef.EmbeddedNames {
+		updates := promoted[embName]
+		if updates == nil {
+			continue
+		}
+		lookupName, _ := embeddedKeys(embName)
+		if sub := embedded[lookupName]; sub != nil {
+			replaceEmbedded(fields, embedded, lookupName, env.copyStructWith(sub, sub.Def, updates, sub.typeArgsRep))
+		} else {
+			maps.Copy(fields, updates)
+		}
+	}
+}
+
+// forcePromotedDemands is for a struct with init that gets an argument for a
+// promoted field which demands evaluation. That argument is needed before the
+// embedded struct is created, so all demanding arguments are evaluated then, to
+// keep them in source order. It returns their values, or nil if there is no such
+// argument.
+func (env *Environment) forcePromotedDemands(args []ast.Expr, initParams []ast.FuncParam, isPromotedArg func(string) bool) map[ast.Expr]Value {
+	if !slices.ContainsFunc(args, func(arg ast.Expr) bool {
+		named, ok := arg.(*ast.NamedArgExpr)
+		return ok && env.isForceDemand(named.Value) && isPromotedArg(named.Name)
+	}) {
+		return nil
+	}
+	forced := make(map[ast.Expr]Value)
+	for _, arg := range args {
+		expr, used := arg, true
+		if named, ok := arg.(*ast.NamedArgExpr); ok {
+			isParam := slices.ContainsFunc(initParams, func(p ast.FuncParam) bool { return p.Name == named.Name })
+			expr, used = named.Value, isParam || isPromotedArg(named.Name)
+		}
+		if used && env.isForceDemand(expr) {
+			forced[expr] = env.forceExpr(expr)
+		}
+	}
+	return forced
+}
+
+func (env *Environment) instantiateStructWithInit(sDef *StructDefValue, initDef *ast.FuncDef, args []ast.Expr, reps []typerep.Rep, given map[string]Value) (*StructInstance, error) {
 	fields := make(map[string]Value)
 	embedded := make(map[string]*StructInstance)
 
@@ -3908,7 +4050,78 @@ func (env *Environment) instantiateStructWithInit(sDef *StructDefValue, initDef 
 		}
 	}
 
-	// 2. Auto-instantiate embedded struct instances if defined in environment
+	// 2. Determine init parameter list (skip explicit 'self' if present)
+	initParams := initDef.Params
+	if len(initParams) > 0 && initParams[0].Name == "self" {
+		initParams = initParams[1:]
+	}
+
+	namedArgs := make(map[string]ast.Expr)
+	var posArgs []ast.Expr
+	for _, arg := range args {
+		if named, ok := arg.(*ast.NamedArgExpr); ok {
+			namedArgs[named.Name] = named.Value
+		} else {
+			posArgs = append(posArgs, arg)
+		}
+	}
+	paramIndex := func(name string) int {
+		return slices.IndexFunc(initParams, func(p ast.FuncParam) bool { return p.Name == name })
+	}
+
+	// Named args for promoted fields that are not init parameters go to the
+	// embedded struct that owns them
+	isPromotedArg := func(name string) bool {
+		return paramIndex(name) < 0 && env.promotedFrom(sDef, name) != ""
+	}
+	forced := env.forcePromotedDemands(args, initParams, isPromotedArg)
+	force := func(expr ast.Expr) Value {
+		if v, ok := forced[expr]; ok {
+			return v
+		}
+		return env.forceExpr(expr)
+	}
+	others := make(map[string]Value)
+	for name, v := range given {
+		if paramIndex(name) < 0 {
+			others[name] = v
+		}
+	}
+	if len(sDef.EmbeddedNames) > 0 {
+		for _, arg := range args {
+			if named, ok := arg.(*ast.NamedArgExpr); ok && isPromotedArg(named.Name) {
+				v, ok := forced[named.Value]
+				if !ok {
+					v = env.evalLazyOrForcedExpr(named.Value)
+				}
+				others[named.Name] = v
+			}
+		}
+	}
+	promoted := env.takePromoted(sDef, others)
+
+	// passes reports whether init gets a value for a parameter or a named
+	// argument called name
+	passes := func(name string) bool {
+		if _, ok := namedArgs[name]; ok {
+			return true
+		}
+		if _, ok := given[name]; ok {
+			return true
+		}
+		i := paramIndex(name)
+		positional := 0
+		for _, p := range initParams[:max(i, 0)] {
+			if _, isNamed := namedArgs[p.Name]; !isNamed {
+				positional++
+			}
+		}
+		return i >= 0 && (positional < len(posArgs) || initParams[i].DefaultValue != nil)
+	}
+	// The promoted fields to set in an embedded value that is passed to init
+	deferred := make(map[string]map[string]Value)
+
+	// 3. Auto-instantiate embedded struct instances if defined in environment
 	for _, embName := range sDef.EmbeddedNames {
 		lookupName := embName
 		var embTypeArgs []string
@@ -3925,6 +4138,11 @@ func (env *Environment) instantiateStructWithInit(sDef *StructDefValue, initDef 
 		if sDef.Env != nil {
 			searchEnv = sDef.Env
 		}
+		_, fName := embeddedKeys(embName)
+		updates := promoted[embName]
+		if updates != nil && passes(fName) {
+			deferred[embName], updates = updates, nil
+		}
 		if targetDef := env.embeddedStructDef(sDef, lookupName); targetDef != nil {
 			if len(embTypeArgs) > 0 {
 				if sp, err := specializeGenericValue(targetDef, embTypeArgs, searchEnv); err == nil {
@@ -3937,21 +4155,20 @@ func (env *Environment) instantiateStructWithInit(sDef *StructDefValue, initDef 
 			if targetDef.Env != nil {
 				targetEnv = targetDef.Env
 			}
-			subInst, err := targetEnv.instantiateStruct(targetDef, []ast.Expr{})
+			subInst, err := targetEnv.instantiateStructWithEvidence(targetDef, nil, nil, updates)
 			if err == nil {
 				embedded[lookupName] = subInst
 				fields[lookupName] = subInst
-				fName := lookupName
-				if strings.Contains(fName, "::") {
-					parts := strings.Split(fName, "::")
-					fName = parts[len(parts)-1]
-				}
 				fields[fName] = subInst
 			}
 		}
+		// Without an embedded value, the fields stay here (see dropPromoted)
+		if embedded[lookupName] == nil {
+			maps.Copy(fields, updates)
+		}
 	}
 
-	// 3. Create initializing instance
+	// 4. Create initializing instance
 	inst := &StructInstance{
 		typeArgsRep:    reps,
 		Def:            sDef,
@@ -3961,25 +4178,9 @@ func (env *Environment) instantiateStructWithInit(sDef *StructDefValue, initDef 
 		IsInitializing: true,
 	}
 
-	// 4. Determine init parameter list (skip explicit 'self' if present)
-	initParams := initDef.Params
-	if len(initParams) > 0 && initParams[0].Name == "self" {
-		initParams = initParams[1:]
-	}
-
 	// 5. Match arguments to init parameters and perform auto-binding for matching fields
 	var argValues []Value
 	posIdx := 0
-
-	namedArgs := make(map[string]ast.Expr)
-	var posArgs []ast.Expr
-	for _, arg := range args {
-		if named, ok := arg.(*ast.NamedArgExpr); ok {
-			namedArgs[named.Name] = named.Value
-		} else {
-			posArgs = append(posArgs, arg)
-		}
-	}
 
 	for _, param := range initParams {
 		if param.IsVariadic {
@@ -3987,7 +4188,7 @@ func (env *Environment) instantiateStructWithInit(sDef *StructDefValue, initDef 
 			for p := posIdx; p < len(posArgs); p++ {
 				var val Value
 				if env.isForceDemand(posArgs[p]) {
-					val = env.forceExpr(posArgs[p])
+					val = force(posArgs[p])
 				} else if lit, ok := evalLiteral(posArgs[p]); ok {
 					val = lit
 				} else {
@@ -4007,17 +4208,22 @@ func (env *Environment) instantiateStructWithInit(sDef *StructDefValue, initDef 
 		}
 
 		var argExpr ast.Expr
-		if expr, ok := namedArgs[param.Name]; ok {
+		givenVal, isGiven := given[param.Name]
+		if isGiven {
+			// No expression: the value is shared with the outer constructor
+		} else if expr, ok := namedArgs[param.Name]; ok {
 			argExpr = expr
 		} else if posIdx < len(posArgs) {
 			argExpr = posArgs[posIdx]
 			posIdx++
 		}
 
-		if argExpr != nil {
+		if argExpr != nil || isGiven {
 			var val Value
-			if env.isForceDemand(argExpr) {
-				val = env.forceExpr(argExpr)
+			if isGiven {
+				val = givenVal
+			} else if env.isForceDemand(argExpr) {
+				val = force(argExpr)
 			} else if lit, ok := evalLiteral(argExpr); ok {
 				val = lit
 			} else {
@@ -4065,6 +4271,18 @@ func (env *Environment) instantiateStructWithInit(sDef *StructDefValue, initDef 
 		}
 	}
 
+	// An outer constructor can also pass values for fields that are not parameters
+	for name, val := range others {
+		if slices.Contains(sDef.FieldOrder, name) {
+			fields[name] = val
+		}
+	}
+	passed := make(map[string]Value, len(deferred))
+	for embName := range deferred {
+		_, fName := embeddedKeys(embName)
+		passed[embName] = fields[fName]
+	}
+
 	// 6. Bind and invoke init
 	closure := inst.bindMethod(initDef)
 	_, err := env.invokeClosure(closure, argValues)
@@ -4097,6 +4315,17 @@ func (env *Environment) instantiateStructWithInit(sDef *StructDefValue, initDef 
 			}
 		}
 	}
+
+	// A passed embedded value gets the promoted fields passed with it, unless
+	// init replaced it
+	for _, embName := range sDef.EmbeddedNames {
+		lookupName, _ := embeddedKeys(embName)
+		if v, ok := PeekEvaluated(passed[embName]); !ok || v != Value(embedded[lookupName]) {
+			delete(deferred, embName)
+		}
+	}
+	env.updateEmbedded(sDef, fields, embedded, deferred)
+	env.dropPromoted(sDef, fields, embedded)
 
 	// 7. Freeze instance
 	inst.IsInitializing = false
