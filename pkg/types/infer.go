@@ -2099,6 +2099,22 @@ func (inf *Inferencer) inferOtherStmt(stmt ast.Stmt) error {
 			}
 		}
 
+		expansion := newExpansionCheck(st, st.TypeParams)
+		for _, f := range s.Fields {
+			used := expansion.add(st.Fields[f.Name])
+			if used == nil {
+				continue
+			}
+			if origScope != nil {
+				inf.scope = origScope
+			}
+			kind := "field"
+			if f.IsEmbedded {
+				kind = "embedded struct"
+			}
+			return inf.posErr(f.Position, "%s", endlessMessage("struct", st.Name, st.TypeParams, kind, f.Name, used))
+		}
+
 		// A field and a method with the same name in one struct are rejected, like in Go.
 		// Promoted members of embedded structs are not affected.
 		for _, m := range s.Methods {
@@ -2661,6 +2677,9 @@ func (inf *Inferencer) inferOtherStmt(stmt ast.Stmt) error {
 		}
 
 		// Next, process direct methods on interface
+		// Each method is checked as it is added: the next one may instantiate
+		// the interface, which would not end for a growing method.
+		expansion := newExpansionCheck(iface, iface.TypeParams)
 		for _, m := range s.Methods {
 			var mTypeParams []TypeParamDef
 			prevInfScope := inf.scope
@@ -2820,6 +2839,12 @@ func (inf *Inferencer) inferOtherStmt(stmt ast.Stmt) error {
 				}
 			}
 			iface.Methods[m.Name] = mSig
+			if used := expansion.add(mSig); used != nil {
+				if origScope != nil {
+					inf.scope = origScope
+				}
+				return inf.posErr(m.Position, "%s", endlessMessage("interface", iface.Name, iface.TypeParams, "method", m.Name, used))
+			}
 		}
 
 		// Validate default type parameters against constraints now that interface methods are registered
