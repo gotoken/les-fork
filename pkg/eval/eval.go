@@ -2056,6 +2056,15 @@ func (env *Environment) evalLazyOrForcedExpr(expr ast.Expr) Value {
 	return env.newThunk(expr)
 }
 
+// evalConstructorArg is evalLazyOrForcedExpr for an argument of a constructor,
+// given the arguments that are evaluated already.
+func (env *Environment) evalConstructorArg(expr ast.Expr, evaluated map[ast.Expr]Value) Value {
+	if v, ok := evaluated[expr]; ok {
+		return v
+	}
+	return env.evalLazyOrForcedExpr(expr)
+}
+
 func isTypeDefRuntimeValue(v Value) bool {
 	if ev, evaluated := PeekEvaluated(v); evaluated {
 		v = ev
@@ -3398,11 +3407,24 @@ func (env *Environment) evalCallWithCalleeValue(callNode ast.Expr, args []ast.Ex
 				}
 			}
 		}
+		// Arguments that demand evaluation are evaluated only once, above.
+		var evaluated map[ast.Expr]Value
+		for i, a := range args {
+			if env.isForceDemand(a) {
+				if evaluated == nil {
+					evaluated = make(map[ast.Expr]Value)
+				}
+				if named, ok := a.(*ast.NamedArgExpr); ok {
+					a = named.Value
+				}
+				evaluated[a] = argValues[i]
+			}
+		}
 		if reps := env.typeInfo().Constructor(callNode, env.typeBindings()); len(reps) > 0 && len(reps) == len(targetDef.typeParamsRep) {
 			// Preserve existing struct-definition identity: pass evidence separately.
-			return env.instantiateStructWithEvidence(targetDef, args, reps)
+			return env.instantiateStructWithEvidence(targetDef, args, evaluated, reps)
 		}
-		return env.instantiateStruct(targetDef, args)
+		return env.instantiateStructWithEvidence(targetDef, args, evaluated, nil)
 
 	default:
 		return nil, fmt.Errorf("cannot call non-function value: %v", calleeVal)
@@ -3465,10 +3487,12 @@ func (env *Environment) evalOptionalChainExpr(e *ast.OptionalChainExpr) (Value, 
 }
 
 func (env *Environment) instantiateStruct(sDef *StructDefValue, args []ast.Expr) (*StructInstance, error) {
-	return env.instantiateStructWithEvidence(sDef, args, nil)
+	return env.instantiateStructWithEvidence(sDef, args, nil, nil)
 }
 
-func (env *Environment) instantiateStructWithEvidence(sDef *StructDefValue, args []ast.Expr, reps []typerep.Rep) (*StructInstance, error) {
+// instantiateStructWithEvidence uses the values in evaluated for the arguments
+// that the caller has evaluated already.
+func (env *Environment) instantiateStructWithEvidence(sDef *StructDefValue, args []ast.Expr, evaluated map[ast.Expr]Value, reps []typerep.Rep) (*StructInstance, error) {
 	fields := make(map[string]Value)
 	embedded := make(map[string]*StructInstance)
 
@@ -3569,44 +3593,29 @@ func (env *Environment) instantiateStructWithEvidence(sDef *StructDefValue, args
 				}
 			}
 			if hasNamedInRest || !canBeFirstPositional {
-				th0 := env.newThunk(args[0])
-				isPotentialBase := false
-				if th0.InferredType != nil {
-					if st, ok := th0.InferredType.(*types.StructType); ok && st.Name == sDef.Name {
-						isPotentialBase = true
+				first, done := evaluated[args[0]]
+				if !done {
+					// The field or parameter shares this evaluation.
+					th := env.newThunk(args[0])
+					first = th
+					if evaluated == nil {
+						evaluated = make(map[ast.Expr]Value)
 					}
+					evaluated[args[0]] = th.deferResult()
 				}
-				if !isPotentialBase {
-					val := Force(th0)
-					if si, ok := val.(*StructInstance); ok && si.Def != nil {
-						siRoot := si.Def
-						if siRoot.Origin != nil {
-							siRoot = siRoot.Origin
-						}
-						sDefRoot := sDef
-						if sDefRoot.Origin != nil {
-							sDefRoot = sDefRoot.Origin
-						}
-						if siRoot == sDefRoot {
-							isPotentialBase = true
-						}
+				val := Force(first)
+				if si, ok := val.(*StructInstance); ok && si.Def != nil {
+					siRoot := si.Def
+					if siRoot.Origin != nil {
+						siRoot = siRoot.Origin
 					}
-				}
-				if isPotentialBase {
-					val := Force(th0)
-					if si, ok := val.(*StructInstance); ok && si.Def != nil {
-						siRoot := si.Def
-						if siRoot.Origin != nil {
-							siRoot = siRoot.Origin
-						}
-						sDefRoot := sDef
-						if sDefRoot.Origin != nil {
-							sDefRoot = sDefRoot.Origin
-						}
-						if siRoot == sDefRoot {
-							baseInstance = si
-							argStartIdx = 1
-						}
+					sDefRoot := sDef
+					if sDefRoot.Origin != nil {
+						sDefRoot = sDefRoot.Origin
+					}
+					if siRoot == sDefRoot {
+						baseInstance = si
+						argStartIdx = 1
 					}
 				}
 			}
@@ -3624,11 +3633,11 @@ func (env *Environment) instantiateStructWithEvidence(sDef *StructDefValue, args
 		for i := argStartIdx; i < len(args); i++ {
 			arg := args[i]
 			if named, ok := arg.(*ast.NamedArgExpr); ok {
-				fields[named.Name] = env.evalLazyOrForcedExpr(named.Value)
+				fields[named.Name] = env.evalConstructorArg(named.Value, evaluated)
 			} else {
 				if posIdx < len(sDef.FieldOrder) {
 					fName := sDef.FieldOrder[posIdx]
-					fields[fName] = env.evalLazyOrForcedExpr(arg)
+					fields[fName] = env.evalConstructorArg(arg, evaluated)
 					posIdx++
 				}
 			}
@@ -3682,7 +3691,7 @@ func (env *Environment) instantiateStructWithEvidence(sDef *StructDefValue, args
 	}
 
 	if initDef, hasInit := sDef.Methods["init"]; hasInit {
-		return env.instantiateStructWithInit(sDef, initDef, args, reps)
+		return env.instantiateStructWithInit(sDef, initDef, args, evaluated, reps)
 	}
 
 	// Positional index for non-named arguments
@@ -3691,12 +3700,12 @@ func (env *Environment) instantiateStructWithEvidence(sDef *StructDefValue, args
 	for i := argStartIdx; i < len(args); i++ {
 		arg := args[i]
 		if named, ok := arg.(*ast.NamedArgExpr); ok {
-			fields[named.Name] = env.evalLazyOrForcedExpr(named.Value)
+			fields[named.Name] = env.evalConstructorArg(named.Value, evaluated)
 		} else {
 			// Positional argument
 			if posIdx < len(sDef.FieldOrder) {
 				fName := sDef.FieldOrder[posIdx]
-				fields[fName] = env.evalLazyOrForcedExpr(arg)
+				fields[fName] = env.evalConstructorArg(arg, evaluated)
 				posIdx++
 			}
 		}
@@ -3851,7 +3860,7 @@ func (env *Environment) instantiateStructWithEvidence(sDef *StructDefValue, args
 	return inst, nil
 }
 
-func (env *Environment) instantiateStructWithInit(sDef *StructDefValue, initDef *ast.FuncDef, args []ast.Expr, reps []typerep.Rep) (*StructInstance, error) {
+func (env *Environment) instantiateStructWithInit(sDef *StructDefValue, initDef *ast.FuncDef, args []ast.Expr, evaluated map[ast.Expr]Value, reps []typerep.Rep) (*StructInstance, error) {
 	fields := make(map[string]Value)
 	embedded := make(map[string]*StructInstance)
 
@@ -3980,15 +3989,7 @@ func (env *Environment) instantiateStructWithInit(sDef *StructDefValue, initDef 
 		if param.IsVariadic {
 			var rest []Value
 			for p := posIdx; p < len(posArgs); p++ {
-				var val Value
-				if env.isForceDemand(posArgs[p]) {
-					val = env.forceExpr(posArgs[p])
-				} else if lit, ok := evalLiteral(posArgs[p]); ok {
-					val = lit
-				} else {
-					val = env.newThunk(posArgs[p])
-				}
-				rest = append(rest, val)
+				rest = append(rest, env.evalConstructorArg(posArgs[p], evaluated))
 			}
 			tup := &TupleValue{Elements: rest}
 			for _, fName := range sDef.FieldOrder {
@@ -4010,14 +4011,7 @@ func (env *Environment) instantiateStructWithInit(sDef *StructDefValue, initDef 
 		}
 
 		if argExpr != nil {
-			var val Value
-			if env.isForceDemand(argExpr) {
-				val = env.forceExpr(argExpr)
-			} else if lit, ok := evalLiteral(argExpr); ok {
-				val = lit
-			} else {
-				val = env.newThunk(argExpr)
-			}
+			val := env.evalConstructorArg(argExpr, evaluated)
 			argValues = append(argValues, val)
 
 			// Auto-bind: if param name matches struct field, assign to fields
@@ -4053,7 +4047,11 @@ func (env *Environment) instantiateStructWithInit(sDef *StructDefValue, initDef 
 		if !foundInParams {
 			for _, fName := range sDef.FieldOrder {
 				if fName == name {
-					fields[name] = env.newThunk(expr)
+					if v, ok := evaluated[expr]; ok {
+						fields[name] = v
+					} else {
+						fields[name] = env.newThunk(expr)
+					}
 					break
 				}
 			}

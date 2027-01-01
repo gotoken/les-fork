@@ -1560,6 +1560,18 @@ func NewActionThunk(producer func() (Value, error)) *Thunk {
 	}
 }
 
+// deferResult returns an unevaluated copy of t that shares its result. It is
+// called before t is forced: until the copy is forced as well, type tests and
+// inferred type arguments treat it like t was before.
+func (t *Thunk) deferResult() *Thunk {
+	if t.Evaluated {
+		return t
+	}
+	deferred := *t
+	deferred.Producer = func() (Value, error) { return Force(t), nil }
+	return &deferred
+}
+
 func (t *Thunk) String() string {
 	if t.Evaluated {
 		return t.Value.String()
