@@ -894,6 +894,55 @@ func parseTypeAnnotInEnv(annot string, env *Environment) (types.Type, error) {
 	return types.ParseTypeAnnot(annot)
 }
 
+// instantiateForSig instantiates a generic method for the interface signature
+// it is checked against, if the type checker would accept it there.
+func instantiateForSig(ft *types.FuncType, sig ast.MethodSig, env *Environment) *types.FuncType {
+	if len(ft.TypeParams) == 0 {
+		return ft
+	}
+	var inf *types.Inferencer
+	if env != nil {
+		inf, _ = env.Inferencer.(*types.Inferencer)
+	}
+	params := make(map[string]types.Type)
+	parse := func(annot string) types.Type {
+		if annot == "" {
+			return types.TypeUnknown
+		}
+		if t, err := types.ParseTypeAnnotWithEnv(annot, inf, params); err == nil && t != nil {
+			return t
+		}
+		if t, err := parseTypeAnnotInEnv(annot, env); err == nil && t != nil {
+			return t
+		}
+		// A parameter of the interface fits only itself.
+		return &types.TypeParamType{Name: annot}
+	}
+	target := &types.FuncType{}
+	for _, tp := range sig.TypeParams {
+		def := types.TypeParamDef{Name: tp.Name}
+		if tp.Constraint != "" {
+			def.Constraint = parse(tp.Constraint)
+		}
+		target.TypeParams = append(target.TypeParams, def)
+		params[tp.Name] = &types.TypeParamType{Name: tp.Name, Constraint: def.Constraint}
+	}
+	args := &types.TupleType{}
+	for _, p := range sig.Params {
+		if p.Name != "self" {
+			args.Elems = append(args.Elems, parse(p.TypeAnnot))
+		}
+	}
+	target.Arg, target.Ret = args, parse(sig.ReturnType)
+	if sig.BlockParam != nil {
+		target.BlockParam = parse(sig.BlockParam.TypeAnnot)
+	}
+	if !types.IsAssignableTo(ft, target) {
+		return ft
+	}
+	return ft.InstantiateFor(target)
+}
+
 func resolveTypeParamFromEnv(t types.Type, env *Environment, inf *types.Inferencer) types.Type {
 	if t == nil || !types.ContainsSelfOrParam(t) || env == nil {
 		return t
@@ -929,7 +978,11 @@ func resolveTypeParamFromEnv(t types.Type, env *Environment, inf *types.Inferenc
 		}
 	}
 	if len(bindings) > 0 {
-		subT := types.Substitute(t, bindings)
+		named := make(map[types.ParamKey]types.Type, len(bindings))
+		for name, b := range bindings {
+			named[types.ParamNamed(name)] = b
+		}
+		subT := types.Substitute(t, named)
 		if selfT, ok := bindings["Self"]; ok {
 			subT = types.SubstituteSelf(subT, selfT)
 		}
@@ -1317,12 +1370,12 @@ func specializeGenericValue(val Value, typeArgs []string, env *Environment) (Val
 		if v.StructType != nil {
 			if st, ok := v.StructType.(*types.StructType); ok && len(st.TypeParams) > 0 {
 				argTypes := make([]types.Type, len(fullArgs))
-				bindings := make(map[string]types.Type)
+				bindings := make(map[types.ParamKey]types.Type)
 				for i, argStr := range fullArgs {
 					argT := parseArgType(argStr)
 					argTypes[i] = argT
 					if i < len(st.TypeParams) {
-						bindings[st.TypeParams[i].Name] = argT
+						bindings[st.TypeParams[i].Key()] = argT
 					}
 				}
 				if len(argTypes) == len(st.TypeParams) {
@@ -1365,12 +1418,12 @@ func specializeGenericValue(val Value, typeArgs []string, env *Environment) (Val
 		if v.FuncType != nil {
 			if ft, ok := v.FuncType.(*types.FuncType); ok && len(ft.TypeParams) > 0 {
 				argTypes := make([]types.Type, len(fullArgs))
-				bindings := make(map[string]types.Type)
+				bindings := make(map[types.ParamKey]types.Type)
 				for i, argStr := range fullArgs {
 					argT := parseArgType(argStr)
 					argTypes[i] = argT
 					if i < len(ft.TypeParams) {
-						bindings[ft.TypeParams[i].Name] = argT
+						bindings[ft.TypeParams[i].Key()] = argT
 					}
 				}
 				if len(bindings) > 0 {
@@ -7039,6 +7092,7 @@ func valueImplementsInterfaceValue(val Value, iface *InterfaceDefValue, env *Env
 				return false
 			}
 			if ft, ok := fn.FuncType.(*types.FuncType); ok && ft != nil {
+				ft = instantiateForSig(ft, sig, env)
 				if sig.ReturnType != "" && sig.ReturnType != "Unknown" && ft.Ret != nil && !hasUnboundTypeParam(sig.ReturnType) {
 					var inf *types.Inferencer
 					if env != nil && env.Inferencer != nil {
@@ -7092,6 +7146,7 @@ func valueImplementsInterfaceValue(val Value, iface *InterfaceDefValue, env *Env
 						return false
 					}
 					if ft, ok := targetClosure.FuncType.(*types.FuncType); ok && ft != nil {
+						ft = instantiateForSig(ft, sig, env)
 						if sig.ReturnType != "" && sig.ReturnType != "Unknown" && ft.Ret != nil && !hasUnboundTypeParam(sig.ReturnType) {
 							var inf *types.Inferencer
 							if env != nil && env.Inferencer != nil {
@@ -7136,6 +7191,7 @@ func valueImplementsInterfaceValue(val Value, iface *InterfaceDefValue, env *Env
 				}
 			} else {
 				if ft, ok := fn.FuncType.(*types.FuncType); ok && ft != nil {
+					ft = instantiateForSig(ft, sig, env)
 					minA := ft.MinArgs()
 					maxA := ft.MaxArgs()
 					if expectedCount < minA || (maxA >= 0 && expectedCount > maxA) {

@@ -2,6 +2,7 @@ package types
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 
 	"les/pkg/ast"
@@ -536,6 +537,8 @@ type Inferencer struct {
 	// lambdaParamTypes stores propagated parameter types for unannotated lambda
 	// parameters without mutating AST TypeAnnot strings.
 	lambdaParamTypes map[*ast.LambdaExpr][]Type
+	// blockParamTypes does the same for the parameters of blocks.
+	blockParamTypes map[*ast.FuncParam]Type
 	filename         string
 	warnUnknown   bool
 	warnRedundant bool
@@ -1720,14 +1723,14 @@ func (inf *Inferencer) inferOtherStmt(stmt ast.Stmt) error {
 					}
 					defType = dType
 				}
-				typeParamDefs[i] = TypeParamDef{Name: tp.Name, Constraint: tpTypes[i].Constraint, Default: defType}
+				typeParamDefs[i] = TypeParamDef{ParamID: tpTypes[i].ParamID, Name: tp.Name, Constraint: tpTypes[i].Constraint, Default: defType}
 			}
-			defaultBindings := make(map[string]Type)
+			defaultBindings := make(map[ParamKey]Type)
 			for _, tp := range typeParamDefs {
 				curDefault := tp.Default
 				if curDefault != nil {
 					curDefault = Substitute(curDefault, defaultBindings)
-					defaultBindings[tp.Name] = curDefault
+					defaultBindings[tp.Key()] = curDefault
 				}
 				if tp.Constraint != nil && curDefault != nil {
 					curConstraint := Substitute(tp.Constraint, defaultBindings)
@@ -2042,7 +2045,7 @@ func (inf *Inferencer) inferOtherStmt(stmt ast.Stmt) error {
 					defType = dType
 				}
 				/* struct type param */
-				typeParamDefs[i] = TypeParamDef{Name: tp.Name, Constraint: tpTypes[i].Constraint, Default: defType}
+				typeParamDefs[i] = TypeParamDef{ParamID: tpTypes[i].ParamID, Name: tp.Name, Constraint: tpTypes[i].Constraint, Default: defType}
 			}
 		}
 		st.TypeParams = typeParamDefs
@@ -2171,14 +2174,14 @@ func (inf *Inferencer) inferOtherStmt(stmt ast.Stmt) error {
 						}
 						defType = dType
 					}
-					mTypeParams[i] = TypeParamDef{Name: tp.Name, Constraint: tpTypes[i].Constraint, Default: defType}
+					mTypeParams[i] = TypeParamDef{ParamID: tpTypes[i].ParamID, Name: tp.Name, Constraint: tpTypes[i].Constraint, Default: defType}
 				}
-				defaultBindings := make(map[string]Type)
+				defaultBindings := make(map[ParamKey]Type)
 				for _, tp := range mTypeParams {
 					curDefault := tp.Default
 					if curDefault != nil {
 						curDefault = Substitute(curDefault, defaultBindings)
-						defaultBindings[tp.Name] = curDefault
+						defaultBindings[tp.Key()] = curDefault
 					}
 					if tp.Constraint != nil && curDefault != nil {
 						curConstraint := Substitute(tp.Constraint, defaultBindings)
@@ -2338,6 +2341,7 @@ func (inf *Inferencer) inferOtherStmt(stmt ast.Stmt) error {
 						ret = NewUnionType(unaryFT.Ret, binaryFT.Ret)
 					}
 					st.Methods[m.Name] = &FuncType{
+						TypeParams:    binaryFT.TypeParams,
 						Arg:           binaryFT.Arg,
 						OverloadUnion: fmt.Sprintf("%s | %s", unaryFT.String(), binaryFT.String()),
 						Overloads:     []*FuncType{unaryFT, binaryFT},
@@ -2376,12 +2380,12 @@ func (inf *Inferencer) inferOtherStmt(stmt ast.Stmt) error {
 		}
 
 		// Validate default type parameters against constraints now that methods and fields are registered
-		defaultBindings := make(map[string]Type)
+		defaultBindings := make(map[ParamKey]Type)
 		for _, tp := range st.TypeParams {
 			curDefault := tp.Default
 			if curDefault != nil {
 				curDefault = Substitute(curDefault, defaultBindings)
-				defaultBindings[tp.Name] = curDefault
+				defaultBindings[tp.Key()] = curDefault
 			}
 			if tp.Constraint != nil && curDefault != nil {
 				curConstraint := Substitute(tp.Constraint, defaultBindings)
@@ -2604,7 +2608,7 @@ func (inf *Inferencer) inferOtherStmt(stmt ast.Stmt) error {
 					defType = dType
 				}
 				/* iface type param */
-				typeParamDefs[i] = TypeParamDef{Name: tp.Name, Constraint: tpTypes[i].Constraint, Default: defType}
+				typeParamDefs[i] = TypeParamDef{ParamID: tpTypes[i].ParamID, Name: tp.Name, Constraint: tpTypes[i].Constraint, Default: defType}
 			}
 		}
 
@@ -2636,7 +2640,7 @@ func (inf *Inferencer) inferOtherStmt(stmt ast.Stmt) error {
 
 			for mName, mSig := range resolvedEmb.Methods {
 				if existingSig, exists := iface.Methods[mName]; exists {
-					if !existingSig.Equals(mSig) {
+					if !existingSig.Equals(mSig.matchParams(existingSig)) {
 						if origScope != nil {
 							inf.scope = origScope
 						}
@@ -2697,14 +2701,14 @@ func (inf *Inferencer) inferOtherStmt(stmt ast.Stmt) error {
 						}
 						defType = dType
 					}
-					mTypeParams[i] = TypeParamDef{Name: tp.Name, Constraint: tpTypes[i].Constraint, Default: defType}
+					mTypeParams[i] = TypeParamDef{ParamID: tpTypes[i].ParamID, Name: tp.Name, Constraint: tpTypes[i].Constraint, Default: defType}
 				}
-				defaultBindings := make(map[string]Type)
+				defaultBindings := make(map[ParamKey]Type)
 				for _, tp := range mTypeParams {
 					curDefault := tp.Default
 					if curDefault != nil {
 						curDefault = Substitute(curDefault, defaultBindings)
-						defaultBindings[tp.Name] = curDefault
+						defaultBindings[tp.Key()] = curDefault
 					}
 					if tp.Constraint != nil && curDefault != nil {
 						curConstraint := Substitute(tp.Constraint, defaultBindings)
@@ -2811,7 +2815,7 @@ func (inf *Inferencer) inferOtherStmt(stmt ast.Stmt) error {
 			}
 
 			if existingSig, exists := iface.Methods[m.Name]; exists {
-				if !existingSig.Equals(mSig) {
+				if !existingSig.Equals(mSig.matchParams(existingSig)) {
 					if origScope != nil {
 						inf.scope = origScope
 					}
@@ -2822,12 +2826,12 @@ func (inf *Inferencer) inferOtherStmt(stmt ast.Stmt) error {
 		}
 
 		// Validate default type parameters against constraints now that interface methods are registered
-		defaultBindings := make(map[string]Type)
+		defaultBindings := make(map[ParamKey]Type)
 		for _, tp := range iface.TypeParams {
 			curDefault := tp.Default
 			if curDefault != nil {
 				curDefault = Substitute(curDefault, defaultBindings)
-				defaultBindings[tp.Name] = curDefault
+				defaultBindings[tp.Key()] = curDefault
 			}
 			if tp.Constraint != nil && curDefault != nil {
 				curConstraint := Substitute(tp.Constraint, defaultBindings)
@@ -2971,7 +2975,7 @@ func (inf *Inferencer) instantiateExplicitTypeArgs(e ast.Expr, targetT Type, arg
 			if err := ValidateTypeConstraints(fnT.TypeParams, args); err != nil {
 				return nil, false, inf.nodeErr(e, "%s", err.Error())
 			}
-			bindings := make(map[string]Type)
+			bindings := make(map[ParamKey]Type)
 			fullArgs := make([]Type, len(fnT.TypeParams))
 			for i, tp := range fnT.TypeParams {
 				if i < len(args) {
@@ -2981,7 +2985,7 @@ func (inf *Inferencer) instantiateExplicitTypeArgs(e ast.Expr, targetT Type, arg
 				} else {
 					fullArgs[i] = TypeUnknown
 				}
-				bindings[tp.Name] = fullArgs[i]
+				bindings[tp.Key()] = fullArgs[i]
 			}
 			instFn := Substitute(fnT, bindings).(*FuncType)
 			instFn.TypeParams = nil
@@ -3385,6 +3389,7 @@ func (inf *Inferencer) inferExprInternal(expr ast.Expr) (Type, error) {
 			if st, ok := leftT.(*StructType); ok {
 				if m, err := st.LookupMember("=="); err == nil {
 					if fnT, ok := m.(*FuncType); ok {
+						fnT = fnT.forArg(rightT)
 						if pT, ok := getFirstParamType(fnT); ok && !IsAssignableTo(rightT, pT) {
 							return nil, inf.nodeErr(e.Right, "type mismatch in operator '!=': expected %s, got %s", qual(pT, rightT), qual(rightT, pT))
 						}
@@ -3420,6 +3425,7 @@ func (inf *Inferencer) inferExprInternal(expr ast.Expr) (Type, error) {
 					if len(fnT.Overloads) > 0 {
 						for _, ov := range fnT.Overloads {
 							if ov.MinArity <= 1 && (ov.MaxArity < 0 || ov.MaxArity >= 1) {
+								ov = ov.forArg(rightT)
 								if pT, ok := getFirstParamType(ov); ok && !IsAssignableTo(rightT, pT) {
 									return nil, inf.nodeErr(e.Right, "type mismatch in operator '%s': expected %s, got %s", e.Op, qual(pT, rightT), qual(rightT, pT))
 								}
@@ -3431,6 +3437,7 @@ func (inf *Inferencer) inferExprInternal(expr ast.Expr) (Type, error) {
 					if fnT.MinArity > 1 || (fnT.MaxArity >= 0 && fnT.MaxArity < 1) {
 						return nil, inf.nodeErr(e, "operator %s requires 1 argument, but method has arity %d..%d", e.Op, fnT.MinArity, fnT.MaxArity)
 					}
+					fnT = fnT.forArg(rightT)
 					if pT, ok := getFirstParamType(fnT); ok && !IsAssignableTo(rightT, pT) {
 						return nil, inf.nodeErr(e.Right, "type mismatch in operator '%s': expected %s, got %s", e.Op, qual(pT, rightT), qual(rightT, pT))
 					}
@@ -3440,6 +3447,7 @@ func (inf *Inferencer) inferExprInternal(expr ast.Expr) (Type, error) {
 			if e.Op == "<=" || e.Op == ">" || e.Op == ">=" {
 				if m, err := st.LookupMember("<"); err == nil {
 					if fnT, ok := m.(*FuncType); ok {
+						fnT = fnT.forSwapped(rightT)
 						if pT, ok := getFirstParamType(fnT); ok && !IsAssignableTo(rightT, pT) {
 							return nil, inf.nodeErr(e.Right, "type mismatch in operator '%s': expected %s, got %s", e.Op, qual(pT, rightT), qual(rightT, pT))
 						}
@@ -3748,6 +3756,8 @@ func (inf *Inferencer) inferExprInternal(expr ast.Expr) (Type, error) {
 				if err != nil {
 					return nil, err
 				}
+				elemType = t
+			} else if t, ok := inf.blockParamTypes[&e.Params[i]]; ok {
 				elemType = t
 			} else if i < len(propagated) && propagated[i] != nil && propagated[i] != TypeUnknown {
 				elemType = propagated[i]
@@ -4212,13 +4222,13 @@ func (inf *Inferencer) parseTypeAnnot(annot string) (Type, error) {
 		if st, isSt := t.(*StructType); isSt && len(st.TypeParams) > 0 && len(st.TypeArgs) == 0 && (inf == nil || inf.selfType == nil || st != inf.selfType) {
 			allHaveDefault := true
 			defaultArgs := make([]Type, len(st.TypeParams))
-			bindings := make(map[string]Type)
+			bindings := make(map[ParamKey]Type)
 			for i, tp := range st.TypeParams {
 				if tp.Default != nil {
 					defT := Substitute(tp.Default, bindings)
 					if !ContainsSelfOrParam(defT) {
 						defaultArgs[i] = defT
-						bindings[tp.Name] = defaultArgs[i]
+						bindings[tp.Key()] = defaultArgs[i]
 					} else {
 						allHaveDefault = false
 						break
@@ -4233,17 +4243,18 @@ func (inf *Inferencer) parseTypeAnnot(annot string) (Type, error) {
 					return InstantiateStruct(st, defaultArgs)
 				}
 			}
+			return inf.bareStruct(st)
 		}
 		if it, isIt := t.(*InterfaceType); isIt && len(it.TypeParams) > 0 && len(it.TypeArgs) == 0 {
 			allHaveDefault := true
 			defaultArgs := make([]Type, len(it.TypeParams))
-			bindings := make(map[string]Type)
+			bindings := make(map[ParamKey]Type)
 			for i, tp := range it.TypeParams {
 				if tp.Default != nil {
 					defT := Substitute(tp.Default, bindings)
 					if !ContainsSelfOrParam(defT) {
 						defaultArgs[i] = defT
-						bindings[tp.Name] = defaultArgs[i]
+						bindings[tp.Key()] = defaultArgs[i]
 					} else {
 						allHaveDefault = false
 						break
@@ -4258,6 +4269,7 @@ func (inf *Inferencer) parseTypeAnnot(annot string) (Type, error) {
 					return InstantiateInterface(it, defaultArgs)
 				}
 			}
+			return inf.bareInterface(it)
 		}
 		return t
 	}
@@ -4293,6 +4305,52 @@ func (inf *Inferencer) parseTypeAnnot(annot string) (Type, error) {
 	}
 
 	return nil, fmt.Errorf("unknown type '%s'", annot)
+}
+
+// bareStruct is st as written without arguments outside its declaration. Nothing
+// says then what the arguments are, and its parameters are left with their names
+// only, by which they are compared and bound like those of the built-ins.
+func (inf *Inferencer) bareStruct(st *StructType) *StructType {
+	if !inf.outsideDecl(st.TypeParams) {
+		return st
+	}
+	args, params := byName(st.TypeParams)
+	bare := *InstantiateStruct(st, args)
+	bare.TypeArgs, bare.TypeParams = nil, params
+	return &bare
+}
+
+// bareInterface is bareStruct for an interface.
+func (inf *Inferencer) bareInterface(it *InterfaceType) *InterfaceType {
+	if !inf.outsideDecl(it.TypeParams) {
+		return it
+	}
+	args, params := byName(it.TypeParams)
+	bare := *InstantiateInterface(it, args)
+	bare.TypeArgs, bare.TypeParams = nil, params
+	return &bare
+}
+
+// outsideDecl reports whether params, those of a generic type, are not in scope.
+func (inf *Inferencer) outsideDecl(params []TypeParamDef) bool {
+	if inf == nil || inf.scope == nil || !params[0].ParamID.Valid() {
+		return false
+	}
+	t, ok := inf.scope.LookupType(params[0].Name)
+	return !ok || !t.Equals(params[0].param())
+}
+
+// byName returns the parameters without their IDs, as type arguments and as
+// definitions.
+func byName(params []TypeParamDef) ([]Type, []TypeParamDef) {
+	args := make([]Type, len(params))
+	defs := make([]TypeParamDef, len(params))
+	for i, tp := range params {
+		defs[i] = tp
+		defs[i].ParamID = bareID
+		args[i] = defs[i].param()
+	}
+	return args, defs
 }
 
 func (inf *Inferencer) parsePatternTypeAnnot(annot string) (Type, Type, error) {
@@ -4657,18 +4715,18 @@ func (inf *Inferencer) parseTupleElements(inner string) ([]Type, bool, error) {
 	return elems, isVariadic, nil
 }
 
-func unifyTypeParams(paramType, argType Type, bindings map[string]Type) {
+func unifyTypeParams(paramType, argType Type, bindings map[ParamKey]Type) {
 	if paramType == nil || argType == nil || argType == TypeUnknown {
 		return
 	}
 	switch pt := paramType.(type) {
 	case *TypeParamType:
-		if existing, ok := bindings[pt.Name]; ok {
+		if existing, ok := bindings[pt.key()]; ok {
 			if !existing.Equals(argType) {
-				bindings[pt.Name] = NewUnionType(existing, argType)
+				bindings[pt.key()] = NewUnionType(existing, argType)
 			}
 		} else {
-			bindings[pt.Name] = argType
+			bindings[pt.key()] = argType
 		}
 	case *TupleType:
 		if at, ok := argType.(*TupleType); ok {
@@ -4689,6 +4747,10 @@ func unifyTypeParams(paramType, argType Type, bindings map[string]Type) {
 		}
 	case *FuncType:
 		if at, ok := argType.(*FuncType); ok {
+			if len(at.TypeParams) > 0 {
+				unifyGenericFunc(pt, at, bindings)
+				break
+			}
 			unifyTypeParams(pt.effectiveArgType(), at.effectiveArgType(), bindings)
 			unifyTypeParams(pt.Ret, at.Ret, bindings)
 		}
@@ -4709,6 +4771,21 @@ func unifyTypeParams(paramType, argType Type, bindings map[string]Type) {
 	}
 }
 
+// unifyGenericFunc is unifyTypeParams for a generic function passed as pt.
+func unifyGenericFunc(pt, at *FuncType, bindings map[ParamKey]Type) {
+	at = at.instantiateFor(Substitute(pt, bindings).(*FuncType), nil)
+	found := maps.Clone(bindings)
+	unifyTypeParams(pt.effectiveArgType(), at.effectiveArgType(), found)
+	unifyTypeParams(pt.Ret, at.Ret, found)
+	// A parameter of pt that was unbound can come back as itself, which says
+	// nothing about it.
+	for key, bound := range found {
+		if p, ok := bound.(*TypeParamType); !ok || p.key() != key {
+			bindings[key] = bound
+		}
+	}
+}
+
 // unifyUnionTypeParams unifies a union parameter type such as `T | Error` or
 // `T | Nil` with an argument type. The argument type is treated as a set of
 // members: members assignable to a parameter member that contains no type
@@ -4722,7 +4799,7 @@ func unifyTypeParams(paramType, argType Type, bindings map[string]Type) {
 // case the remaining members are matched positionally if they form a union,
 // and otherwise the single remaining type is unified with every such member,
 // as before.
-func unifyUnionTypeParams(pt *UnionType, argType Type, bindings map[string]Type) {
+func unifyUnionTypeParams(pt *UnionType, argType Type, bindings map[ParamKey]Type) {
 	var paramMembers, fixedMembers []Type
 	for _, m := range pt.Members {
 		if ContainsSelfOrParam(m) {
@@ -5144,7 +5221,7 @@ func (inf *Inferencer) inferIndexOnType(e ast.Expr, targetT Type, indexExpr ast.
 	if st, ok := effTargetT.(*StructType); ok {
 		if m, err := st.LookupMember("[]"); err == nil {
 			if fnT, ok := m.(*FuncType); ok {
-				return fnT.Ret, nil
+				return fnT.forArg(idxT).Ret, nil
 			}
 		}
 	}
@@ -5416,6 +5493,104 @@ func (inf *Inferencer) propagateLambdaParams(lam *ast.LambdaExpr, expectedParamT
 	}
 }
 
+// annotateBlock gives the unannotated parameters of block the types that
+// expected has for them.
+func (inf *Inferencer) annotateBlock(block *ast.BlockLiteral, expected Type) {
+	bpFunc, isFunc := expected.(*FuncType)
+	if !isFunc {
+		return
+	}
+	argTup, isTup := bpFunc.Arg.(*TupleType)
+	if !isTup {
+		return
+	}
+	for idx := range block.Params {
+		p := &block.Params[idx]
+		// The first type found stays.
+		if _, done := inf.blockParamTypes[p]; !done && p.TypeAnnot == "" && idx < len(argTup.Elems) && argTup.Elems[idx] != TypeUnknown {
+			if inf.blockParamTypes == nil {
+				inf.blockParamTypes = make(map[*ast.FuncParam]Type)
+			}
+			inf.blockParamTypes[p] = argTup.Elems[idx]
+		}
+	}
+}
+
+// inferTypeArgs infers the type arguments of a call of fnT, a generic signature,
+// from the arguments, and checks them against the constraints. It returns them
+// in the order of the parameters and by the keys of the parameters.
+func (inf *Inferencer) inferTypeArgs(e ast.Expr, fnT *FuncType, args []ast.Expr, block *ast.BlockLiteral) (map[ParamKey]Type, []Type, error) {
+	bindings := make(map[ParamKey]Type)
+	argTuple, isTuple := fnT.Arg.(*TupleType)
+	if isTuple {
+		callArgs := args
+		if fnT.BlockParam == nil && block != nil {
+			callArgs = append(append([]ast.Expr(nil), args...), block)
+		}
+		// Phase A: Non-lambda arguments
+		for i, argExpr := range callArgs {
+			if _, isLambda := argExpr.(*ast.LambdaExpr); !isLambda {
+				argT, err := inf.inferExpr(argExpr)
+				if err == nil {
+					var paramT Type
+					if i < len(argTuple.Elems) {
+						paramT = argTuple.Elems[i]
+					} else if argTuple.IsVariadic && len(argTuple.Elems) > 0 {
+						paramT = argTuple.Elems[len(argTuple.Elems)-1]
+					}
+					if paramT != nil {
+						unifyTypeParams(paramT, argT, bindings)
+					}
+				}
+			}
+		}
+		// Phase B: Lambda arguments with propagated parameter types
+		for i, argExpr := range callArgs {
+			if lam, isLambda := argExpr.(*ast.LambdaExpr); isLambda {
+				var paramT Type
+				if i < len(argTuple.Elems) {
+					paramT = argTuple.Elems[i]
+				} else if argTuple.IsVariadic && len(argTuple.Elems) > 0 {
+					paramT = argTuple.Elems[len(argTuple.Elems)-1]
+				}
+				if paramT != nil {
+					subParamT := Substitute(paramT, bindings)
+					inf.propagateLambdaParams(lam, subParamT)
+					lamT, err := inf.inferExpr(lam)
+					if err == nil {
+						unifyTypeParams(paramT, lamT, bindings)
+					}
+				}
+			}
+		}
+		// Phase B2: block if fnT.BlockParam != nil
+		if fnT.BlockParam != nil && block != nil {
+			subBp := Substitute(fnT.BlockParam, bindings)
+			inf.annotateBlock(block, subBp)
+			bT, err := inf.inferExpr(block)
+			if err == nil {
+				unifyTypeParams(fnT.BlockParam, bT, bindings)
+			}
+		}
+	}
+	typeArgs := make([]Type, len(fnT.TypeParams))
+	for i, tp := range fnT.TypeParams {
+		if bound, ok := bindings[tp.Key()]; ok {
+			typeArgs[i] = bound
+		} else if tp.Default != nil {
+			typeArgs[i] = Substitute(tp.Default, bindings)
+			bindings[tp.Key()] = typeArgs[i]
+		} else {
+			typeArgs[i] = TypeUnknown
+			bindings[tp.Key()] = TypeUnknown
+		}
+	}
+	if err := ValidateTypeConstraints(fnT.TypeParams, typeArgs); err != nil {
+		return nil, nil, inf.nodeErr(e, "%s", err.Error())
+	}
+	return bindings, typeArgs, nil
+}
+
 func (inf *Inferencer) inferCallWithCalleeType(e ast.Expr, calleeExpr ast.Expr, callArgsOrig []ast.Expr, block *ast.BlockLiteral, calleeT Type) (Type, error) {
 	effCalleeT := calleeT
 	calleeTP, isTypeParam := calleeT.(*TypeParamType)
@@ -5425,7 +5600,7 @@ func (inf *Inferencer) inferCallWithCalleeType(e ast.Expr, calleeExpr ast.Expr, 
 	isConstructor := !isTypeParam && inf.isTypeConstructorCallee(calleeExpr)
 	if st, ok := effCalleeT.(*StructType); ok && isConstructor {
 		if len(st.TypeParams) > 0 && len(st.TypeArgs) == 0 {
-			bindings := make(map[string]Type)
+			bindings := make(map[ParamKey]Type)
 			argStartIdx := 0
 			if len(callArgsOrig) >= 2 {
 				if _, isNamed := callArgsOrig[0].(*ast.NamedArgExpr); !isNamed {
@@ -5456,14 +5631,14 @@ func (inf *Inferencer) inferCallWithCalleeType(e ast.Expr, calleeExpr ast.Expr, 
 								if maxPositional >= 0 && len(callArgsOrig) > maxPositional {
 									isCopy = true
 								} else if firstExpectedT != nil && firstExpectedT != TypeUnknown {
-									testBindings := make(map[string]Type)
+									testBindings := make(map[ParamKey]Type)
 									unifyTypeParams(firstExpectedT, firstT, testBindings)
 									subExpected := Substitute(firstExpectedT, testBindings)
 									if !IsAssignableTo(firstT, subExpected) {
 										isCopy = true
 									} else {
 										for _, tp := range st.TypeParams {
-											if bound, hasB := testBindings[tp.Name]; hasB && tp.Constraint != nil {
+											if bound, hasB := testBindings[tp.Key()]; hasB && tp.Constraint != nil {
 												subC := Substitute(tp.Constraint, testBindings)
 												if !IsAssignableTo(bound, subC) {
 													isCopy = true
@@ -5476,7 +5651,7 @@ func (inf *Inferencer) inferCallWithCalleeType(e ast.Expr, calleeExpr ast.Expr, 
 							}
 							if isCopy {
 								for i, tp := range st.TypeParams {
-									bindings[tp.Name] = firstSt.TypeArgs[i]
+									bindings[tp.Key()] = firstSt.TypeArgs[i]
 								}
 								argStartIdx = 1
 							}
@@ -5521,11 +5696,11 @@ func (inf *Inferencer) inferCallWithCalleeType(e ast.Expr, calleeExpr ast.Expr, 
 			}
 			typeArgs := make([]Type, len(st.TypeParams))
 			for i, tp := range st.TypeParams {
-				if bound, ok := bindings[tp.Name]; ok {
+				if bound, ok := bindings[tp.Key()]; ok {
 					typeArgs[i] = bound
 				} else if tp.Default != nil {
 					typeArgs[i] = Substitute(tp.Default, bindings)
-					bindings[tp.Name] = typeArgs[i]
+					bindings[tp.Key()] = typeArgs[i]
 				} else {
 					typeArgs[i] = TypeUnknown
 				}
@@ -5607,6 +5782,20 @@ func (inf *Inferencer) inferCallWithCalleeType(e ast.Expr, calleeExpr ast.Expr, 
 			}
 		} else {
 			if initFn, hasInit := st.Methods["init"]; hasInit {
+				// A generic init is instantiated like any other callee.
+				if len(initFn.TypeParams) > 0 {
+					var args []ast.Expr
+					for _, arg := range callArgsOrig {
+						if _, isNamed := arg.(*ast.NamedArgExpr); !isNamed {
+							args = append(args, arg)
+						}
+					}
+					bindings, _, err := inf.inferTypeArgs(e, initFn, args, block)
+					if err != nil {
+						return nil, err
+					}
+					initFn = Substitute(initFn, bindings).(*FuncType)
+				}
 				if argTuple, ok := initFn.Arg.(*TupleType); ok {
 					var posArgs []ast.Expr
 					hasNamed := false
@@ -5678,81 +5867,9 @@ func (inf *Inferencer) inferCallWithCalleeType(e ast.Expr, calleeExpr ast.Expr, 
 	}
 	if fnT, ok := effCalleeT.(*FuncType); ok {
 		if len(fnT.TypeParams) > 0 {
-			bindings := make(map[string]Type)
-			argTuple, isTuple := fnT.Arg.(*TupleType)
-			if isTuple {
-				callArgs := callArgsOrig
-				if fnT.BlockParam == nil && block != nil {
-					callArgs = append(append([]ast.Expr(nil), callArgsOrig...), block)
-				}
-				// Phase A: Non-lambda arguments
-				for i, argExpr := range callArgs {
-					if _, isLambda := argExpr.(*ast.LambdaExpr); !isLambda {
-						argT, err := inf.inferExpr(argExpr)
-						if err == nil {
-							var paramT Type
-							if i < len(argTuple.Elems) {
-								paramT = argTuple.Elems[i]
-							} else if argTuple.IsVariadic && len(argTuple.Elems) > 0 {
-								paramT = argTuple.Elems[len(argTuple.Elems)-1]
-							}
-							if paramT != nil {
-								unifyTypeParams(paramT, argT, bindings)
-							}
-						}
-					}
-				}
-				// Phase B: Lambda arguments with propagated parameter types
-				for i, argExpr := range callArgs {
-					if lam, isLambda := argExpr.(*ast.LambdaExpr); isLambda {
-						var paramT Type
-						if i < len(argTuple.Elems) {
-							paramT = argTuple.Elems[i]
-						} else if argTuple.IsVariadic && len(argTuple.Elems) > 0 {
-							paramT = argTuple.Elems[len(argTuple.Elems)-1]
-						}
-						if paramT != nil {
-							subParamT := Substitute(paramT, bindings)
-							inf.propagateLambdaParams(lam, subParamT)
-							lamT, err := inf.inferExpr(lam)
-							if err == nil {
-								unifyTypeParams(paramT, lamT, bindings)
-							}
-						}
-					}
-				}
-				// Phase B2: block if fnT.BlockParam != nil
-				if fnT.BlockParam != nil && block != nil {
-					subBp := Substitute(fnT.BlockParam, bindings)
-					if bpFunc, isFunc := subBp.(*FuncType); isFunc {
-						if argTup, isTup := bpFunc.Arg.(*TupleType); isTup {
-							for idx := range block.Params {
-								if block.Params[idx].TypeAnnot == "" && idx < len(argTup.Elems) && argTup.Elems[idx] != TypeUnknown {
-									block.Params[idx].TypeAnnot = argTup.Elems[idx].String()
-								}
-							}
-						}
-					}
-					bT, err := inf.inferExpr(block)
-					if err == nil {
-						unifyTypeParams(fnT.BlockParam, bT, bindings)
-					}
-				}
-			}
-			typeArgs := make([]Type, len(fnT.TypeParams))
-			for i, tp := range fnT.TypeParams {
-				if bound, ok := bindings[tp.Name]; ok {
-					typeArgs[i] = bound
-				} else if tp.Default != nil {
-					typeArgs[i] = Substitute(tp.Default, bindings)
-					bindings[tp.Name] = typeArgs[i]
-				} else {
-					typeArgs[i] = TypeUnknown
-					bindings[tp.Name] = TypeUnknown
-				}
-			}
-			if err := ValidateTypeConstraints(fnT.TypeParams, typeArgs); err != nil {
-				return nil, inf.nodeErr(e, "%s", err.Error())
+			bindings, typeArgs, err := inf.inferTypeArgs(e, fnT, callArgsOrig, block)
+			if err != nil {
+				return nil, err
 			}
 			if inf.CallTypeArgs != nil {
 				inf.CallTypeArgs[e] = typeArgs
@@ -5824,17 +5941,7 @@ func (inf *Inferencer) inferCallWithCalleeType(e ast.Expr, calleeExpr ast.Expr, 
 		args := callArgsOrig
 		if fnT.BlockParam != nil {
 			if block != nil {
-				if bpFunc, isFunc := fnT.BlockParam.(*FuncType); isFunc {
-					if argTup, isTup := bpFunc.Arg.(*TupleType); isTup {
-						for idx := range block.Params {
-							if block.Params[idx].TypeAnnot == "" {
-								if idx < len(argTup.Elems) && argTup.Elems[idx] != TypeUnknown {
-									block.Params[idx].TypeAnnot = argTup.Elems[idx].String()
-								}
-							}
-						}
-					}
-				}
+				inf.annotateBlock(block, fnT.BlockParam)
 				bT, err := inf.inferExpr(block)
 				if err != nil {
 					return nil, err
@@ -6254,7 +6361,7 @@ func (inf *Inferencer) DeclarationID(pos ast.Position) typeid.ID {
 	return typeid.ID{Source: inf.unit, Line: pos.Line, Col: pos.Col}
 }
 
-// recordParamOrigin records provenance, without changing parameter equality.
+// recordParamOrigin records the declaration that tells the parameter apart.
 func (inf *Inferencer) recordParamOrigin(t *TypeParamType, p ast.TypeParam) {
 	t.ParamID = inf.DeclarationID(p.Pos())
 }

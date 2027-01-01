@@ -151,7 +151,7 @@ func conformanceKey(t Type) any {
 			key = [2]any{key, conformanceKey(m)}
 		}
 	case *TypeParamType:
-		key = [3]any{"param", typ.Name, typ.Constraint}
+		key = [4]any{"param", typ.ParamID, typ.Name, typ.Constraint}
 	default:
 		key = t
 	}

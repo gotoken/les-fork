@@ -1,8 +1,11 @@
 package types
 
 import (
+	"cmp"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 
 	"les/pkg/ast"
@@ -49,9 +52,20 @@ func (s *SelfType) Equals(other Type) bool {
 
 // TypeParamDef defines a type parameter with its name, optional constraint, and optional default type.
 type TypeParamDef struct {
+	ParamID    typeid.ID
 	Name       string
 	Constraint Type // nil if unconstrained
 	Default    Type // nil if no default
+}
+
+// param returns the type that stands for the parameter in its scope.
+func (tp TypeParamDef) param() *TypeParamType {
+	return &TypeParamType{ParamID: tp.ParamID, Name: tp.Name, Constraint: tp.Constraint}
+}
+
+// Key is what Substitute takes to replace this parameter only.
+func (tp TypeParamDef) Key() ParamKey {
+	return paramKey(tp.ParamID, tp.Name)
 }
 
 // TypeParamType represents a type parameter inside a generic body or constraint.
@@ -65,10 +79,37 @@ func (tp *TypeParamType) String() string {
 	return tp.Name
 }
 
+// Equals compares declarations: parameters of nested declarations can have the
+// same name. A parameter without an ID, of a builtin for example, is compared
+// by name.
 func (tp *TypeParamType) Equals(other Type) bool {
 	otp, ok := other.(*TypeParamType)
-	return ok && tp.Name == otp.Name
+	return ok && tp.Name == otp.Name &&
+		(tp.ParamID == otp.ParamID || !tp.ParamID.Valid() || !otp.ParamID.Valid())
 }
+
+func (tp *TypeParamType) key() ParamKey {
+	return paramKey(tp.ParamID, tp.Name)
+}
+
+// ParamKey tells a type parameter apart in the bindings for Substitute.
+type ParamKey struct {
+	id   typeid.ID
+	name string
+}
+
+// ParamNamed is the key of every parameter with the name.
+func ParamNamed(name string) ParamKey { return ParamKey{namedID, name} }
+
+func paramKey(id typeid.ID, name string) ParamKey { return ParamKey{id, name} }
+
+// Neither ID is valid. namedID is in the key that stands for every parameter of a
+// name. bareID marks the parameters of a generic type written without arguments:
+// they are compared by name, and any parameter of the same name binds them.
+var (
+	namedID = typeid.ID{Source: "named"}
+	bareID  = typeid.ID{Source: "bare"}
+)
 
 // TupleType represents (T1, T2, ...) or infinite stream (T1, ...).
 type TupleType struct {
@@ -222,6 +263,14 @@ func (f *FuncType) Equals(other Type) bool {
 	if !ok {
 		return false
 	}
+	if len(f.TypeParams) > 0 && len(of.TypeParams) > 0 {
+		// The same signature can be declared with other type parameters.
+		inst := of.matchParams(f)
+		if !isRenaming(of.TypeParams, inst.TypeArgs, f.TypeParams) {
+			return false
+		}
+		of = inst
+	}
 	fArg := f.effectiveArgType()
 	oArg := of.effectiveArgType()
 	argEq := fArg == TypeUnknown || oArg == TypeUnknown || fArg.Equals(oArg)
@@ -240,6 +289,140 @@ func (f *FuncType) Equals(other Type) bool {
 	}
 	retEq := f.Ret == TypeUnknown || of.Ret == TypeUnknown || f.Ret.Equals(of.Ret)
 	return argEq && retEq
+}
+
+// instantiateFor is matchParams, except that it returns f if what would replace a
+// type parameter does not satisfy the constraint. active holds the pairs of
+// source and target that are being checked and are assumed to be assignable.
+func (f *FuncType) instantiateFor(target *FuncType, active *conformance) *FuncType {
+	inst := f.matchParams(target)
+	if inst == f {
+		return f
+	}
+	bindings := make(map[ParamKey]Type, len(f.TypeParams))
+	for i, tp := range f.TypeParams {
+		bindings[tp.Key()] = inst.TypeArgs[i]
+	}
+	// ValidateTypeConstraints passes over an argument that is a type parameter.
+	for i, tp := range f.TypeParams {
+		if tp.Constraint != nil && !isAssignableTo(inst.TypeArgs[i], Substitute(tp.Constraint, bindings), active) {
+			return f
+		}
+	}
+	return inst
+}
+
+// InstantiateFor returns a generic f instantiated to be compared with target,
+// or f itself if its constraints do not allow that.
+func (f *FuncType) InstantiateFor(target *FuncType) *FuncType {
+	return f.instantiateFor(target, nil)
+}
+
+// forArg instantiates a generic operator or index method for its argument.
+func (f *FuncType) forArg(arg Type) *FuncType {
+	if len(f.TypeParams) == 0 {
+		return f
+	}
+	target := &FuncType{Arg: &TupleType{Elems: []Type{arg}}, Ret: TypeUnknown}
+	bound := make(map[ParamKey]Type)
+	unifyTypeParams(f.effectiveArgType(), target.Arg, bound)
+	// As in a call, a parameter that the argument does not determine is Unknown.
+	rest := make(map[ParamKey]Type)
+	for _, tp := range f.TypeParams {
+		if _, ok := bound[tp.Key()]; !ok {
+			rest[tp.Key()] = TypeUnknown
+		}
+	}
+	inst := f.instantiateFor(target, nil)
+	if inst == f || len(rest) == 0 {
+		return inst
+	}
+	return Substitute(inst, rest).(*FuncType)
+}
+
+// forSwapped is forArg for >, <= and >=, which call < of the right operand: a
+// literal type has no < that takes the left one.
+func (f *FuncType) forSwapped(right Type) *FuncType {
+	switch right.(type) {
+	case *StructType, *InterfaceType, *TypeParamType, *UnionType:
+		return f.forArg(right)
+	}
+	return f
+}
+
+// withParams returns f with its type parameters replaced by params in order,
+// constraints and defaults kept.
+func (f *FuncType) withParams(params []TypeParamDef) *FuncType {
+	if len(f.TypeParams) == 0 || len(f.TypeParams) != len(params) {
+		return f
+	}
+	bindings := make(map[ParamKey]Type, len(params))
+	for i, tp := range f.TypeParams {
+		bindings[tp.Key()] = params[i].param()
+	}
+	renamed := Substitute(f, bindings).(*FuncType)
+	for i, tp := range f.TypeParams {
+		renamed.TypeParams[i] = TypeParamDef{
+			ParamID:    params[i].ParamID,
+			Name:       params[i].Name,
+			Constraint: Substitute(tp.Constraint, bindings),
+			Default:    Substitute(tp.Default, bindings),
+		}
+	}
+	return renamed
+}
+
+// matchParams returns f with its own type parameters replaced by what target has
+// in their place, so that f can be compared with target. A parameter that this
+// does not determine stands for the one at its position in target.
+func (f *FuncType) matchParams(target *FuncType) *FuncType {
+	if len(f.TypeParams) == 0 {
+		return f
+	}
+	fromArgs, fromRet := make(map[ParamKey]Type), make(map[ParamKey]Type)
+	unifyTypeParams(f.effectiveArgType(), target.effectiveArgType(), fromArgs)
+	unifyTypeParams(f.Ret, target.Ret, fromRet)
+	args := make([]Type, len(f.TypeParams))
+	bindings := make(map[ParamKey]Type, len(f.TypeParams))
+	for i, tp := range f.TypeParams {
+		if bound, ok := fromArgs[tp.Key()]; ok {
+			args[i] = bound
+		} else if bound, ok := fromRet[tp.Key()]; ok {
+			args[i] = bound
+		} else if i < len(target.TypeParams) {
+			args[i] = target.TypeParams[i].param()
+		} else {
+			args[i] = tp.param()
+		}
+		bindings[tp.Key()] = args[i]
+	}
+	inst := Substitute(f, bindings).(*FuncType)
+	inst.TypeParams = nil
+	inst.TypeArgs = args
+	return inst
+}
+
+// isRenaming reports whether args, which stand in for the parameters from, are
+// the parameters to, each of them once and with the same constraint.
+func isRenaming(from []TypeParamDef, args []Type, to []TypeParamDef) bool {
+	if len(args) != len(to) {
+		return false
+	}
+	bindings := make(map[ParamKey]Type, len(args))
+	for i, a := range args {
+		bindings[from[i].Key()] = a
+	}
+	for _, tp := range to {
+		i := slices.IndexFunc(args, tp.param().Equals)
+		if i < 0 {
+			return false
+		}
+		c := Substitute(from[i].Constraint, bindings)
+		if (c == nil) != (tp.Constraint == nil) || c != nil && !c.Equals(tp.Constraint) {
+			return false
+		}
+	}
+	return true
 }
 
 // TypeVar represents uninstantiated type variable for inference.
@@ -345,8 +528,7 @@ func sameStructAssignable(sSrc, sTarget *StructType, active *conformance) bool {
 	}
 	if len(sSrc.TypeArgs) == 0 && len(sSrc.TypeParams) == len(sTarget.TypeArgs) {
 		for i, tp := range sSrc.TypeParams {
-			tpType := &TypeParamType{Name: tp.Name, Constraint: tp.Constraint}
-			if !isAssignableTo(tpType, sTarget.TypeArgs[i], active) {
+			if !isAssignableTo(tp.param(), sTarget.TypeArgs[i], active) {
 				return false
 			}
 		}
@@ -369,19 +551,20 @@ func isAssignableTo(src, target Type, active *conformance) bool {
 	}
 	// If src is TypeParamType
 	if tpSrc, ok := src.(*TypeParamType); ok {
-		if tpTarget, ok := target.(*TypeParamType); ok && tpSrc.Name == tpTarget.Name {
+		if tpSrc.Constraint != nil && isAssignableTo(tpSrc.Constraint, target, active) {
 			return true
 		}
-		if tpSrc.Constraint != nil {
-			return isAssignableTo(tpSrc.Constraint, target, active)
+		if uTarget, ok := target.(*UnionType); ok {
+			for _, m := range uTarget.Members {
+				if isAssignableTo(src, m, active) {
+					return true
+				}
+			}
 		}
 		return false
 	}
 	// If target is TypeParamType
-	if tpTarget, ok := target.(*TypeParamType); ok {
-		if tpSrc, ok := src.(*TypeParamType); ok && tpSrc.Name == tpTarget.Name {
-			return true
-		}
+	if _, ok := target.(*TypeParamType); ok {
 		return false
 	}
 
@@ -401,8 +584,7 @@ func isAssignableTo(src, target Type, active *conformance) bool {
 			}
 			if len(ifaceSrc.TypeArgs) == 0 && len(ifaceSrc.TypeParams) == len(ifaceTarget.TypeArgs) {
 				for i, tp := range ifaceSrc.TypeParams {
-					tpType := &TypeParamType{Name: tp.Name, Constraint: tp.Constraint}
-					if !isAssignableTo(tpType, ifaceTarget.TypeArgs[i], active) {
+					if !isAssignableTo(tp.param(), ifaceTarget.TypeArgs[i], active) {
 						return false
 					}
 				}
@@ -452,6 +634,7 @@ func isAssignableTo(src, target Type, active *conformance) bool {
 	// If both are FuncType
 	if fSrc, ok := src.(*FuncType); ok {
 		if fTarget, ok := target.(*FuncType); ok {
+			fSrc = fSrc.instantiateFor(fTarget, active)
 			srcArgs, sIsTuple := fSrc.effectiveArgType().(*TupleType)
 			targetArgs, tIsTuple := fTarget.effectiveArgType().(*TupleType)
 			if sIsTuple && tIsTuple {
@@ -611,12 +794,12 @@ func ResolveInterfaceForReceiver(target *InterfaceType, selfType Type) *Interfac
 	resolved := target
 	if len(resolved.TypeArgs) == 0 && len(resolved.TypeParams) > 0 {
 		defaultArgs := make([]Type, len(resolved.TypeParams))
-		bindings := make(map[string]Type)
+		bindings := make(map[ParamKey]Type)
 		allHaveDefault := true
 		for i, tp := range resolved.TypeParams {
 			if tp.Default != nil {
 				defaultArgs[i] = Substitute(tp.Default, bindings)
-				bindings[tp.Name] = defaultArgs[i]
+				bindings[tp.Key()] = defaultArgs[i]
 			} else {
 				allHaveDefault = false
 				break
@@ -705,6 +888,7 @@ func hasInterfaceMethods(src Type, target *InterfaceType, active *conformance) b
 		checkTPs := make([]TypeParamDef, len(origTarget.TypeParams))
 		for i, tp := range origTarget.TypeParams {
 			checkTPs[i] = TypeParamDef{
+				ParamID:    tp.ParamID,
 				Name:       tp.Name,
 				Constraint: SubstituteSelf(tp.Constraint, src),
 				Default:    SubstituteSelf(tp.Default, src),
@@ -837,6 +1021,7 @@ func hasInterfaceMethods(src Type, target *InterfaceType, active *conformance) b
 					if len(target.TypeArgs) == 2 {
 						targetKey := target.TypeArgs[0]
 						targetVal := target.TypeArgs[1]
+						fnT = fnT.instantiateFor(&FuncType{Arg: &TupleType{Elems: []Type{targetKey}}, Ret: targetVal}, active)
 						if tup, ok := fnT.Arg.(*TupleType); ok && len(tup.Elems) == 1 {
 							if !isAssignableTo(targetKey, tup.Elems[0], active) || !isAssignableTo(fnT.Ret, targetVal, active) {
 								return false
@@ -1021,6 +1206,9 @@ func LookupBuiltinTypeMethod(t Type, mName string) (*FuncType, bool) {
 			if !ok {
 				return nil, false
 			}
+			if commonSig != nil {
+				sig = sig.withParams(commonSig.TypeParams)
+			}
 			retTypes = append(retTypes, sig.Ret)
 			if commonSig == nil {
 				commonSig = sig
@@ -1033,10 +1221,6 @@ func LookupBuiltinTypeMethod(t Type, mName string) (*FuncType, bool) {
 				for i := range commonSig.TypeParams {
 					cTP := commonSig.TypeParams[i]
 					sTP := sig.TypeParams[i]
-					if cTP.Name != sTP.Name {
-						argsMatch = false
-						break
-					}
 					if (cTP.Constraint == nil) != (sTP.Constraint == nil) || (cTP.Constraint != nil && !cTP.Constraint.Equals(sTP.Constraint)) {
 						argsMatch = false
 						break
@@ -1885,12 +2069,23 @@ func qual(t, other Type) fmt.Stringer {
 func conflictingStructNames(roots ...Type) (map[string]bool, map[string]bool) {
 	seenTypes := make(map[Type]bool)
 	byName := make(map[string][]*StructType)
+	params := make(map[string]*TypeParamType)
+	var ambig, local map[string]bool
 	var visit func(t Type)
 	visit = func(t Type) {
 		if t == nil {
 			return
 		}
 		switch typ := t.(type) {
+		case *TypeParamType:
+			if first, ok := params[typ.Name]; !ok {
+				params[typ.Name] = typ
+			} else if !first.Equals(typ) {
+				if local == nil {
+					local = make(map[string]bool)
+				}
+				local["param "+typ.Name] = true
+			}
 		case *StructType:
 			if seenTypes[typ] {
 				return
@@ -1950,7 +2145,6 @@ func conflictingStructNames(roots ...Type) (map[string]bool, map[string]bool) {
 	for _, r := range roots {
 		visit(r)
 	}
-	var ambig, local map[string]bool
 	for name, list := range byName {
 		if len(list) < 2 {
 			continue
@@ -2001,6 +2195,11 @@ func formatQualifiedType(t Type, ambig map[string]bool, local ...map[string]bool
 			return fmt.Sprintf("%s (declared at %d:%d)", name, s.DeclID.Line, s.DeclID.Col)
 		}
 		return name
+	}, func(p *TypeParamType) string {
+		if len(local) > 0 && local[0]["param "+p.Name] && p.ParamID.Valid() {
+			return fmt.Sprintf("%s (declared at %d:%d)", p.Name, p.ParamID.Line, p.ParamID.Col)
+		}
+		return p.Name
 	})
 }
 
@@ -2018,6 +2217,9 @@ func instCacheKey(typeArgs []Type) string {
 		}, func(p *TypeParamType) string {
 			if p.ParamID.Valid() {
 				return fmt.Sprintf("%q@%d:%d::%s", p.ParamID.Source, p.ParamID.Line, p.ParamID.Col, p.Name)
+			}
+			if p.ParamID == bareID {
+				return "bare::" + p.Name
 			}
 			return p.Name
 		})
@@ -2203,14 +2405,80 @@ func (m *ModuleType) Equals(other Type) bool {
 	return ok && m.Name == om.Name
 }
 
+func boundParam(bindings map[ParamKey]Type, key ParamKey) (Type, bool) {
+	if bound, ok := bindings[key]; ok {
+		return bound, bound != nil // nil: see substituteMethod
+	}
+	if bound, ok := bindings[ParamNamed(key.name)]; ok || key.id != bareID {
+		return bound, ok
+	}
+	// A bare parameter is bound by those of its name if they agree. Of bindings
+	// that do, take a parameter with an ID, or else that of the first ID.
+	var bound Type
+	var from typeid.ID
+	for k, b := range bindings {
+		if k.name != key.name || b == nil {
+			continue
+		}
+		if bound != nil {
+			if !b.Equals(bound) {
+				return nil, false
+			}
+			if had, has := hasID(bound), hasID(b); had && !has || had == has && !before(k.id, from) {
+				continue
+			}
+		}
+		bound, from = b, k.id
+	}
+	return bound, bound != nil
+}
+
+func hasID(t Type) bool {
+	p, ok := t.(*TypeParamType)
+	return ok && p.ParamID.Valid()
+}
+
+func before(a, b typeid.ID) bool {
+	return cmp.Or(cmp.Compare(a.Source, b.Source), cmp.Compare(a.Line, b.Line), cmp.Compare(a.Col, b.Col)) < 0
+}
+
+// substituteMethod is Substitute for a method of a generic type. In its signature
+// a bare type means the parameter the method declares, if it has one of the name,
+// which the parameter of the type must not bind.
+func substituteMethod(m *FuncType, bindings map[ParamKey]Type) *FuncType {
+	own, cloned := bindings, false
+	for _, tp := range m.TypeParams {
+		bare := ParamKey{bareID, tp.Name}
+		if _, ok := boundParam(own, bare); !ok {
+			continue
+		}
+		if !cloned {
+			own, cloned = maps.Clone(bindings), true
+		}
+		own[bare] = nil
+	}
+	sub := Substitute(m, own).(*FuncType)
+	if cloned && len(m.Overloads) > 0 {
+		for i, ov := range m.Overloads {
+			sub.Overloads[i] = substituteMethod(ov, bindings)
+		}
+		if len(sub.Overloads) == 2 && m.OverloadUnion != "" {
+			sub.OverloadUnion = fmt.Sprintf("%s | %s", sub.Overloads[0].String(), sub.Overloads[1].String())
+		}
+	}
+	return sub
+}
+
 // Substitute replaces all TypeParamType occurrences in t with bound types in bindings.
-func Substitute(t Type, bindings map[string]Type) Type {
+// The keys of bindings are those of the parameters, or names, which stand for
+// every parameter with that name.
+func Substitute(t Type, bindings map[ParamKey]Type) Type {
 	if t == nil {
 		return nil
 	}
 	switch typ := t.(type) {
 	case *TypeParamType:
-		if bound, ok := bindings[typ.Name]; ok {
+		if bound, ok := boundParam(bindings, typ.key()); ok {
 			return bound
 		}
 		return typ
@@ -2231,15 +2499,17 @@ func Substitute(t Type, bindings map[string]Type) Type {
 			newTPs = make([]TypeParamDef, len(typ.TypeParams))
 			for i, tp := range typ.TypeParams {
 				innerBindings := bindings
-				if _, shadowed := bindings[tp.Name]; shadowed {
-					innerBindings = make(map[string]Type)
+				_, shadowed := boundParam(bindings, tp.Key())
+				if shadowed && (tp.Constraint != nil || tp.Default != nil) {
+					innerBindings = make(map[ParamKey]Type)
 					for k, v := range bindings {
-						if k != tp.Name {
+						if k != tp.Key() && k != ParamNamed(tp.Name) {
 							innerBindings[k] = v
 						}
 					}
 				}
 				newTPs[i] = TypeParamDef{
+					ParamID:    tp.ParamID,
 					Name:       tp.Name,
 					Constraint: Substitute(tp.Constraint, innerBindings),
 					Default:    Substitute(tp.Default, innerBindings),
@@ -2289,7 +2559,7 @@ func Substitute(t Type, bindings map[string]Type) Type {
 			newArgs := make([]Type, len(typ.TypeParams))
 			allBound := true
 			for i, tp := range typ.TypeParams {
-				if b, ok := bindings[tp.Name]; ok {
+				if b, ok := boundParam(bindings, tp.Key()); ok {
 					newArgs[i] = b
 				} else {
 					allBound = false
@@ -2317,7 +2587,7 @@ func Substitute(t Type, bindings map[string]Type) Type {
 			newArgs := make([]Type, len(typ.TypeParams))
 			allBound := true
 			for i, tp := range typ.TypeParams {
-				if b, ok := bindings[tp.Name]; ok {
+				if b, ok := boundParam(bindings, tp.Key()); ok {
 					newArgs[i] = b
 				} else {
 					allBound = false
@@ -2380,6 +2650,7 @@ func SubstituteSelf(t Type, selfType Type) Type {
 					changed = true
 				}
 				newTPs[i] = TypeParamDef{
+					ParamID:    tp.ParamID,
 					Name:       tp.Name,
 					Constraint: subC,
 					Default:    subD,
@@ -2521,6 +2792,7 @@ func replaceType(t Type, target Type, replacement Type, copies map[*InterfaceTyp
 					changed = true
 				}
 				newTPs[i] = TypeParamDef{
+					ParamID:    tp.ParamID,
 					Name:       tp.Name,
 					Constraint: subC,
 					Default:    subD,
@@ -2633,9 +2905,9 @@ func InstantiateStruct(s *StructType, typeArgs []Type) *StructType {
 	if len(typeArgs) < len(origin.TypeParams) {
 		fullArgs := make([]Type, len(origin.TypeParams))
 		copy(fullArgs, typeArgs)
-		bindings := make(map[string]Type)
+		bindings := make(map[ParamKey]Type)
 		for i := 0; i < len(typeArgs); i++ {
-			bindings[origin.TypeParams[i].Name] = typeArgs[i]
+			bindings[origin.TypeParams[i].Key()] = typeArgs[i]
 		}
 		for i := len(typeArgs); i < len(origin.TypeParams); i++ {
 			if origin.TypeParams[i].Default != nil {
@@ -2643,7 +2915,7 @@ func InstantiateStruct(s *StructType, typeArgs []Type) *StructType {
 			} else {
 				fullArgs[i] = TypeUnknown
 			}
-			bindings[origin.TypeParams[i].Name] = fullArgs[i]
+			bindings[origin.TypeParams[i].Key()] = fullArgs[i]
 		}
 		typeArgs = fullArgs
 	}
@@ -2674,10 +2946,10 @@ func InstantiateStruct(s *StructType, typeArgs []Type) *StructType {
 	}
 	origin.instCache[cacheKey] = inst
 
-	bindings := make(map[string]Type)
+	bindings := make(map[ParamKey]Type)
 	for i, tp := range origin.TypeParams {
 		if i < len(typeArgs) {
-			bindings[tp.Name] = typeArgs[i]
+			bindings[tp.Key()] = typeArgs[i]
 		}
 	}
 
@@ -2685,7 +2957,7 @@ func InstantiateStruct(s *StructType, typeArgs []Type) *StructType {
 		inst.Fields[fName] = Substitute(fType, bindings)
 	}
 	for mName, mType := range origin.Methods {
-		inst.Methods[mName] = Substitute(mType, bindings).(*FuncType)
+		inst.Methods[mName] = substituteMethod(mType, bindings)
 	}
 	for _, emb := range origin.Embedded {
 		inst.Embedded = append(inst.Embedded, Substitute(emb, bindings).(*StructType))
@@ -2706,9 +2978,9 @@ func InstantiateInterface(i *InterfaceType, typeArgs []Type) *InterfaceType {
 	if len(typeArgs) < len(origin.TypeParams) {
 		fullArgs := make([]Type, len(origin.TypeParams))
 		copy(fullArgs, typeArgs)
-		bindings := make(map[string]Type)
+		bindings := make(map[ParamKey]Type)
 		for idx := 0; idx < len(typeArgs); idx++ {
-			bindings[origin.TypeParams[idx].Name] = typeArgs[idx]
+			bindings[origin.TypeParams[idx].Key()] = typeArgs[idx]
 		}
 		for idx := len(typeArgs); idx < len(origin.TypeParams); idx++ {
 			if origin.TypeParams[idx].Default != nil {
@@ -2716,7 +2988,7 @@ func InstantiateInterface(i *InterfaceType, typeArgs []Type) *InterfaceType {
 			} else {
 				fullArgs[idx] = TypeUnknown
 			}
-			bindings[origin.TypeParams[idx].Name] = fullArgs[idx]
+			bindings[origin.TypeParams[idx].Key()] = fullArgs[idx]
 		}
 		typeArgs = fullArgs
 	}
@@ -2739,15 +3011,15 @@ func InstantiateInterface(i *InterfaceType, typeArgs []Type) *InterfaceType {
 	}
 	origin.instCache[cacheKey] = inst
 
-	bindings := make(map[string]Type)
+	bindings := make(map[ParamKey]Type)
 	for j, tp := range origin.TypeParams {
 		if j < len(typeArgs) {
-			bindings[tp.Name] = typeArgs[j]
+			bindings[tp.Key()] = typeArgs[j]
 		}
 	}
 
 	for mName, mType := range origin.Methods {
-		inst.Methods[mName] = Substitute(mType, bindings).(*FuncType)
+		inst.Methods[mName] = substituteMethod(mType, bindings)
 	}
 	for _, emb := range origin.Embedded {
 		inst.Embedded = append(inst.Embedded, Substitute(emb, bindings).(*InterfaceType))
@@ -2772,7 +3044,7 @@ func validateTypeConstraints(typeParams []TypeParamDef, typeArgs []Type, active 
 			}
 		}
 	}
-	bindings := make(map[string]Type)
+	bindings := make(map[ParamKey]Type)
 	fullArgs := make([]Type, len(typeParams))
 	for i, tp := range typeParams {
 		if i < len(typeArgs) {
@@ -2780,7 +3052,7 @@ func validateTypeConstraints(typeParams []TypeParamDef, typeArgs []Type, active 
 		} else {
 			fullArgs[i] = Substitute(tp.Default, bindings)
 		}
-		bindings[tp.Name] = fullArgs[i]
+		bindings[tp.Key()] = fullArgs[i]
 	}
 	for i, tp := range typeParams {
 		if tp.Constraint != nil {

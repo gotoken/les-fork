@@ -52,8 +52,8 @@ func TestInstantiationRetainsParameterOrigin(t *testing.T) {
 	if x == y || x.TypeArgs[0] != a || y.TypeArgs[0] != b {
 		t.Fatal("instantiation cache lost parameter origin")
 	}
-	if !a.Equals(b) {
-		t.Fatal("this change must not change parameter equality")
+	if a.Equals(b) {
+		t.Fatal("parameters of different declarations are equal")
 	}
 }
 
