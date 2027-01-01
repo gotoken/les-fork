@@ -1180,6 +1180,36 @@ func (si *StructInstance) stringWithVisited(visited map[any]bool, depth int) str
 	return sb.String()
 }
 
+// embeddedByDepth returns the values embedded in si by depth, in the order in
+// which LookupMember searches them.
+func (si *StructInstance) embeddedByDepth() [][]*StructInstance {
+	visited := map[*StructDefValue]bool{si.Def: true}
+	var depths [][]*StructInstance
+	for level := []*StructInstance{si}; ; {
+		var next []*StructInstance
+		for _, s := range level {
+			if s.Def == nil {
+				continue
+			}
+			for _, embName := range s.Def.EmbeddedNames {
+				lookupName := embName
+				if base, _, isGen := parseGenericTypeAnnot(embName); isGen {
+					lookupName = base
+				}
+				if emb := s.Embedded[lookupName]; emb != nil && (emb.Def == nil || !visited[emb.Def]) {
+					visited[emb.Def] = true
+					next = append(next, emb)
+				}
+			}
+		}
+		if len(next) == 0 {
+			return depths
+		}
+		depths = append(depths, next)
+		level = next
+	}
+}
+
 func (si *StructInstance) bindMethod(m *ast.FuncDef) *Closure {
 	methodEnv := NewEnvironment(si.Def.Env)
 	methodEnv.isFieldScope = true
@@ -1192,25 +1222,18 @@ func (si *StructInstance) bindMethod(m *ast.FuncDef) *Closure {
 		methodEnv.typeArgs = typeParamBindings(si.Def.TypeParams, si.TypeArgs, methodEnv)
 	}
 
-	// Populate promoted fields from embedded structs
-	var populateEmbeddedFields func(target *StructInstance)
-	populateEmbeddedFields = func(target *StructInstance) {
-		if target.Def != nil {
-			for _, embName := range target.Def.EmbeddedNames {
-				lookupName := embName
-				if base, _, isGen := parseGenericTypeAnnot(embName); isGen {
-					lookupName = base
-				}
-				if emb, ok := target.Embedded[lookupName]; ok && emb != nil {
-					populateEmbeddedFields(emb)
-					for fName, fVal := range emb.Fields {
-						methodEnv.Set(fName, fVal)
-					}
+	// Populate promoted fields from embedded structs, deepest first, so that a
+	// name has the value that LookupMember finds
+	if len(si.Embedded) > 0 {
+		embedded := si.embeddedByDepth()
+		for i := len(embedded) - 1; i >= 0; i-- {
+			for _, emb := range embedded[i] {
+				for fName, fVal := range emb.Fields {
+					methodEnv.Set(fName, fVal)
 				}
 			}
 		}
 	}
-	populateEmbeddedFields(si)
 
 	// Populate own fields (overriding embedded fields)
 	for fName, fVal := range si.Fields {
