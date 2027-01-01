@@ -551,6 +551,20 @@ type TypeParam struct {
 	Name       string
 	Constraint string // Empty if unconstrained; otherwise type annotation (e.g. "io::ReadCloser", "Int | Float")
 	Default    string // Empty if no default; otherwise default type annotation (e.g. "Self", "Int")
+
+	// Renamed is the name by which the type checker knows a parameter that is
+	// declared in the scope of another type parameter; empty otherwise. The
+	// checker writes it and the evaluator reads it, so one tree must not be
+	// checked by several goroutines at once.
+	Renamed string
+}
+
+// CheckerName returns the name by which the type checker knows the parameter.
+func (tp TypeParam) CheckerName() string {
+	if tp.Renamed != "" {
+		return tp.Renamed
+	}
+	return tp.Name
 }
 
 func (tp TypeParam) Pos() Position { return tp.Position }

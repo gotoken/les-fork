@@ -1180,6 +1180,17 @@ func (si *StructInstance) stringWithVisited(visited map[any]bool, depth int) str
 	return sb.String()
 }
 
+// bindTypeArg binds the struct's type parameter p to t, and with it a parameter
+// of the method m that has the same name: is compares signatures that way.
+func bindTypeArg(bindings map[string]types.Type, p ast.TypeParam, m *ast.FuncDef, t types.Type) {
+	bindings[p.CheckerName()] = t
+	for _, tp := range m.TypeParams {
+		if tp.Name == p.Name {
+			bindings[tp.CheckerName()] = t
+		}
+	}
+}
+
 func (si *StructInstance) bindMethod(m *ast.FuncDef) *Closure {
 	methodEnv := NewEnvironment(si.Def.Env)
 	methodEnv.isFieldScope = true
@@ -1190,6 +1201,7 @@ func (si *StructInstance) bindMethod(m *ast.FuncDef) *Closure {
 			inferStructInstanceTypeArgs(si)
 		}
 		methodEnv.typeArgs = typeParamBindings(si.Def.TypeParams, si.TypeArgs, methodEnv)
+		methodEnv.typeParams = si.Def.TypeParams
 	}
 
 	// Populate promoted fields from embedded structs
@@ -1252,7 +1264,7 @@ func (si *StructInstance) bindMethod(m *ast.FuncDef) *Closure {
 					for i, argStr := range si.TypeArgs {
 						if i < len(si.Def.TypeParams) {
 							if t, err := parseTypeAnnotInEnv(argStr, si.Def.Env); err == nil && t != nil {
-								bindings[si.Def.TypeParams[i].Name] = t
+								bindTypeArg(bindings, si.Def.TypeParams[i], m, t)
 							}
 						}
 					}
@@ -1308,7 +1320,7 @@ func (si *StructInstance) makeDispatcher(name string, methods []*ast.FuncDef) Va
 					for i, argStr := range si.TypeArgs {
 						if i < len(si.Def.TypeParams) {
 							if t, err := parseTypeAnnotInEnv(argStr, si.Def.Env); err == nil && t != nil {
-								bindings[si.Def.TypeParams[i].Name] = t
+								bindTypeArg(bindings, si.Def.TypeParams[i], methods[len(methods)-1], t)
 							}
 						}
 					}
@@ -1672,6 +1684,7 @@ type Environment struct {
 	ActiveLoopID       uint64                                  // 0 means not inside a loop
 	Filename           string                                  // source file name for error reporting
 	typeArgs           map[string]string                       // type parameters introduced by this scope -> runtime type arguments
+	typeParams         []ast.TypeParam                         // declarations of the parameters in typeArgs
 	isFieldScope       bool                                    // holds the fields of a struct instance for its methods (see calleeBeyondFields)
 	fieldScopes        map[string]*Environment                 // for captured field snapshots: maps field name to its originating field scope
 	ctrl               *evalControl                            // shared execution control for interrupt/signal cancellation
@@ -1745,12 +1758,13 @@ func (env *Environment) hasTypeArgs() bool {
 	return false
 }
 
-// visibleTypeArgs returns all type parameter bindings visible from env; inner
-// scopes shadow outer ones.
+// visibleTypeArgs returns all type parameter bindings visible from env, by the
+// names that the type checker uses; inner scopes shadow outer ones.
 func (env *Environment) visibleTypeArgs() map[string]string {
 	var res map[string]string
 	for cur := env; cur != nil; cur = cur.parent {
 		for name, arg := range cur.typeArgs {
+			name = checkerName(cur.typeParams, name)
 			if res == nil {
 				res = make(map[string]string)
 			}
@@ -1760,6 +1774,17 @@ func (env *Environment) visibleTypeArgs() map[string]string {
 		}
 	}
 	return res
+}
+
+// checkerName returns the name by which the type checker knows the parameter of
+// params that is written name.
+func checkerName(params []ast.TypeParam, name string) string {
+	for _, tp := range params {
+		if tp.Name == name {
+			return tp.CheckerName()
+		}
+	}
+	return name
 }
 
 func (env *Environment) Get(name string) (Value, bool) {

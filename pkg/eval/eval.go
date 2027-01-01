@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"math/big"
 	"regexp"
@@ -1500,6 +1501,13 @@ func substituteInterfaceDef(iface *InterfaceDefValue, typeArgs []string, initial
 	}
 	for mName, sig := range iface.Methods {
 		newSig := sig
+		substMap := substMap
+		if len(sig.TypeParams) > 0 {
+			substMap = maps.Clone(substMap)
+			for _, tp := range sig.TypeParams {
+				delete(substMap, tp.Name)
+			}
+		}
 		newSig.ReturnType = substituteTypeString(sig.ReturnType, substMap)
 		newParams := make([]ast.FuncParam, len(sig.Params))
 		for i, p := range sig.Params {
@@ -2678,6 +2686,7 @@ func (env *Environment) invokeClosure(fn *Closure, argValues []Value, optBlock .
 	// the body (`x is T`, `case T:`) see the type arguments of this call.
 	if len(fn.TypeParams) > 0 {
 		callEnv.typeArgs = typeParamBindings(fn.TypeParams, fn.TypeArgs, fn.Env)
+		callEnv.typeParams = fn.TypeParams
 	}
 
 	for i, p := range fn.Params {
