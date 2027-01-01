@@ -1126,11 +1126,17 @@ func inferredTypeArgs(inst *StructInstance, memo typeArgsMemo) ([]string, bool) 
 	bindings := make(map[string]string)
 	if inst.Def.StructType != nil {
 		if st, ok := inst.Def.StructType.(*types.StructType); ok {
-			for fName, fType := range st.Fields {
-				if fVal, ok := inst.Fields[fName]; ok {
+			// The first value wins: own fields come before embedded values,
+			// both in declaration order.
+			for _, embedded := range []bool{false, true} {
+				for _, fName := range st.FieldOrder {
+					fVal, ok := inst.Fields[fName]
+					if !ok || st.DirectFields[fName] == embedded {
+						continue
+					}
 					tName := safeFieldTypeName(fVal, memo)
 					if tName != "" && tName != "Unknown" {
-						matchTypeStringToField(fType, tName, bindings)
+						matchTypeStringToField(st.Fields[fName], tName, bindings)
 					}
 				}
 			}
