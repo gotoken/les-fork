@@ -42,6 +42,18 @@ struct G[T]:
     def init(self, v: T, b: Bool = 1 is T):
         self.v = v
         self.b = b
+
+struct Pair:
+    x: Int
+    y: Int
+    def init(self, x: Int, y: Int = x + hidden()):
+        self.x = x
+
+struct Opt:
+    x: Int
+    y: Int
+    def init(self, x: Int = 3, y: Int = x + hidden()):
+        self.x = x
 `
 
 // runWithInitDefaultModule runs main beside m.les, with or without the type

@@ -718,6 +718,7 @@ struct Point:
 - **Auto-binding**: Parameters matching struct field names are automatically assigned to `self` upon entry.
 - **Member Assignment**: Fields can be explicitly assigned or overridden via `self.<field> = <expr>` during initialization. Once initialization finishes, struct instances are frozen and strictly immutable (modifying `p.x = ...` outside `init` is a runtime error).
 - **Default Values**: Fields omitted from `init` retain their declared default values.
+- **Parameter Defaults**: A default of an `init` parameter is evaluated lazily in the scope where the struct is defined and can refer to the parameters before it (e.g., `def init(x: Int, y: Int = x + 1)`). Names local to the caller are never visible.
 
 ```python
 struct PolarPoint:

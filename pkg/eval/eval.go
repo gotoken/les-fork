@@ -4029,8 +4029,11 @@ func (env *Environment) instantiateStructWithInit(sDef *StructDefValue, initDef 
 			}
 		} else if param.DefaultValue != nil {
 			// A default belongs to the struct definition, not to the call site.
-			// It sees the struct's type arguments, as a method does. The call
-			// depth stays the caller's, so recursion remains bounded.
+			// It sees the struct's type arguments, as a method does, and the
+			// parameters before it, which share their thunks with init. Only
+			// those it mentions are bound, since its thunk can keep this
+			// environment alive. The call depth stays the caller's, so
+			// recursion remains bounded.
 			defaultEnv := env
 			if sDef.Env != nil {
 				defaultEnv = NewEnvironment(sDef.Env)
@@ -4038,6 +4041,12 @@ func (env *Environment) instantiateStructWithInit(sDef *StructDefValue, initDef 
 				defaultEnv.extendTypeBindings(sDef.typeParamsRep, reps)
 				if len(sDef.TypeArgs) > 0 {
 					defaultEnv.typeArgs = typeParamBindings(sDef.TypeParams, sDef.TypeArgs, defaultEnv)
+				}
+				used := referencedNames(param.DefaultValue)
+				for i, v := range argValues {
+					if slices.Contains(used, initParams[i].Name) {
+						defaultEnv.Set(initParams[i].Name, v)
+					}
 				}
 			}
 			val := defaultEnv.newThunk(param.DefaultValue)
