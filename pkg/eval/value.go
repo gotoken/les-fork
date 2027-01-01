@@ -6,10 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"math/big"
 	"os"
+	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1112,6 +1115,7 @@ type StructInstance struct {
 	Fields         map[string]Value
 	Embedded       map[string]*StructInstance
 	IsInitializing bool
+	outer          *StructInstance // the instance si was made for, while type arguments of si are undetermined; can be nil
 }
 
 // typeRep returns optional observed identity, not a runtime type check.
@@ -1178,6 +1182,108 @@ func (si *StructInstance) stringWithVisited(visited map[any]bool, depth int) str
 	}
 	sb.WriteString(")")
 	return sb.String()
+}
+
+// defaultTypeArgs returns the type parameters that the field defaults of a
+// value with the type arguments args see. One whose argument is undetermined, in
+// whole or in part, is not bound: its name means what it means without the
+// struct, so that a test against it does not match just anything, as one against
+// Unknown would.
+func defaultTypeArgs(params []ast.TypeParam, args []string) map[string]string {
+	res := typeParamBindings(params, args, nil)
+	maps.DeleteFunc(res, func(_, arg string) bool { return hasUnknownTypeArg(arg) })
+	return res
+}
+
+// defaultScope returns the scope for expr, a field default of a new instance.
+// It is def.Env, except that a default mentioning a type parameter sees the
+// type parameters of the struct, as a method does, but neither self nor fields.
+// Such defaults of one instance share the scope in shared, made here if nil.
+func (def *StructDefValue) defaultScope(expr ast.Expr, shared **Environment) *Environment {
+	if len(def.TypeParams) == 0 || !mentionsTypeParam(expr, def.TypeParams) {
+		return def.Env
+	}
+	if *shared == nil {
+		*shared = NewEnvironment(def.Env)
+		// A declaration in a match case of a default is made in def.Env.
+		(*shared).store, (*shared).modules = def.Env.store, def.Env.modules
+		(*shared).typeArgs = defaultTypeArgs(def.TypeParams, def.TypeArgs)
+	}
+	return *shared
+}
+
+var mentionsTypeParamCache sync.Map // ast.Expr -> bool
+
+// mentionsTypeParam reports whether the name of one of typeParams, those of the
+// struct of which expr is a field default, occurs as a word in any string of
+// expr, such as a type annotation. It may report a name that is not used as a
+// type.
+func mentionsTypeParam(expr ast.Expr, typeParams []ast.TypeParam) bool {
+	if cached, ok := mentionsTypeParamCache.Load(expr); ok {
+		return cached.(bool)
+	}
+	isName := func(word string) bool {
+		return slices.ContainsFunc(typeParams, func(tp ast.TypeParam) bool { return tp.Name == word })
+	}
+	var walk func(v reflect.Value) bool
+	walk = func(v reflect.Value) bool {
+		switch v.Kind() {
+		case reflect.Pointer, reflect.Interface:
+			return !v.IsNil() && walk(v.Elem())
+		case reflect.Struct:
+			for i := range v.NumField() {
+				if walk(v.Field(i)) {
+					return true
+				}
+			}
+		case reflect.Slice:
+			for i := range v.Len() {
+				if walk(v.Index(i)) {
+					return true
+				}
+			}
+		case reflect.String:
+			return slices.ContainsFunc(strings.FieldsFunc(v.String(), func(r rune) bool { return !isIdentPart(r) }), isName)
+		}
+		return false
+	}
+	res := walk(reflect.ValueOf(expr))
+	mentionsTypeParamCache.Store(expr, res)
+	return res
+}
+
+// ownDefaults ties scope, the one of the field defaults of si or nil, to si, and
+// the embedded values made for si to si, while type arguments are undetermined.
+func (si *StructInstance) ownDefaults(scope *Environment, built []*StructInstance) {
+	if scope != nil && (len(si.TypeArgs) == 0 || slices.ContainsFunc(si.TypeArgs, hasUnknownTypeArg)) {
+		scope.defaultsOf = si
+	}
+	for _, sub := range built {
+		if len(sub.Def.TypeParams) > 0 && (len(sub.TypeArgs) == 0 || slices.ContainsFunc(sub.TypeArgs, hasUnknownTypeArg)) {
+			sub.outer = si
+		}
+	}
+}
+
+// knownTypeArgs returns the type arguments of si as far as they are known now.
+func (si *StructInstance) knownTypeArgs() []string {
+	args := si.Def.TypeArgs // those inferred in si.TypeArgs may be older than a value
+	if len(args) == 0 {
+		args, _ = inferredTypeArgs(si, typeArgsMemo{si: nil})
+	}
+	if si.outer == nil || !slices.ContainsFunc(args, hasUnknownTypeArg) {
+		return args
+	}
+	for _, embName := range si.outer.Def.EmbeddedNames {
+		name, declared, isGen := parseGenericTypeAnnot(embName)
+		if !isGen {
+			continue
+		}
+		if emb := si.outer.Embedded[name]; emb != nil && emb.Def == si.Def {
+			return declaredEmbeddedTypeArgs(si.Def, args, declared, si.outer.Def, si.outer.knownTypeArgs())
+		}
+	}
+	return args
 }
 
 func (si *StructInstance) bindMethod(m *ast.FuncDef) *Closure {
@@ -1672,6 +1778,7 @@ type Environment struct {
 	ActiveLoopID       uint64                                  // 0 means not inside a loop
 	Filename           string                                  // source file name for error reporting
 	typeArgs           map[string]string                       // type parameters introduced by this scope -> runtime type arguments
+	defaultsOf         *StructInstance                         // typeArgs are to be taken from this instance (see ownTypeArgs)
 	isFieldScope       bool                                    // holds the fields of a struct instance for its methods (see calleeBeyondFields)
 	fieldScopes        map[string]*Environment                 // for captured field snapshots: maps field name to its originating field scope
 	ctrl               *evalControl                            // shared execution control for interrupt/signal cancellation
@@ -1724,11 +1831,36 @@ type ContinueSignal struct {
 	Filename  string
 }
 
+// ownTypeArgs returns the type parameters introduced by this scope. Those of
+// field defaults take the type arguments of the instance. Unless these were all
+// given to its definition, they are looked up each time in what is known by
+// then, without evaluating a field or recording the result on the instance.
+func (env *Environment) ownTypeArgs() map[string]string {
+	si := env.defaultsOf
+	if si == nil {
+		return env.typeArgs
+	}
+	env.defaultsOf = nil // the fields may refer to this scope
+	args := si.knownTypeArgs()
+	typeArgs := defaultTypeArgs(si.Def.TypeParams, args)
+	if len(si.Def.TypeArgs) > 0 && !slices.ContainsFunc(args, hasUnknownTypeArg) {
+		env.typeArgs = typeArgs
+	} else {
+		env.defaultsOf = si
+	}
+	return typeArgs
+}
+
 // lookupTypeArg returns the runtime type argument bound to the type parameter
 // name in the nearest enclosing scope that introduces it.
 func (env *Environment) lookupTypeArg(name string) (string, bool) {
 	for cur := env; cur != nil; cur = cur.parent {
-		if arg, ok := cur.typeArgs[name]; ok {
+		typeArgs := cur.typeArgs
+		// Look at the instance only for its own type parameters.
+		if si := cur.defaultsOf; si != nil && slices.ContainsFunc(si.Def.TypeParams, func(tp ast.TypeParam) bool { return tp.Name == name }) {
+			typeArgs = cur.ownTypeArgs()
+		}
+		if arg, ok := typeArgs[name]; ok {
 			return arg, true
 		}
 	}
@@ -1738,7 +1870,7 @@ func (env *Environment) lookupTypeArg(name string) (string, bool) {
 // hasTypeArgs reports whether any enclosing scope binds type parameters.
 func (env *Environment) hasTypeArgs() bool {
 	for cur := env; cur != nil; cur = cur.parent {
-		if len(cur.typeArgs) > 0 {
+		if len(cur.typeArgs) > 0 || cur.defaultsOf != nil {
 			return true
 		}
 	}
@@ -1750,7 +1882,7 @@ func (env *Environment) hasTypeArgs() bool {
 func (env *Environment) visibleTypeArgs() map[string]string {
 	var res map[string]string
 	for cur := env; cur != nil; cur = cur.parent {
-		for name, arg := range cur.typeArgs {
+		for name, arg := range cur.ownTypeArgs() {
 			if res == nil {
 				res = make(map[string]string)
 			}

@@ -397,6 +397,7 @@ func TestInferredTypeArgsWithMemo(t *testing.T) {
 		Name:       "P",
 		TypeParams: []ast.TypeParam{{Name: "T"}},
 		FieldTypes: map[string]string{"a": "T", "b": "T"},
+		FieldOrder: []string{"a", "b"},
 	}
 	newP := func(v Value) *StructInstance {
 		return &StructInstance{Def: def, Fields: map[string]Value{"a": v, "b": v}}

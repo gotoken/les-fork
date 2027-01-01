@@ -1146,7 +1146,12 @@ func inferredTypeArgs(inst *StructInstance, memo typeArgsMemo) ([]string, bool) 
 		if inst.Def != nil && inst.Def.Name != "" {
 			selfType = &types.StructType{Name: inst.Def.Name}
 		}
-		for fName, fAnnot := range inst.Def.FieldTypes {
+		// Only own fields have a type here; the first one wins, as above.
+		for _, fName := range inst.Def.FieldOrder {
+			fAnnot, typed := inst.Def.FieldTypes[fName]
+			if !typed {
+				continue
+			}
 			if fVal, ok := inst.Fields[fName]; ok {
 				tName := safeFieldTypeName(fVal, memo)
 				if tName != "" && tName != "Unknown" {
@@ -1200,6 +1205,28 @@ func hasUnknownTypeArg(s string) bool {
 	return strings.Contains(s, "Unknown") && substituteTypeString(s, map[string]string{"Unknown": ""}) != s
 }
 
+// declaredEmbeddedTypeArgs replaces the undetermined ones of typeArgs, those of
+// a value of def embedded in outer, by the ones declared there.
+func declaredEmbeddedTypeArgs(def *StructDefValue, typeArgs, declared []string, outer *StructDefValue, outerArgs []string) []string {
+	bindings := make(map[string]string)
+	bindEmbeddedTypeArgs(bindings, outer, outerArgs)
+	for i, a := range declared {
+		declared[i] = substituteTypeString(a, bindings)
+	}
+	declaredArgs := typeParamBindings(def.TypeParams, declared, nil)
+	filled := slices.Clone(typeArgs)
+	for i, tp := range def.TypeParams {
+		if i >= len(filled) || !hasUnknownTypeArg(filled[i]) {
+			continue
+		}
+		// A partly known argument is only replaced by a fully known one.
+		if arg := declaredArgs[tp.Name]; filled[i] == "Unknown" || !hasUnknownTypeArg(arg) {
+			filled[i] = arg
+		}
+	}
+	return filled
+}
+
 // fillEmbeddedTypeArgs gives the undetermined type arguments of the structs
 // embedded in inst the ones that the declaration of inst specifies. Determined
 // type arguments belong to the embedded value and are kept. The embedded value
@@ -1223,22 +1250,7 @@ func fillEmbeddedTypeArgs(inst *StructInstance) {
 		if !slices.ContainsFunc(typeArgs, hasUnknownTypeArg) {
 			continue
 		}
-		bindings := make(map[string]string)
-		bindEmbeddedTypeArgs(bindings, inst.Def, inst.TypeArgs)
-		for i, a := range declared {
-			declared[i] = substituteTypeString(a, bindings)
-		}
-		declaredArgs := typeParamBindings(sub.Def.TypeParams, declared, nil)
-		filled := slices.Clone(typeArgs)
-		for i, tp := range sub.Def.TypeParams {
-			if i >= len(filled) || !hasUnknownTypeArg(filled[i]) {
-				continue
-			}
-			// A partly known argument is only replaced by a fully known one.
-			if arg := declaredArgs[tp.Name]; filled[i] == "Unknown" || !hasUnknownTypeArg(arg) {
-				filled[i] = arg
-			}
-		}
+		filled := declaredEmbeddedTypeArgs(sub.Def, typeArgs, declared, inst.Def, inst.TypeArgs)
 		if slices.Equal(filled, typeArgs) {
 			continue
 		}
@@ -1246,6 +1258,7 @@ func fillEmbeddedTypeArgs(inst *StructInstance) {
 		specialized.TypeArgs = filled
 		specialized.typeArgsRep = nil // defensive: must not contradict TypeArgs
 		specialized.IsInitializing = false
+		specialized.outer = nil // field defaults look through sub, not through the copy
 		inst.Embedded[lookupName] = &specialized
 		fName := lookupName[strings.LastIndex(lookupName, ":")+1:]
 		for _, name := range []string{lookupName, fName} {
@@ -3723,13 +3736,14 @@ func (env *Environment) instantiateStructWithEvidence(sDef *StructDefValue, args
 	}
 
 	// For any fields not yet populated:
+	var defaults *Environment
 	for _, fName := range sDef.FieldOrder {
 		if isEmbeddedField[fName] {
 			continue
 		}
 		if _, ok := fields[fName]; !ok {
 			if defExpr, hasDef := sDef.FieldDefaults[fName]; hasDef {
-				fields[fName] = sDef.Env.newThunk(defExpr)
+				fields[fName] = sDef.defaultScope(defExpr, &defaults).newThunk(defExpr)
 			} else {
 				fields[fName] = &TupleValue{Elements: []Value{}}
 			}
@@ -3737,6 +3751,7 @@ func (env *Environment) instantiateStructWithEvidence(sDef *StructDefValue, args
 	}
 
 	// Populate embedded struct instances
+	var built []*StructInstance
 	for _, embName := range sDef.EmbeddedNames {
 		lookupName := embName
 		var embTypeArgs []string
@@ -3835,6 +3850,7 @@ func (env *Environment) instantiateStructWithEvidence(sDef *StructDefValue, args
 			subInst, err := targetEnv.instantiateStruct(targetDef, []ast.Expr{})
 			if err == nil {
 				embedded[lookupName] = subInst
+				built = append(built, subInst)
 				fields[lookupName] = subInst
 				if _, exists := fields[fName]; !exists {
 					fields[fName] = subInst
@@ -3850,6 +3866,7 @@ func (env *Environment) instantiateStructWithEvidence(sDef *StructDefValue, args
 		Fields:      fields,
 		Embedded:    embedded,
 	}
+	inst.ownDefaults(defaults, built)
 	if len(inst.TypeArgs) == 0 && len(sDef.TypeParams) > 0 {
 		inferStructInstanceTypeArgs(inst)
 	}
@@ -3876,18 +3893,20 @@ func (env *Environment) instantiateStructWithInit(sDef *StructDefValue, initDef 
 	}
 
 	// 1. Initialize fields with default values
+	var defaults *Environment
 	for _, fName := range sDef.FieldOrder {
 		if isEmbeddedField[fName] {
 			continue
 		}
 		if defExpr, hasDef := sDef.FieldDefaults[fName]; hasDef {
-			fields[fName] = newCapturedThunk(defExpr, sDef.Env)
+			fields[fName] = newCapturedThunk(defExpr, sDef.defaultScope(defExpr, &defaults))
 		} else {
 			fields[fName] = &TupleValue{Elements: []Value{}}
 		}
 	}
 
 	// 2. Auto-instantiate embedded struct instances if defined in environment
+	var built []*StructInstance
 	for _, embName := range sDef.EmbeddedNames {
 		lookupName := embName
 		var embTypeArgs []string
@@ -3940,6 +3959,7 @@ func (env *Environment) instantiateStructWithInit(sDef *StructDefValue, initDef 
 				subInst, err := targetEnv.instantiateStruct(targetDef, []ast.Expr{})
 				if err == nil {
 					embedded[lookupName] = subInst
+					built = append(built, subInst)
 					fields[lookupName] = subInst
 					fName := lookupName
 					if strings.Contains(fName, "::") {
@@ -3961,6 +3981,7 @@ func (env *Environment) instantiateStructWithInit(sDef *StructDefValue, initDef 
 		Embedded:       embedded,
 		IsInitializing: true,
 	}
+	inst.ownDefaults(defaults, built)
 
 	// 4. Determine init parameter list (skip explicit 'self' if present)
 	initParams := initDef.Params
