@@ -1639,6 +1639,7 @@ func Force(v Value) Value {
 		if thunk.Env != nil && thunk.Env.inDefault != nil && thunk.Env.inDefault.thunk == thunk {
 			d := thunk.Env.inDefault
 			if err := d.start(); err != nil {
+				thunk.Env.ctrl.setDepthError(true)
 				panic(thunkRuntimePanic(thunk, err))
 			}
 			d.next, started = started, d
@@ -1666,9 +1667,9 @@ func Force(v Value) Value {
 
 // maxDefaultDepth limits how deeply struct defaults nest. Ordinary programs use
 // defaults in each call of a recursive function, so it is above maxCallDepth:
-// two in each call still reach the limit on calls. It is not far above, as the
-// error takes time in proportion to the square of the depth to come out of
-// nested calls with Go 1.26.
+// two in each call still reach the limit on calls. It is not far above, as a
+// level takes Go stack, several kilobytes with a call in it, and a runaway
+// recursion must be reported before that overflows.
 const maxDefaultDepth = 10_000
 
 // defaultEval tracks the evaluation of one struct default, to end a default that

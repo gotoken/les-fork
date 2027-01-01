@@ -64,7 +64,21 @@ type evalControl struct {
 	caughtMask uint32
 	pending    []signalKind
 	errorDef   *StructDefValue
+	// A default has gone too deep and no return, break or continue has been
+	// raised since. Calls and loops then need not recover the panic on its way
+	// out only to panic again, which takes quadratic time with Go 1.26. Only
+	// those signals are caught there, so the flag is cleared where they are
+	// raised, and it does not matter who stops the error or whether one does.
+	depthError bool
 }
+
+func (c *evalControl) setDepthError(on bool) {
+	if c != nil {
+		c.depthError = on
+	}
+}
+
+func (c *evalControl) hasDepthError() bool { return c != nil && c.depthError }
 
 func newEvalControl() *evalControl {
 	return &evalControl{

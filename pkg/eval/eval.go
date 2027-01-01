@@ -2501,6 +2501,7 @@ func (env *Environment) evalStmt(stmt ast.Stmt) (Value, error) {
 			panic(&ExitError{Code: code})
 		}
 
+		env.ctrl.setDepthError(false)
 		panic(&ReturnSignal{
 			FuncID:   env.EnclosingFuncID,
 			Value:    retVal,
@@ -2519,6 +2520,7 @@ func (env *Environment) evalStmt(stmt ast.Stmt) (Value, error) {
 		}
 
 		if env.ActiveLoopID != 0 {
+			env.ctrl.setDepthError(false)
 			panic(&BreakSignal{
 				LoopID:   env.ActiveLoopID,
 				Value:    brkVal,
@@ -2527,6 +2529,7 @@ func (env *Environment) evalStmt(stmt ast.Stmt) (Value, error) {
 			})
 		}
 		if env.ActiveClosureID != 0 {
+			env.ctrl.setDepthError(false)
 			panic(&BreakSignal{
 				ClosureID: env.ActiveClosureID,
 				Value:     brkVal,
@@ -2538,6 +2541,7 @@ func (env *Environment) evalStmt(stmt ast.Stmt) (Value, error) {
 
 	case *ast.ContinueStmt:
 		if env.ActiveLoopID != 0 {
+			env.ctrl.setDepthError(false)
 			panic(&ContinueSignal{
 				LoopID:   env.ActiveLoopID,
 				Pos:      s.Pos(),
@@ -2545,6 +2549,7 @@ func (env *Environment) evalStmt(stmt ast.Stmt) (Value, error) {
 			})
 		}
 		if env.ActiveClosureID != 0 {
+			env.ctrl.setDepthError(false)
 			panic(&ContinueSignal{
 				ClosureID: env.ActiveClosureID,
 				Pos:       s.Pos(),
@@ -2719,6 +2724,9 @@ func (env *Environment) invokeClosure(fn *Closure, argValues []Value, optBlock .
 	}
 
 	defer func() {
+		if callEnv.ctrl.hasDepthError() {
+			return
+		}
 		if r := recover(); r != nil {
 			if fn.IsFuncDef {
 				if ret, ok := r.(*ReturnSignal); ok {
@@ -2782,6 +2790,9 @@ func (env *Environment) evalForStmt(s *ast.ForStmt) (Value, error) {
 
 		func() {
 			defer func() {
+				if env.ctrl.hasDepthError() {
+					return
+				}
 				if r := recover(); r != nil {
 					if brk, ok := r.(*BreakSignal); ok {
 						if brk.LoopID == loopID || brk.ClosureID == loopID {
@@ -4038,8 +4049,9 @@ func (env *Environment) instantiateStructWithInit(sDef *StructDefValue, initDef 
 			// It sees the struct's type arguments, as a method does, and the
 			// parameters before it, which share their thunks with init. Only
 			// those it mentions are bound, since its thunk can keep this
-			// environment alive. The call depth stays the caller's, so
-			// recursion remains bounded.
+			// environment alive. The call depth stays the caller's, for
+			// recursion through calls; inDefault bounds recursion through
+			// defaults alone.
 			defaultEnv := env
 			if sDef.Env != nil {
 				defaultEnv = NewEnvironment(sDef.Env)

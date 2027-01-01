@@ -334,3 +334,115 @@ p = N(0)
 		})
 	}
 }
+
+// A level that makes calls or runs loops is reported in time too: they do not
+// each recover the error and panic again, which is quadratic with Go 1.26 and
+// would miss the deadline of the child process.
+func TestDefaultRecursionThroughManyCallsReportsQuickly(t *testing.T) {
+	if !inChildProcess(t) {
+		return
+	}
+	tests := []struct{ name, code string }{
+		{"three calls in each level", `def f1() -> Int: N().d + 1
+def f2() -> Int: f1() + 1
+def f3() -> Int: f2() + 1
+struct N:
+    d: Int = f3()
+print N().d
+`},
+		{"a loop in each level", `def f() -> Int:
+    s = 0
+    for s < 1:
+        s = N().d + 1
+    s
+struct N:
+    d: Int = f()
+print N().d
+`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := runDefaults(tt.code, "", false)
+			want := fmt.Sprintf("maximum call depth exceeded (%d)", maxDefaultDepth)
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("got error %.300v, want one with %q", err, want)
+			}
+		})
+	}
+}
+
+// signalsAfterError uses return, break and continue, which calls and loops must
+// still catch once an error of the depth limit has been stopped.
+const signalsAfterError = `def early():
+    return "r"
+    "-"
+block = |x|:
+    if x == 1:
+        break "b"
+    "-"
+def loops():
+    i = 0
+    for i < 3:
+        i = i + 1
+        if i < 3:
+            continue
+        break
+    i
+print early()
+print block(1)
+print loops()
+`
+
+func TestSignalsAreCaughtAfterDefaultDepthError(t *testing.T) {
+	const decl = `import bufio
+struct N:
+    d: Int = N().d + 1
+`
+	tests := []struct{ name, code string }{
+		{"stopped by a reader", `struct R:
+    def Read(self, n: Int) -> Bytes: N().d > 0 ? "x".Bytes() : "y".Bytes()
+print bufio::Reader(R()).ReadLine()
+`},
+		{"stopped by a writer", `struct W:
+    def Write(self, b: Bytes) -> Int: N().d
+w = bufio::Writer(W())
+print w.WriteString("x")
+print w.Flush()
+`},
+		// Formatting the operand for the message of another error calls Inspect,
+		// and fmt recovers what that panics with. The reader then gets an
+		// ordinary error and recovers nothing.
+		{"stopped while formatting a message", `def add(v): v + 1
+struct X:
+    def Inspect(self) -> String: N().d > 0 ? "x" : "y"
+struct R:
+    def Read(self, n: Int) -> Bytes:
+        add(X())
+print bufio::Reader(R()).ReadLine()
+`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out, err := runDefaults(decl+tt.code+signalsAfterError, "", false)
+			if err != nil || !strings.Contains(out, "maximum call depth exceeded") || !strings.HasSuffix(out, "rb3") {
+				t.Errorf("got %.600q, error %.300v, want the depth error and then rb3", out, err)
+			}
+		})
+	}
+
+	t.Run("next program of the evaluator", func(t *testing.T) {
+		ev := NewEvaluator()
+		var out strings.Builder
+		ev.SetOutput(&out)
+		run := func(code string) error {
+			_, err := ev.EvalProgram(parser.NewParser(lexer.NewLexer(code)).ParseProgram())
+			return err
+		}
+		if err := run("struct N:\n    d: Int = N().d + 1\nprint N().d\n"); err == nil {
+			t.Fatal("no depth error")
+		}
+		if err := run(signalsAfterError); err != nil || out.String() != "rb3" {
+			t.Errorf("got %q, error %.300v, want rb3", out.String(), err)
+		}
+	})
+}
