@@ -2102,7 +2102,7 @@ func (env *Environment) evalStmt(stmt ast.Stmt) (Value, error) {
 	env.ctrl.checkAbort()
 	switch s := stmt.(type) {
 	case *ast.VarDecl:
-		if _, ok := env.store[s.Name]; ok {
+		if env.isBoundHere(s.Name) {
 			// Reassignment evaluates the RHS before replacing the current binding.
 			// Capturing the bindings referenced by the RHS does not snapshot
 			// a def function's defining environment. Deferring the RHS could
@@ -2273,7 +2273,7 @@ func (env *Environment) evalStmt(stmt ast.Stmt) (Value, error) {
 			}
 		}
 
-		env.Set(s.Name, sDef)
+		env.typeScope(stmt).store[s.Name] = sDef
 		return nil, nil
 
 	case *ast.InterfaceDef:
@@ -2292,7 +2292,7 @@ func (env *Environment) evalStmt(stmt ast.Stmt) (Value, error) {
 				iDef.InterfaceType = it
 			}
 		}
-		env.Set(s.Name, iDef)
+		env.typeScope(stmt).store[s.Name] = iDef
 		return nil, nil
 
 	case *ast.MemberAssignStmt:
@@ -2524,6 +2524,7 @@ func (env *Environment) evalStmt(stmt ast.Stmt) (Value, error) {
 func (env *Environment) evalBlock(body []ast.Stmt) (Value, error) {
 	var lastVal Value = &TupleValue{Elements: []Value{}}
 	for _, stmt := range body {
+		env = env.scopeOf(stmt)
 		v, err := env.evalStmt(stmt)
 		if err != nil {
 			return nil, FormatRuntimeError(env.Filename, stmt.Pos(), err)
@@ -2643,6 +2644,7 @@ func (env *Environment) evalForStmt(s *ast.ForStmt) (Value, error) {
 	}()
 
 	var breakVal Value = &TupleValue{Elements: []Value{}}
+	types := env // the innermost scope of the types declared in the body
 
 	for {
 		env.ctrl.checkAbort()
@@ -2659,6 +2661,7 @@ func (env *Environment) evalForStmt(s *ast.ForStmt) (Value, error) {
 
 		var broke bool
 		var loopErr error
+		body := env
 
 		func() {
 			defer func() {
@@ -2683,13 +2686,17 @@ func (env *Environment) evalForStmt(s *ast.ForStmt) (Value, error) {
 			}()
 
 			for _, stmt := range s.Body {
-				if _, err := env.evalStmt(stmt); err != nil {
+				body = body.scopeOf(stmt)
+				if _, err := body.evalStmt(stmt); err != nil {
 					loopErr = err
 					return
 				}
 			}
 		}()
 
+		if body != env {
+			types = body
+		}
 		if loopErr != nil {
 			return nil, loopErr
 		}
@@ -2698,6 +2705,7 @@ func (env *Environment) evalForStmt(s *ast.ForStmt) (Value, error) {
 		}
 	}
 
+	env.keepTypes(types)
 	return breakVal, nil
 }
 

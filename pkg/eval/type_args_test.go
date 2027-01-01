@@ -103,6 +103,39 @@ func TestTypeArgumentsKeepTheirMeaning(t *testing.T) {
 			want: "true true true true false false true false true true false",
 		},
 		{
+			name:      "type declared in a branch",
+			src:       "interface I[X]:\n    def Get(self): X\nstruct R[V]:\n    w: V\n    def Get(self) -> V: self.w\nstruct T:\n    P: Int = 1\ndef F(r, c: Bool, n):\n    if c:\n        struct T:\n            Q: Int = 1\n        print r is I[T], r is R[T], T().Q\n    match n:\n        case Int:\n            struct T:\n                Q: Int = 1\n            print r is I[T]\n        case _: nil\n    print r is I[T], r is R[T], r.w is T, T().P\nF(R(T()), true, 1)\nF(R(T()), false, \"a\")\n",
+			want:      "false false 1 false true true true 1 true true true 1",
+			unchecked: "true true 1 true true true true 1 true true true 1",
+		},
+		{
+			name: "type parameter hidden in a branch",
+			src:  "interface I[X]:\n    def Get(self): X\nstruct R[V]:\n    w: V\n    def Get(self) -> V: self.w\ndef F[A](x, a: A, c: Bool):\n    if c:\n        struct A:\n            Q: Int = 1\n        print x is I[A]\n    print x is I[A], x is R[A]\nF(R(1), 1, true)\nF(R(1), 1, false)\n",
+			want: "false true true true true",
+		},
+		{
+			name:      "type declared in a loop",
+			src:       "interface I[X]:\n    def Get(self): X\nstruct R[V]:\n    w: V\n    def Get(self) -> V: self.w\nstruct T:\n    P: Int = 1\ndef F[A](r, a: A):\n    i = 0\n    for i < 2:\n        print r is I[T], r is I[A], T().P\n        struct T:\n            Q: Int = 1\n        struct A:\n            Q: Int = 1\n        print r is I[T], r is I[A], T().Q\n        i = (i + 1)!\n    print r is I[T], r is I[A], T().Q\nF(R(T()), T())\n",
+			want:      "true true 1 false false 1 true true 1 false false 1 false false 1",
+			unchecked: "true true 1 true false 1 true true 1 true false 1 true false 1",
+		},
+		{
+			name:      "test made before the declaration",
+			src:       "interface I[X]:\n    def Get(self): X\nstruct R[V]:\n    w: V\n    def Get(self) -> V: self.w\nstruct T:\n    P: Int = 1\ndef F(r):\n    n = 1\n    early = (r is I[T], 0)\n    def g(x): x is I[T]\n    h = |x|: x is R[T]\n    def make(): T()\n    struct T:\n        Q: Int = 1\n    late = |x|: x is I[T]\n    n = (n + 1)!\n    print early[0], g(r), h(r), make().P, late(r), late(R(T())), g(R(T())), n\n    (late, 0)\nprint F(R(T()))[0](R(T()))\n",
+			want:      "true true true 1 false true false 2 false",
+			unchecked: "true true true 1 true true true 2 true",
+		},
+		{
+			name: "types of one name in sibling blocks",
+			src:  "interface I[X]:\n    def Get(self): X\nstruct R[V]:\n    w: V\n    def Get(self) -> V: self.w\ndef F(c: Bool):\n    if c:\n        struct T:\n            P: Int = 1\n        r = R(T())\n        print r is I[T], T().P\n        |x|: x is I[T]\n    else:\n        struct T:\n            Q: Int = 1\n        r = R(T())\n        print r is I[T], T().Q\n        |x|: x is I[T]\nF(true)\nF(false)\n",
+			want: "true 1 true 1",
+		},
+		{
+			name: "variables set after a hiding declaration",
+			src:  "struct T:\n    P: Int = 1\ndef F(c: Bool):\n    n = 1\n    if c:\n        struct T:\n            Q: Int = 1\n        n = (n + T().Q)!\n        def add(k: Int) -> Int: k + n\n        print add(1)\n    struct T:\n        R: Int = 5\n    m = n + T().R\n    (p, q) = (m, n)\n    print n, m, p, q\nF(true)\nF(false)\n",
+			want: "3 2 7 7 2 1 6 6 1",
+		},
+		{
 			name: "value built lazily next to a struct with the name of a parameter",
 			src:  "interface I[X]:\n    def Get(self): X\nstruct R[V]:\n    w: V\n    def Get(self) -> V: self.w\nstruct A:\n    z: Int = 1\ndef F[A](x, a: A):\n    t = (A().z, R(x) is I[A])\n    print t[0], t[1]\nF(1, 1)\n",
 			want: "1 true",
@@ -150,6 +183,51 @@ func TestVariableWithNameOfType(t *testing.T) {
 	} {
 		for _, mode := range runModes {
 			t.Run(tc.name+"/"+mode.name, func(t *testing.T) {
+				out, err := runFiles(t, tc.src, "", mode.checked)
+				if out = strings.NewReplacer(" ", "", "\n", "").Replace(out); err != nil || out != tc.want {
+					t.Errorf("output %q, error %v; want %q", out, err, tc.want)
+				}
+			})
+		}
+	}
+}
+
+// The scope of a type declaration that hides another type holds only types:
+// what else is declared after it in the block is still there after the block.
+func TestDeclarationsAfterHidingType(t *testing.T) {
+	const (
+		fileT = "struct T:\n    P: Int = 1\n"
+		hide  = fileT + "def F():\n    if true:\n        struct T:\n            Q: Int = 2\n"
+	)
+	for _, tc := range []struct {
+		name          string
+		src           string
+		want          string
+		uncheckedOnly bool // type inference rejects it
+	}{
+		{name: "import", src: hide + "        import \"lib/n\"\n        print T().Q, n::Hi()\n    print T().P, n::Hi()\nF()\n", want: "2515"},
+		{name: "import with alias", src: hide + "        import \"lib/n\" as k\n        print T().Q, k::Hi()\n    print T().P, k::Hi()\nF()\n", want: "2515"},
+		{name: "import at top level", src: fileT + "if true:\n    struct T:\n        Q: Int = 2\n    import \"lib/n\"\n    print T().Q\nprint T().P, n::Hi()\n", want: "215"},
+		{name: "import in a loop", src: fileT + "def F():\n    i = 0\n    for i < 2:\n        struct T:\n            Q: Int = 2\n        import \"lib/n\"\n        i = (i + 1)!\n    print T().Q, n::Hi()\nF()\n", want: "25"},
+		{name: "value of the type under its name", src: hide + "        T = T()\n        print T.Q\nF()\n", want: "2"},
+		{name: "value made by a function under the name of its type", src: hide + "        def mk(): T()\n        T = mk()\n        print T.Q\nF()\n", want: "2"},
+		{name: "function made before a loop that declares the type", src: fileT + "def F():\n    def old(): T().P\n    for true:\n        struct T:\n            Q: Int = 2\n        break\n    print old(), T().Q\nF()\n", want: "12"},
+		{name: "type around the block and a value under its name", src: "interface I[X]:\n    def Get(self): X\nstruct R[V]:\n    w: V\n    def Get(self) -> V: self.w\n" + fileT + "def F():\n    struct T:\n        Q: Int = 2\n    r = R(T())\n    if true:\n        struct T:\n            S: Int = 3\n        T = T()\n        print T.S\n    print r is I[T], r is R[T], r.w is T, R(r.w) is I[T]\nF()\n", want: "3truetruetruetrue"},
+		{name: "type of a loop and a value under its name", src: "interface I[X]:\n    def Get(self): X\nstruct R[V]:\n    w: V\n    def Get(self) -> V: self.w\n" + fileT + "def F():\n    for true:\n        struct T:\n            Q: Int = 2\n        r = R(T())\n        T = T()\n        break\n    print r is I[T], r is R[T], R(1) is I[T]\nF()\n", want: "truetruefalse"},
+		{name: "variable around the block", src: "def F():\n    T = 6\n    if true:\n        struct T:\n            Q: Int = 2\n        print T().Q\n    print T\nF()\n", want: "26"},
+		{name: "variable", src: hide + "        T = 5\n        print T\n    print T\nF()\n", want: "55", uncheckedOnly: true},
+		{name: "variable using the type", src: hide + "        T = (T(), T().Q)\n        print T[1]\n    print T[1]\nF()\n", want: "22", uncheckedOnly: true},
+		{name: "unpacked variable", src: hide + "        (T, x) = (5, 6)\n        print T\n    print T, x\nF()\n", want: "556", uncheckedOnly: true},
+		{name: "function", src: hide + "        def T(): 5\n        print T()\n    print T()\nF()\n", want: "55", uncheckedOnly: true},
+		{name: "variable over two hidden types", src: fileT + "def F():\n    struct T:\n        Q: Int = 2\n    if true:\n        struct T:\n            S: Int = 3\n        T = 5\n    print T\nF()\n", want: "5", uncheckedOnly: true},
+		{name: "type that hides nothing", src: "struct G:\n    def G(self) -> Int: 1\n" + hide + "        struct V:\n            R: Int = 3\n        interface W:\n            def G(self): Int\n    print V().R, 1 is W, G() is W, T().P\nF()\n", want: "3falsetrue1", uncheckedOnly: true},
+	} {
+		for _, mode := range runModes {
+			if mode.checked && tc.uncheckedOnly {
+				continue
+			}
+			t.Run(tc.name+"/"+mode.name, func(t *testing.T) {
+				writeFiles(t, map[string]string{"lib/n.les": "def Hi() -> Int: 5\n"})
 				out, err := runFiles(t, tc.src, "", mode.checked)
 				if out = strings.NewReplacer(" ", "", "\n", "").Replace(out); err != nil || out != tc.want {
 					t.Errorf("output %q, error %v; want %q", out, err, tc.want)

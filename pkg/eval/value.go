@@ -1667,6 +1667,7 @@ type Environment struct {
 	Filename           string                                  // source file name for error reporting
 	typeArgs           typeArgScope                            // type parameters introduced by this scope and their runtime type arguments
 	replacedTypes      map[string]Value                        // types whose names variables took (see replaceType)
+	isTypeScope        bool                                    // holds only types declared in the middle of a block (see scopeOf)
 	isCapture          bool                                    // holds copies of bindings of its parents (see captureEnv)
 	isFieldScope       bool                                    // holds the fields of a struct instance for its methods (see calleeBeyondFields)
 	fieldScopes        map[string]*Environment                 // for captured field snapshots: maps field name to its originating field scope
@@ -1884,6 +1885,10 @@ func (env *Environment) calleeBeyondFields(name string) (Value, bool) {
 }
 
 func (env *Environment) Set(name string, val Value) {
+	for ; env.isTypeScope; env = env.parent {
+		env.replaceType(name)
+		delete(env.store, name)
+	}
 	env.replaceType(name)
 	env.store[name] = val
 }
@@ -1900,6 +1905,7 @@ func (env *Environment) Update(name string, val Value) bool {
 }
 
 func (env *Environment) RegisterModule(mod *ModuleValue) {
+	env = env.varScope()
 	env.modules[mod.Name] = mod
 }
 
