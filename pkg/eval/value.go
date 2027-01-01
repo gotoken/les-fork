@@ -1035,6 +1035,7 @@ type Closure struct {
 	typeArgsRep     []typerep.Rep
 	TypeParams      []ast.TypeParam
 	TypeArgs        []string
+	argTypes        []types.Type // see typeArg
 	Params          []ast.FuncParam
 	BlockParam      *ast.FuncParam
 	Body            []ast.Stmt
@@ -1073,6 +1074,7 @@ type StructDefValue struct {
 	Name            string
 	TypeParams      []ast.TypeParam
 	TypeArgs        []string
+	argTypes        []types.Type // see typeArg
 	FieldOrder      []string
 	FieldDefaults   map[string]ast.Expr
 	FieldTypes      map[string]string
@@ -1114,6 +1116,7 @@ type StructInstance struct {
 	typeArgsRep    []typerep.Rep
 	Def            *StructDefValue
 	TypeArgs       []string
+	argTypes       []types.Type // see typeArg
 	Fields         map[string]Value
 	Embedded       map[string]*StructInstance
 	IsInitializing bool
@@ -1194,7 +1197,7 @@ func (si *StructInstance) bindMethod(m *ast.FuncDef) *Closure {
 		if len(si.TypeArgs) == 0 {
 			inferStructInstanceTypeArgs(si)
 		}
-		methodEnv.typeArgs = typeParamBindings(si.Def.TypeParams, si.TypeArgs, methodEnv)
+		methodEnv.typeArgs = typeParamBindings(si.Def.TypeParams, pairTypeArgs(si.TypeArgs, si.argTypes), methodEnv)
 	}
 
 	// Populate promoted fields from embedded structs
@@ -1253,14 +1256,7 @@ func (si *StructInstance) bindMethod(m *ast.FuncDef) *Closure {
 					inferStructInstanceTypeArgs(si)
 				}
 				if len(si.TypeArgs) > 0 && len(si.Def.TypeParams) > 0 {
-					bindings := make(map[string]types.Type)
-					for i, argStr := range si.TypeArgs {
-						if i < len(si.Def.TypeParams) {
-							if t, err := parseTypeAnnotInEnv(argStr, si.Def.Env); err == nil && t != nil {
-								bindings[si.Def.TypeParams[i].Name] = t
-							}
-						}
-					}
+					bindings := si.paramTypes()
 					if len(bindings) > 0 {
 						closure.FuncType = types.Substitute(mType, bindings)
 					}
@@ -1309,14 +1305,7 @@ func (si *StructInstance) makeDispatcher(name string, methods []*ast.FuncDef) Va
 					inferStructInstanceTypeArgs(si)
 				}
 				if len(si.TypeArgs) > 0 && len(si.Def.TypeParams) > 0 {
-					bindings := make(map[string]types.Type)
-					for i, argStr := range si.TypeArgs {
-						if i < len(si.Def.TypeParams) {
-							if t, err := parseTypeAnnotInEnv(argStr, si.Def.Env); err == nil && t != nil {
-								bindings[si.Def.TypeParams[i].Name] = t
-							}
-						}
-					}
+					bindings := si.paramTypes()
 					if len(bindings) > 0 {
 						bf.FuncType = types.Substitute(mType, bindings)
 					}
@@ -1676,7 +1665,7 @@ type Environment struct {
 	ActiveClosureID    uint64                                  // 0 means not directly inside a closure call
 	ActiveLoopID       uint64                                  // 0 means not inside a loop
 	Filename           string                                  // source file name for error reporting
-	typeArgs           map[string]string                       // type parameters introduced by this scope -> runtime type arguments
+	typeArgs           typeArgScope                            // type parameters introduced by this scope and their runtime type arguments
 	literalTypes       bool                                    // see patternScope
 	isFieldScope       bool                                    // holds the fields of a struct instance for its methods (see calleeBeyondFields)
 	fieldScopes        map[string]*Environment                 // for captured field snapshots: maps field name to its originating field scope
@@ -1732,19 +1721,21 @@ type ContinueSignal struct {
 
 // lookupTypeArg returns the runtime type argument bound to the type parameter
 // name in the nearest enclosing scope that introduces it.
-func (env *Environment) lookupTypeArg(name string) (string, bool) {
+func (env *Environment) lookupTypeArg(name string) (typeArg, bool) {
 	for cur := env; cur != nil; cur = cur.parent {
-		if arg, ok := cur.typeArgs[name]; ok {
-			return arg, true
+		for i, tp := range cur.typeArgs.params {
+			if tp.Name == name {
+				return cur.typeArgs.args[i], true
+			}
 		}
 	}
-	return "", false
+	return typeArg{}, false
 }
 
 // hasTypeArgs reports whether any enclosing scope binds type parameters.
 func (env *Environment) hasTypeArgs() bool {
 	for cur := env; cur != nil; cur = cur.parent {
-		if len(cur.typeArgs) > 0 {
+		if len(cur.typeArgs.params) > 0 {
 			return true
 		}
 	}
@@ -1753,15 +1744,15 @@ func (env *Environment) hasTypeArgs() bool {
 
 // visibleTypeArgs returns all type parameter bindings visible from env; inner
 // scopes shadow outer ones.
-func (env *Environment) visibleTypeArgs() map[string]string {
-	var res map[string]string
+func (env *Environment) visibleTypeArgs() map[string]typeArg {
+	var res map[string]typeArg
 	for cur := env; cur != nil; cur = cur.parent {
-		for name, arg := range cur.typeArgs {
+		for i, tp := range cur.typeArgs.params {
 			if res == nil {
-				res = make(map[string]string)
+				res = make(map[string]typeArg)
 			}
-			if _, exists := res[name]; !exists {
-				res[name] = arg
+			if _, exists := res[tp.Name]; !exists {
+				res[tp.Name] = cur.typeArgs.args[i]
 			}
 		}
 	}

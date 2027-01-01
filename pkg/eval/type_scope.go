@@ -90,8 +90,8 @@ func (env *Environment) fileType(name string) types.Type {
 // in a scope around it.
 func (env *Environment) namedByTypeArg(name string) bool {
 	for cur := env; cur != nil && !cur.literalTypes; cur = cur.parent {
-		for _, arg := range cur.typeArgs {
-			if slices.Contains(unqualifiedNames(arg), name) {
+		for _, arg := range cur.typeArgs.args {
+			if slices.Contains(unqualifiedNames(arg.text), name) {
 				return true
 			}
 		}

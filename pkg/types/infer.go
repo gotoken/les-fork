@@ -3898,7 +3898,8 @@ func ParseTypeAnnotWithEnv(annot string, baseInf *Inferencer, extraTypes map[str
 }
 
 // WithTypes returns an Inferencer for reading annotations, in which extraTypes
-// hide the types of the same names known to inf. inf may be nil.
+// hide the types of the same names known to inf and Self has the type given for
+// it, if any. inf may be nil.
 func (inf *Inferencer) WithTypes(extraTypes map[string]Type) *Inferencer {
 	res := &Inferencer{scope: NewScope(nil)}
 	if inf != nil {
@@ -3909,6 +3910,7 @@ func (inf *Inferencer) WithTypes(extraTypes map[string]Type) *Inferencer {
 	for name, typ := range extraTypes {
 		_ = res.scope.DeclareType(name, typ)
 	}
+	res.selfType = extraTypes["Self"]
 	return res
 }
 

@@ -24,7 +24,10 @@ func typeInScope(annot string, env *Environment, params map[string]types.Type) (
 	for name, t := range params {
 		known[name] = t
 	}
-	if t, err := types.ParseTypeAnnotWithEnv(annot, inf, known, types.TypeSelf); err == nil {
+	if known["Self"] == nil {
+		known["Self"] = types.TypeSelf
+	}
+	if t, err := types.ParseTypeAnnotWithEnv(annot, inf, known); err == nil {
 		return t, true
 	}
 	return &types.TypeParamType{Name: annot}, false
@@ -211,63 +214,6 @@ func (iface *InterfaceDefValue) namedDef(lookupName string, declEnv *Environment
 	return nil
 }
 
-// receiverType returns the type that Self stands for when val is the receiver,
-// and whether it is known.
-func receiverType(val Value, env *Environment) (types.Type, bool) {
-	si, ok := val.(*StructInstance)
-	if !ok {
-		switch val.(type) {
-		case *TupleValue, *DictValue, *Closure, *StructDefValue:
-			// The names in the text of such a type may mean other types in env.
-			t := builtinTypeOf(val, func(v Value) types.Type { return partType(v, env) })
-			return t, t != types.TypeUnknown && !types.ContainsSelfOrParam(t)
-		}
-		return typeInScope(typeNameOf(val), env, nil)
-	}
-	st, ok := si.Def.StructType.(*types.StructType)
-	if !ok {
-		return &types.TypeParamType{Name: si.Def.Name}, false
-	}
-	if len(st.TypeParams) == 0 || len(st.TypeArgs) > 0 {
-		return st, true
-	}
-	inferStructInstanceTypeArgs(si)
-	args := make([]types.Type, len(st.TypeParams))
-	for i := range args {
-		args[i] = types.TypeUnknown
-		if i < len(si.TypeArgs) {
-			// As in bindMethod, so that Self agrees with the method types.
-			if t, err := parseTypeAnnotInEnv(si.TypeArgs[i], si.Def.Env); err == nil && t != nil {
-				args[i] = t
-			}
-		}
-	}
-	return types.InstantiateStruct(st, args), true
-}
-
-// partType returns the type of a value that is not built-in data, itself or as
-// a part of a tuple or dict, or Unknown.
-func partType(v Value, env *Environment) types.Type {
-	switch p := v.(type) {
-	case *StructInstance:
-		t, _ := receiverType(p, env)
-		return t
-	case *Closure:
-		if ft, ok := p.FuncType.(*types.FuncType); ok && ft != nil {
-			return ft
-		}
-	case *BuiltinFunc:
-		if ft, ok := p.FuncType.(*types.FuncType); ok && ft != nil {
-			return ft
-		}
-	case *StructDefValue:
-		if st, ok := p.StructType.(*types.StructType); ok && st.Methods["init"] != nil {
-			return st.Methods["init"]
-		}
-	}
-	return types.TypeUnknown
-}
-
 func valueImplementsInterfaceValue(val Value, iface *InterfaceDefValue, env *Environment) bool {
 	it := iface.typeOf(env)
 	if it == nil {
@@ -276,7 +222,7 @@ func valueImplementsInterfaceValue(val Value, iface *InterfaceDefValue, env *Env
 	if !usesReceiver(it) {
 		return valueImplementsInterfaceType(val, it, types.TypeSelf, true, env)
 	}
-	self, known := receiverType(Force(val), env)
+	self, known := receiverType(Force(val))
 	return valueImplementsInterfaceType(val, it, self, known, env)
 }
 
