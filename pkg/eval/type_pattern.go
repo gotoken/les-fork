@@ -37,7 +37,6 @@ type typeEvidenceEvent struct {
 // already resolved a nominal pattern. It never uses a thunk's static type as
 // its dynamic type and never forces a payload to obtain metadata.
 func (env *Environment) checkObservedPattern(val Value, e ast.Expr, index int, annot string) bool {
-	env = env.patternScope(annot)
 	if env.typeInfo() == nil {
 		if observe := env.typeObserver(); observe != nil {
 			observe(typeEvidenceEvent{env.Filename, e, index, annot, elab.PatternAbsent, evidenceNoInfo})

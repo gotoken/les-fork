@@ -1,6 +1,7 @@
 package eval
 
 import (
+	"slices"
 	"strings"
 
 	"les/pkg/ast"
@@ -50,13 +51,81 @@ func splitTypeArgs(args []typeArg) ([]string, []types.Type) {
 	return texts, typs
 }
 
-// closedType returns t if it is a known type in which no type parameter or Self
-// is left, and nil otherwise.
+// closedType returns t in the form of withSelfDefaults if it is a known type in
+// which no type parameter or Self is left, and nil otherwise.
 func closedType(t types.Type) types.Type {
 	if t == nil || t == types.TypeUnknown || types.ContainsSelfOrParam(t) {
 		return nil
 	}
+	return withSelfDefaults(t)
+}
+
+// withSelfDefaults returns t with one form for every struct named without the
+// type arguments whose default mentions Self. Given struct Q[X = Self], Q
+// without arguments is Q[Q], so Q, Q[Q] and Q[Q[Q]] are the same type, but type
+// inference has different types for them. The form is the type of Q().
+func withSelfDefaults(t types.Type) types.Type {
+	all := func(ts []types.Type) ([]types.Type, bool) {
+		res, changed := make([]types.Type, len(ts)), false
+		for i, t := range ts {
+			res[i] = withSelfDefaults(t)
+			changed = changed || res[i] != t
+		}
+		return res, changed
+	}
+	switch t := t.(type) {
+	case *types.TupleType:
+		if elems, changed := all(t.Elems); changed {
+			return &types.TupleType{Elems: elems, IsVariadic: t.IsVariadic}
+		}
+	case *types.DictType:
+		if kv, changed := all([]types.Type{t.Key, t.Value}); changed {
+			return &types.DictType{Key: kv[0], Value: kv[1]}
+		}
+	case *types.UnionType:
+		if members, changed := all(t.Members); changed {
+			return types.NewUnionType(members...)
+		}
+	case *types.StructType:
+		bare := defaultInstance(t)
+		if bare != nil && (len(t.TypeArgs) == 0 || t.Equals(bare)) {
+			return bare
+		}
+		args, changed := all(t.TypeArgs)
+		if bare != nil {
+			if defaults, _ := all(bare.TypeArgs); slices.EqualFunc(args, defaults, types.Type.Equals) {
+				return bare
+			}
+		}
+		if changed {
+			return types.InstantiateStruct(t, args)
+		}
+	}
 	return t
+}
+
+// defaultInstance returns the declaration of st with the defaults of its type
+// parameters, or nil if one has none or none mentions Self, which type
+// inference has replaced by the struct without type arguments.
+func defaultInstance(st *types.StructType) *types.StructType {
+	if st.GenericOrigin != nil {
+		st = st.GenericOrigin
+	}
+	mentionsSelf := false
+	args := make([]types.Type, len(st.TypeParams))
+	bindings := make(map[string]types.Type)
+	for i, tp := range st.TypeParams {
+		if tp.Default == nil {
+			return nil
+		}
+		mentionsSelf = mentionsSelf || hasPart(tp.Default, func(t types.Type) bool { return t == types.Type(st) })
+		args[i] = types.Substitute(tp.Default, bindings)
+		bindings[tp.Name] = args[i]
+	}
+	if !mentionsSelf {
+		return nil
+	}
+	return types.InstantiateStruct(st, args)
 }
 
 // completeTypeArgs returns one argument for each of params: the given one, or
@@ -168,10 +237,10 @@ func (memo typeArgsMemo) argTypes(si *StructInstance) []types.Type {
 			continue
 		}
 		if args[i].typ != nil {
-			res[i] = args[i].typ
+			res[i] = withSelfDefaults(args[i].typ)
 		} else if t, ok := typeInScope(args[i].text, si.Def.Env, nil); ok {
 			// As in bindMethod, so that Self agrees with the method types.
-			res[i] = t
+			res[i] = withSelfDefaults(t)
 		}
 	}
 	return res
@@ -230,14 +299,197 @@ func receiverType(val Value) (types.Type, bool) {
 	return t, closedType(t) != nil
 }
 
-// selfType returns the type of the receiver bound to self in env, or nil.
+// selfType returns the type of the receiver bound to self in env, or nil. A
+// generic struct without known type arguments stands for all its instances.
 func (env *Environment) selfType() types.Type {
 	if selfVal, found := env.Get("self"); found && selfVal != nil {
-		if t, ok := receiverType(Force(selfVal)); ok {
+		recv := Force(selfVal)
+		if t, ok := receiverType(recv); ok {
+			if si, isStruct := recv.(*StructInstance); isStruct && len(typeArgsMemo(nil).typeArgs(si)) == 0 {
+				return si.Def.StructType.(*types.StructType)
+			}
 			return t
 		}
 	}
 	return nil
+}
+
+// namedType returns the type bound to annot in env if annot is a type
+// parameter or Self, or nil.
+func (env *Environment) namedType(annot string) types.Type {
+	if env == nil {
+		return nil
+	}
+	if arg, ok := env.lookupTypeArg(annot); ok {
+		return arg.typ
+	}
+	if annot == "Self" {
+		return env.selfType()
+	}
+	return nil
+}
+
+// valueHasType reports whether val matches t. Like a test against an
+// annotation, it forces only the elements that such a test forces.
+func valueHasType(val Value, t types.Type, env *Environment) bool {
+	if u, ok := t.(*types.UnionType); ok {
+		for _, m := range u.Members {
+			if valueHasType(val, m, env) {
+				return true
+			}
+		}
+		return false
+	}
+	if thunk, ok := val.(*Thunk); ok {
+		if evaluated, isEval := PeekEvaluated(thunk); isEval {
+			val = evaluated
+		} else {
+			if inferred, ok := thunk.InferredType.(types.Type); ok && inferred != nil && !typesCanOverlap(inferred, t) {
+				return false
+			}
+			switch t.(type) {
+			case *types.TupleType, *types.DictType, *types.FuncType:
+				val = Force(thunk)
+			default:
+				return true
+			}
+		}
+	}
+	switch want := t.(type) {
+	case types.PrimType:
+		return want == types.TypeUnknown || builtinTypeOf(val, nil) == want
+	case *types.TupleType:
+		tup, ok := val.(*TupleValue)
+		if !ok || !want.IsVariadic && (tup.IsVariadic || len(tup.Elements) != len(want.Elems)) {
+			return false
+		}
+		if len(want.Elems) == 0 {
+			return true
+		}
+		n := len(tup.Elements)
+		if want.IsVariadic && (n < len(want.Elems)-1 || tup.IsVariadic && n == 0) {
+			return false
+		}
+		count := n
+		if tup.IsVariadic {
+			count = max(n, len(want.Elems))
+		}
+		for i := 0; i < count; i++ {
+			if !valueHasType(tup.Elements[min(i, n-1)], want.Elems[min(i, len(want.Elems)-1)], env) {
+				return false
+			}
+		}
+		return true
+	case *types.DictType:
+		dict, ok := val.(*DictValue)
+		if !ok {
+			return false
+		}
+		match := true
+		dict.ForEach(func(dk DictKey, key Value, v Value) bool {
+			if key == nil {
+				key = StringValue(dk.Key)
+			}
+			match = valueHasType(key, want.Key, env) && valueHasType(v, want.Value, env)
+			return match
+		})
+		return match
+	case *types.InterfaceType:
+		self, known := receiverType(val)
+		return valueImplementsInterfaceType(val, want, self, known, env)
+	case *types.StructType:
+		si, ok := val.(*StructInstance)
+		if !ok {
+			return false
+		}
+		got, ok := typeArgsMemo(nil).typeOf(si).(*types.StructType)
+		if !ok {
+			return si.Def.Name == want.Name
+		}
+		if len(want.TypeArgs) == 0 {
+			return types.IsAssignableTo(got, want)
+		}
+		return len(typeArgsMemo(nil).typeArgs(si)) > 0 && types.IsAssignableTo(got, want) &&
+			slices.EqualFunc(got.TypeArgs, want.TypeArgs, typeArgMatches)
+	case *types.FuncType:
+		got, ok := typeArgsMemo(nil).typeOf(val).(*types.FuncType)
+		return ok && (got.String() == want.String() || !partlyUnknown(want)) && types.IsAssignableTo(got, want)
+	}
+	return true // not known
+}
+
+// typeArgMatches reports whether a struct with the type argument got passes a
+// test for one with want. An argument with a part that is not known could be
+// any of several types, so it matches only itself; to the type checker Unknown
+// is assignable to everything and would match all of them.
+func typeArgMatches(got, want types.Type) bool {
+	if partlyUnknown(got) || partlyUnknown(want) {
+		// FuncType.Equals takes Unknown for any type.
+		return got.Equals(want) && got.String() == want.String()
+	}
+	return types.IsAssignableTo(got, want)
+}
+
+// partlyUnknown reports whether t is or contains Unknown.
+func partlyUnknown(t types.Type) bool {
+	return hasPart(t, func(t types.Type) bool { return t == types.TypeUnknown })
+}
+
+// hasPart reports whether is holds for t or a type that t is made of.
+func hasPart(t types.Type, is func(types.Type) bool) bool {
+	if is(t) {
+		return true
+	}
+	part := func(t types.Type) bool { return hasPart(t, is) }
+	switch t := t.(type) {
+	case *types.TupleType:
+		return slices.ContainsFunc(t.Elems, part)
+	case *types.DictType:
+		return part(t.Key) || part(t.Value)
+	case *types.UnionType:
+		return slices.ContainsFunc(t.Members, part)
+	case *types.FuncType:
+		return part(t.Arg) || part(t.BlockParam) || part(t.Ret)
+	case *types.StructType:
+		return slices.ContainsFunc(t.TypeArgs, part)
+	case *types.InterfaceType:
+		return slices.ContainsFunc(t.TypeArgs, part)
+	}
+	return false
+}
+
+// matchesTypeArgs reports whether the type arguments of si match targets,
+// written where env is the scope.
+func matchesTypeArgs(si *StructInstance, targets []string, env *Environment) bool {
+	params := si.Def.TypeParams
+	actual := typeArgsMemo(nil).typeArgs(si)
+	want := make([]typeArg, len(targets))
+	for i, a := range targets {
+		want[i].text = a
+		if t, err := parseTypeAnnotInEnv(a, env); err == nil {
+			want[i].typ = withSelfDefaults(t)
+		}
+	}
+	if len(want) < len(params) {
+		if params[len(want)].Default == "" {
+			return false
+		}
+		want = completeTypeArgs(params, want, si.Def.Env, si.Def.selfInDefault)
+	}
+	if len(actual) != len(want) {
+		return false
+	}
+	typs := typeArgsMemo(nil).argTypes(si)
+	for i, w := range want {
+		if w.typ != nil && !types.ContainsSelfOrParam(w.typ) {
+			if !typeArgMatches(typs[i], w.typ) {
+				return false
+			}
+		} else if w.text != actual[i].text {
+			return false
+		}
+	}
+	return true
 }
 
 // knownTypes returns the types of args, with Unknown for those not known.

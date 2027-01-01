@@ -155,8 +155,8 @@ func instantiateInterfaceDef(iface *InterfaceDefValue, typeArgs []string, env *E
 	}
 	inst := *iface
 	inst.InterfaceType = applyInterfaceArgs(it, typeArgs, func(a string) types.Type {
-		t, _ := typeInScope(a, env, nil)
-		return t
+		t, _ := typeInScope(env.substituteTypeParams(a, true), env, nil)
+		return withSelfDefaults(t)
 	})
 	return &inst
 }

@@ -53,6 +53,7 @@ func (env *Environment) captureEnv(expr ast.Expr) *Environment {
 			if fieldSnap == nil {
 				fieldSnap = NewEnvironment(env)
 				fieldSnap.isFieldScope = true
+				fieldSnap.isCapture = true
 				fieldSnap.fieldScopes = make(map[string]*Environment)
 			}
 			fieldSnap.store[name] = v
@@ -67,6 +68,7 @@ func (env *Environment) captureEnv(expr ast.Expr) *Environment {
 		}
 		if snap == nil {
 			snap = NewEnvironment(env)
+			snap.isCapture = true
 		}
 		snap.store[name] = v
 	}

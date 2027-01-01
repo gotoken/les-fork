@@ -1834,14 +1834,6 @@ type StructType struct {
 	instCache       map[string]*StructType
 }
 
-// ByName returns a copy of s without the identity of its declaration, which is
-// therefore the same struct as others of its name.
-func (s *StructType) ByName() *StructType {
-	c := *s
-	c.DeclID, c.instCache = typeid.ID{}, nil
-	return &c
-}
-
 func (s *StructType) ClearInstCache() {
 	s.instCache = nil
 }

@@ -1249,6 +1249,9 @@ func fillEmbeddedTypeArgs(inst *StructInstance) {
 }
 
 func specializeGenericValue(val Value, typeArgs []string, env *Environment) (Value, error) {
+	if iface, ok := val.(*InterfaceDefValue); ok {
+		return instantiateInterfaceDef(iface, typeArgs, env), nil
+	}
 	args := make([]typeArg, len(typeArgs))
 	var selfTypeName string
 	if env != nil {
@@ -1258,20 +1261,20 @@ func specializeGenericValue(val Value, typeArgs []string, env *Environment) (Val
 		// Type arguments may refer to Self and to type parameters of the
 		// enclosing generic function or struct (e.g. inner[T](x) inside def
 		// outer[T]).
+		typed := env.substituteTypeParams(a, true)
+		t, err := parseTypeAnnotInEnv(typed, env)
+		if cl, ok := val.(*Closure); ok && err != nil && cl.Env != nil && cl.Env != env {
+			t, _ = parseTypeAnnotInEnv(typed, cl.Env)
+		}
 		if selfTypeName != "" {
 			a = substituteTypeString(a, map[string]string{"Self": selfTypeName})
 		}
-		a = env.substituteTypeParams(a)
-		t, err := parseTypeAnnotInEnv(a, env)
-		if cl, ok := val.(*Closure); ok && err != nil && cl.Env != nil && cl.Env != env {
-			t, _ = parseTypeAnnotInEnv(a, cl.Env)
-		}
-		args[i] = typeArg{a, closedType(t)}
+		args[i] = typeArg{env.substituteTypeParams(a, false), closedType(t)}
 	}
 	return specializeWithTypeArgs(val, args, env)
 }
 
-// specializeWithTypeArgs applies args to val.
+// specializeWithTypeArgs applies args to val, which is not an interface.
 func specializeWithTypeArgs(val Value, args []typeArg, env *Environment) (Value, error) {
 	switch v := val.(type) {
 	case *StructDefValue:
@@ -1317,12 +1320,14 @@ func specializeWithTypeArgs(val Value, args []typeArg, env *Environment) (Value,
 		}
 		return &newClosure, nil
 
-	case *InterfaceDefValue:
-		texts, _ := splitTypeArgs(args)
-		return instantiateInterfaceDef(v, texts, env), nil
-
 	case *BuiltinFunc:
 		if v.TypeDef != nil {
+			if iface, ok := v.TypeDef.(*InterfaceDefValue); ok {
+				texts, _ := splitTypeArgs(args)
+				newBf := *v
+				newBf.TypeDef = instantiateInterfaceDef(iface, texts, env)
+				return &newBf, nil
+			}
 			specTypeDef, err := specializeWithTypeArgs(v.TypeDef, args, env)
 			if err != nil {
 				return nil, err
@@ -1471,12 +1476,16 @@ func typeParamBindings(typeParams []ast.TypeParam, args []typeArg, env *Environm
 // the type annotation annot with their runtime type arguments. Regex literals
 // and module-qualified names are left untouched. A type argument with a
 // top-level union or function arrow is parenthesized when it replaces part of
-// a larger annotation.
-func (env *Environment) substituteTypeParams(annot string) string {
+// a larger annotation. If keepTyped is set, parameters bound to a known type
+// stay as they are, since the text does not say which declaration is meant.
+func (env *Environment) substituteTypeParams(annot string, keepTyped bool) string {
 	if env == nil || annot == "" || !env.hasTypeArgs() {
 		return annot
 	}
 	if arg, ok := env.lookupTypeArg(strings.TrimSpace(annot)); ok {
+		if keepTyped && arg.typ != nil {
+			return annot
+		}
 		return arg.text
 	}
 	runes := []rune(annot)
@@ -1504,7 +1513,7 @@ func (env *Environment) substituteTypeParams(annot string) string {
 		qualified := (start >= 2 && runes[start-1] == ':' && runes[start-2] == ':') ||
 			(i+1 < len(runes) && runes[i] == ':' && runes[i+1] == ':')
 		if !qualified {
-			if arg, ok := env.lookupTypeArg(word); ok {
+			if arg, ok := env.lookupTypeArg(word); ok && !(keepTyped && arg.typ != nil) {
 				if hasTopLevelUnionOrArrow(arg.text) {
 					arg.text = "(" + arg.text + ")"
 				}
@@ -1574,7 +1583,7 @@ func (env *Environment) inferredCallTypeArgs(call ast.Expr, n int) []typeArg {
 		if t == nil || t == types.TypeUnknown || types.ContainsSelfOrParam(t) {
 			res[i] = unknownTypeArg
 		} else {
-			res[i] = typeArg{t.String(), t}
+			res[i] = typeArg{t.String(), withSelfDefaults(t)}
 		}
 	}
 	return res
@@ -2047,7 +2056,7 @@ func (env *Environment) evalIndexCallee(e *ast.IndexExpr) (Value, bool, error) {
 			return nil, false, nil
 		}
 	}
-	resolvedArg := env.substituteTypeParams(e.TypeArg)
+	resolvedArg := env.substituteTypeParams(e.TypeArg, true)
 	parsedT, err := parseTypeAnnotInEnv(resolvedArg, env)
 	if err != nil || (parsedT == types.TypeUnknown && strings.TrimSpace(resolvedArg) != "Unknown") {
 		return nil, false, nil
@@ -6075,23 +6084,21 @@ func checkValueMatchesTypeObserved(val Value, typeAnnot string, observed func(Va
 		}
 	}
 
-	if strings.Contains(typeAnnot, "Self") && len(optEnv) > 0 && optEnv[0] != nil {
-		if selfVal, found := optEnv[0].Get("self"); found && selfVal != nil {
-			forcedSelf := Force(selfVal)
-			selfTypeName := typeNameOf(forcedSelf)
-			if si, ok := forcedSelf.(*StructInstance); ok && len(si.TypeArgs) > 0 {
-				selfTypeName = fmt.Sprintf("%s[%s]", si.Def.Name, strings.Join(si.TypeArgs, ", "))
-			}
-			if selfTypeName != "" && selfTypeName != "Unknown" {
-				typeAnnot = substituteTypeString(typeAnnot, map[string]string{"Self": selfTypeName})
+	var env *Environment
+	if len(optEnv) > 0 {
+		env = optEnv[0]
+	}
+	// Type parameters of the enclosing generic function or struct, and Self,
+	// stand for the types bound at runtime. The text of one is used if that is
+	// all there is.
+	if strings.Contains(typeAnnot, "Self") && env != nil {
+		if env.selfType() == nil {
+			if name := selfTypeNameInEnv(env); name != "" {
+				typeAnnot = substituteTypeString(typeAnnot, map[string]string{"Self": name})
 			}
 		}
 	}
-	// Replace type parameters of the enclosing generic function or struct
-	// with the type arguments bound at runtime.
-	if len(optEnv) > 0 && optEnv[0] != nil {
-		typeAnnot = strings.TrimSpace(optEnv[0].substituteTypeParams(typeAnnot))
-	}
+	typeAnnot = strings.TrimSpace(env.substituteTypeParams(typeAnnot, true))
 
 	substituted := unwrapPatternGrouping(typeAnnot)
 	typeAnnot = substituted
@@ -6119,6 +6126,9 @@ func checkValueMatchesTypeObserved(val Value, typeAnnot string, observed func(Va
 			}
 		}
 		return false
+	}
+	if t := env.namedType(typeAnnot); t != nil {
+		return valueHasType(val, t, env)
 	}
 
 	if thunk, ok := val.(*Thunk); ok {
@@ -6202,10 +6212,6 @@ func checkValueMatchesTypeObserved(val Value, typeAnnot string, observed func(Va
 			return false
 		}
 	default:
-		var env *Environment
-		if len(optEnv) > 0 {
-			env = optEnv[0]
-		}
 		var fnT *types.FuncType
 		switch fnVal := val.(type) {
 		case *Closure:
@@ -6408,49 +6414,8 @@ func checkValueMatchesTypeObserved(val Value, typeAnnot string, observed func(Va
 					}
 				}
 				if matchesStruct {
-					if len(si.TypeArgs) == 0 && len(si.Def.TypeParams) > 0 {
-						inferStructInstanceTypeArgs(si)
-					}
-					targetTypeArgs := typeArgs
-					if len(targetTypeArgs) < len(si.Def.TypeParams) {
-						paddedArgs := make([]string, len(si.Def.TypeParams))
-						strBindings := make(map[string]string)
-						if si.Def != nil && si.Def.Name != "" {
-							strBindings["Self"] = si.Def.Name
-						}
-						allPadded := true
-						for i, tp := range si.Def.TypeParams {
-							if i < len(targetTypeArgs) {
-								paddedArgs[i] = targetTypeArgs[i]
-							} else if tp.Default != "" {
-								paddedArgs[i] = substituteTypeString(tp.Default, strBindings)
-							} else {
-								allPadded = false
-								break
-							}
-							strBindings[tp.Name] = paddedArgs[i]
-						}
-						if allPadded {
-							targetTypeArgs = paddedArgs
-						}
-					}
-					if len(si.TypeArgs) == len(targetTypeArgs) {
-						allMatch := true
-						for i, ta := range targetTypeArgs {
-							if si.TypeArgs[i] == ta {
-								continue
-							}
-							actualT, err1 := instanceTypeArg(si, i, sEnv)
-							targetT, err2 := parseTypeAnnotInEnv(ta, sEnv)
-							if err1 == nil && err2 == nil && types.IsAssignableTo(actualT, targetT) {
-								continue
-							}
-							allMatch = false
-							break
-						}
-						if allMatch {
-							return true
-						}
+					if matchesTypeArgs(si, typeArgs, sEnv) {
+						return true
 					}
 				}
 			}

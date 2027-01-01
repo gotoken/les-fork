@@ -1666,7 +1666,7 @@ type Environment struct {
 	ActiveLoopID       uint64                                  // 0 means not inside a loop
 	Filename           string                                  // source file name for error reporting
 	typeArgs           typeArgScope                            // type parameters introduced by this scope and their runtime type arguments
-	literalTypes       bool                                    // see patternScope
+	isCapture          bool                                    // holds copies of bindings of its parents (see captureEnv)
 	isFieldScope       bool                                    // holds the fields of a struct instance for its methods (see calleeBeyondFields)
 	fieldScopes        map[string]*Environment                 // for captured field snapshots: maps field name to its originating field scope
 	ctrl               *evalControl                            // shared execution control for interrupt/signal cancellation
@@ -1723,6 +1723,12 @@ type ContinueSignal struct {
 // name in the nearest enclosing scope that introduces it.
 func (env *Environment) lookupTypeArg(name string) (typeArg, bool) {
 	for cur := env; cur != nil; cur = cur.parent {
+		if !cur.isCapture {
+			switch cur.store[name].(type) {
+			case *StructDefValue, *InterfaceDefValue:
+				return typeArg{}, false // hides the parameter
+			}
+		}
 		for i, tp := range cur.typeArgs.params {
 			if tp.Name == name {
 				return cur.typeArgs.args[i], true
