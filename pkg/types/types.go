@@ -15,6 +15,69 @@ type Type interface {
 	Equals(other Type) bool
 }
 
+// maxUnrecorded is how many results a walk produces before it records them.
+// Almost all types are smaller, so walking them allocates no map.
+const maxUnrecorded = 1000
+
+// typeMemo holds the results of one walk over a type, by pointer. Types share
+// their parts, so a type can be exponentially larger than its representation.
+type typeMemo[K comparable, R any] struct {
+	done  map[K]R
+	count int
+}
+
+func (m *typeMemo[K, R]) lookup(key K) (res R, ok bool) {
+	// Reading a nil map still hashes the key.
+	if m.done != nil {
+		res, ok = m.done[key]
+	}
+	return res, ok
+}
+
+func (m *typeMemo[K, R]) record(key K, res R) {
+	if m.count++; m.count <= maxUnrecorded {
+		return
+	}
+	if m.done == nil {
+		m.done = make(map[K]R)
+	}
+	m.done[key] = res
+}
+
+// equalMemo holds the results for the pairs of types compared so far.
+type equalMemo = typeMemo[[2]Type, bool]
+
+// equalTypes implements Equals for the types that have parts. Equality is
+// reflexive and has no side effects, so a type need not be compared with itself,
+// and a pair need not be compared again.
+func equalTypes(a, b Type, memo *equalMemo) (res bool) {
+	if a == b {
+		return true
+	}
+	pair := [2]Type{a, b}
+	if res, ok := memo.lookup(pair); ok {
+		return res
+	}
+	switch t := a.(type) {
+	case *TupleType:
+		res = t.equals(b, memo)
+	case *DictType:
+		res = t.equals(b, memo)
+	case *FuncType:
+		res = t.equals(b, memo)
+	case *UnionType:
+		res = t.equals(b, memo)
+	case *StructType:
+		res = t.equals(b, memo)
+	case *InterfaceType:
+		res = t.equals(b, memo)
+	default:
+		return a.Equals(b)
+	}
+	memo.record(pair, res)
+	return res
+}
+
 // Primitive types
 type PrimType string
 
@@ -99,6 +162,10 @@ func (t *TupleType) String() string {
 }
 
 func (t *TupleType) Equals(other Type) bool {
+	return equalTypes(t, other, &equalMemo{})
+}
+
+func (t *TupleType) equals(other Type, memo *equalMemo) bool {
 	ot, ok := other.(*TupleType)
 	if !ok || t.IsVariadic != ot.IsVariadic {
 		return false
@@ -107,7 +174,7 @@ func (t *TupleType) Equals(other Type) bool {
 		return false
 	}
 	for i := range t.Elems {
-		if !t.Elems[i].Equals(ot.Elems[i]) {
+		if !equalTypes(t.Elems[i], ot.Elems[i], memo) {
 			return false
 		}
 	}
@@ -128,11 +195,15 @@ func (d *DictType) String() string {
 }
 
 func (d *DictType) Equals(other Type) bool {
+	return equalTypes(d, other, &equalMemo{})
+}
+
+func (d *DictType) equals(other Type, memo *equalMemo) bool {
 	od, ok := other.(*DictType)
 	if !ok {
 		return false
 	}
-	return d.Key.Equals(od.Key) && d.Value.Equals(od.Value)
+	return equalTypes(d.Key, od.Key, memo) && equalTypes(d.Value, od.Value, memo)
 }
 
 // FuncType represents (Arg) -> Ret.
@@ -218,27 +289,31 @@ func (f *FuncType) effectiveArgType() Type {
 }
 
 func (f *FuncType) Equals(other Type) bool {
+	return equalTypes(f, other, &equalMemo{})
+}
+
+func (f *FuncType) equals(other Type, memo *equalMemo) bool {
 	of, ok := other.(*FuncType)
 	if !ok {
 		return false
 	}
 	fArg := f.effectiveArgType()
 	oArg := of.effectiveArgType()
-	argEq := fArg == TypeUnknown || oArg == TypeUnknown || fArg.Equals(oArg)
+	argEq := fArg == TypeUnknown || oArg == TypeUnknown || equalTypes(fArg, oArg, memo)
 	if !argEq {
 		fTup, fOk := fArg.(*TupleType)
 		oTup, oOk := oArg.(*TupleType)
 		if fOk && oOk && !fTup.IsVariadic && !oTup.IsVariadic && len(fTup.Elems) == len(oTup.Elems) {
 			argEq = true
 			for i := range fTup.Elems {
-				if fTup.Elems[i] != TypeUnknown && oTup.Elems[i] != TypeUnknown && !fTup.Elems[i].Equals(oTup.Elems[i]) {
+				if fTup.Elems[i] != TypeUnknown && oTup.Elems[i] != TypeUnknown && !equalTypes(fTup.Elems[i], oTup.Elems[i], memo) {
 					argEq = false
 					break
 				}
 			}
 		}
 	}
-	retEq := f.Ret == TypeUnknown || of.Ret == TypeUnknown || f.Ret.Equals(of.Ret)
+	retEq := f.Ret == TypeUnknown || of.Ret == TypeUnknown || equalTypes(f.Ret, of.Ret, memo)
 	return argEq && retEq
 }
 
@@ -305,6 +380,10 @@ func (u *UnionType) String() string {
 }
 
 func (u *UnionType) Equals(other Type) bool {
+	return equalTypes(u, other, &equalMemo{})
+}
+
+func (u *UnionType) equals(other Type, memo *equalMemo) bool {
 	ou, ok := other.(*UnionType)
 	if !ok {
 		return false
@@ -315,7 +394,7 @@ func (u *UnionType) Equals(other Type) bool {
 	for _, m := range u.Members {
 		found := false
 		for _, om := range ou.Members {
-			if m.Equals(om) {
+			if equalTypes(m, om, memo) {
 				found = true
 				break
 			}
@@ -570,6 +649,10 @@ func (i *InterfaceType) String() string {
 }
 
 func (i *InterfaceType) Equals(other Type) bool {
+	return equalTypes(i, other, &equalMemo{})
+}
+
+func (i *InterfaceType) equals(other Type, memo *equalMemo) bool {
 	oi, ok := other.(*InterfaceType)
 	if !ok || i.Name != oi.Name {
 		return false
@@ -578,7 +661,7 @@ func (i *InterfaceType) Equals(other Type) bool {
 		return false
 	}
 	for j := range i.TypeArgs {
-		if !i.TypeArgs[j].Equals(oi.TypeArgs[j]) {
+		if !equalTypes(i.TypeArgs[j], oi.TypeArgs[j], memo) {
 			return false
 		}
 	}
@@ -1776,6 +1859,10 @@ func (s *StructType) String() string {
 }
 
 func (s *StructType) Equals(other Type) bool {
+	return equalTypes(s, other, &equalMemo{})
+}
+
+func (s *StructType) equals(other Type, memo *equalMemo) bool {
 	os, ok := other.(*StructType)
 	if !ok || !sameStructDecl(s, os) {
 		return false
@@ -1784,7 +1871,7 @@ func (s *StructType) Equals(other Type) bool {
 		return false
 	}
 	for i := range s.TypeArgs {
-		if !s.TypeArgs[i].Equals(os.TypeArgs[i]) {
+		if !equalTypes(s.TypeArgs[i], os.TypeArgs[i], memo) {
 			return false
 		}
 	}
@@ -2157,10 +2244,19 @@ func (m *ModuleType) Equals(other Type) bool {
 }
 
 // Substitute replaces all TypeParamType occurrences in t with bound types in bindings.
+// A part shared within t is copied once, so the result shares it as well.
 func Substitute(t Type, bindings map[string]Type) Type {
+	return substitute(t, bindings, &typeMemo[Type, Type]{})
+}
+
+func substitute(t Type, bindings map[string]Type, memo *typeMemo[Type, Type]) (res Type) {
 	if t == nil {
 		return nil
 	}
+	if res, ok := memo.lookup(t); ok {
+		return res
+	}
+	defer func() { memo.record(t, res) }()
 	switch typ := t.(type) {
 	case *TypeParamType:
 		if bound, ok := bindings[typ.Name]; ok {
@@ -2170,13 +2266,13 @@ func Substitute(t Type, bindings map[string]Type) Type {
 	case *TupleType:
 		newElems := make([]Type, len(typ.Elems))
 		for i, el := range typ.Elems {
-			newElems[i] = Substitute(el, bindings)
+			newElems[i] = substitute(el, bindings, memo)
 		}
 		return &TupleType{Elems: newElems, IsVariadic: typ.IsVariadic}
 	case *DictType:
 		return &DictType{
-			Key:   Substitute(typ.Key, bindings),
-			Value: Substitute(typ.Value, bindings),
+			Key:   substitute(typ.Key, bindings, memo),
+			Value: substitute(typ.Value, bindings, memo),
 		}
 	case *FuncType:
 		var newTPs []TypeParamDef
@@ -2202,18 +2298,18 @@ func Substitute(t Type, bindings map[string]Type) Type {
 		newF := &FuncType{
 			TypeParams:    newTPs,
 			TypeArgs:      typ.TypeArgs,
-			Arg:           Substitute(typ.Arg, bindings),
+			Arg:           substitute(typ.Arg, bindings, memo),
 			OverloadUnion: typ.OverloadUnion,
 			MinArity:      typ.MinArity,
 			MaxArity:      typ.MaxArity,
-			BlockParam:    Substitute(typ.BlockParam, bindings),
+			BlockParam:    substitute(typ.BlockParam, bindings, memo),
 			BlockOpt:      typ.BlockOpt,
-			Ret:           Substitute(typ.Ret, bindings),
+			Ret:           substitute(typ.Ret, bindings, memo),
 		}
 		if len(typ.Overloads) > 0 {
 			newF.Overloads = make([]*FuncType, len(typ.Overloads))
 			for i, ov := range typ.Overloads {
-				newF.Overloads[i] = Substitute(ov, bindings).(*FuncType)
+				newF.Overloads[i] = substitute(ov, bindings, memo).(*FuncType)
 			}
 			if len(newF.Overloads) == 2 && typ.OverloadUnion != "" {
 				newF.OverloadUnion = fmt.Sprintf("%s | %s", newF.Overloads[0].String(), newF.Overloads[1].String())
@@ -2223,14 +2319,14 @@ func Substitute(t Type, bindings map[string]Type) Type {
 	case *UnionType:
 		newMembers := make([]Type, len(typ.Members))
 		for i, m := range typ.Members {
-			newMembers[i] = Substitute(m, bindings)
+			newMembers[i] = substitute(m, bindings, memo)
 		}
 		return NewUnionType(newMembers...)
 	case *StructType:
 		if len(typ.TypeArgs) > 0 {
 			newArgs := make([]Type, len(typ.TypeArgs))
 			for i, a := range typ.TypeArgs {
-				newArgs[i] = Substitute(a, bindings)
+				newArgs[i] = substitute(a, bindings, memo)
 			}
 			origin := typ.GenericOrigin
 			if origin == nil {
@@ -2258,7 +2354,7 @@ func Substitute(t Type, bindings map[string]Type) Type {
 		if len(typ.TypeArgs) > 0 {
 			newArgs := make([]Type, len(typ.TypeArgs))
 			for i, a := range typ.TypeArgs {
-				newArgs[i] = Substitute(a, bindings)
+				newArgs[i] = substitute(a, bindings, memo)
 			}
 			origin := typ.GenericOrigin
 			if origin == nil {
@@ -2452,9 +2548,17 @@ func SubstituteSelf(t Type, selfType Type) Type {
 
 // ReplaceType recursively replaces all occurrences of target type with replacement in t.
 func ReplaceType(t Type, target Type, replacement Type) Type {
+	return replaceType(t, target, replacement, &typeMemo[Type, Type]{})
+}
+
+func replaceType(t Type, target Type, replacement Type, memo *typeMemo[Type, Type]) (res Type) {
 	if t == nil || target == nil || replacement == nil {
 		return t
 	}
+	if res, ok := memo.lookup(t); ok {
+		return res
+	}
+	defer func() { memo.record(t, res) }()
 	if t.Equals(target) {
 		return replacement
 	}
@@ -2463,7 +2567,7 @@ func ReplaceType(t Type, target Type, replacement Type) Type {
 		changed := false
 		newElems := make([]Type, len(typ.Elems))
 		for i, el := range typ.Elems {
-			subEl := ReplaceType(el, target, replacement)
+			subEl := replaceType(el, target, replacement, memo)
 			if subEl != el {
 				changed = true
 			}
@@ -2474,23 +2578,23 @@ func ReplaceType(t Type, target Type, replacement Type) Type {
 		}
 		return &TupleType{Elems: newElems, IsVariadic: typ.IsVariadic}
 	case *DictType:
-		subKey := ReplaceType(typ.Key, target, replacement)
-		subVal := ReplaceType(typ.Value, target, replacement)
+		subKey := replaceType(typ.Key, target, replacement, memo)
+		subVal := replaceType(typ.Value, target, replacement, memo)
 		if subKey == typ.Key && subVal == typ.Value {
 			return typ
 		}
 		return &DictType{Key: subKey, Value: subVal}
 	case *FuncType:
-		subArg := ReplaceType(typ.Arg, target, replacement)
-		subBlock := ReplaceType(typ.BlockParam, target, replacement)
-		subRet := ReplaceType(typ.Ret, target, replacement)
+		subArg := replaceType(typ.Arg, target, replacement, memo)
+		subBlock := replaceType(typ.BlockParam, target, replacement, memo)
+		subRet := replaceType(typ.Ret, target, replacement, memo)
 		changed := subArg != typ.Arg || subBlock != typ.BlockParam || subRet != typ.Ret
 		var newTPs []TypeParamDef
 		if len(typ.TypeParams) > 0 {
 			newTPs = make([]TypeParamDef, len(typ.TypeParams))
 			for i, tp := range typ.TypeParams {
-				subC := ReplaceType(tp.Constraint, target, replacement)
-				subD := ReplaceType(tp.Default, target, replacement)
+				subC := replaceType(tp.Constraint, target, replacement, memo)
+				subD := replaceType(tp.Default, target, replacement, memo)
 				if subC != tp.Constraint || subD != tp.Default {
 					changed = true
 				}
@@ -2505,7 +2609,7 @@ func ReplaceType(t Type, target Type, replacement Type) Type {
 		if len(typ.Overloads) > 0 {
 			newOverloads = make([]*FuncType, len(typ.Overloads))
 			for i, ov := range typ.Overloads {
-				subOv := ReplaceType(ov, target, replacement).(*FuncType)
+				subOv := replaceType(ov, target, replacement, memo).(*FuncType)
 				if subOv != ov {
 					changed = true
 				}
@@ -2535,7 +2639,7 @@ func ReplaceType(t Type, target Type, replacement Type) Type {
 		changed := false
 		newMembers := make([]Type, len(typ.Members))
 		for i, m := range typ.Members {
-			subM := ReplaceType(m, target, replacement)
+			subM := replaceType(m, target, replacement, memo)
 			if subM != m {
 				changed = true
 			}
@@ -2550,7 +2654,7 @@ func ReplaceType(t Type, target Type, replacement Type) Type {
 			changed := false
 			newArgs := make([]Type, len(typ.TypeArgs))
 			for i, a := range typ.TypeArgs {
-				subA := ReplaceType(a, target, replacement)
+				subA := replaceType(a, target, replacement, memo)
 				if subA != a {
 					changed = true
 				}
@@ -2572,7 +2676,7 @@ func ReplaceType(t Type, target Type, replacement Type) Type {
 		if len(typ.TypeArgs) > 0 {
 			newArgs = make([]Type, len(typ.TypeArgs))
 			for i, a := range typ.TypeArgs {
-				subA := ReplaceType(a, target, replacement)
+				subA := replaceType(a, target, replacement, memo)
 				if subA != a {
 					changed = true
 				}
@@ -2581,7 +2685,7 @@ func ReplaceType(t Type, target Type, replacement Type) Type {
 		}
 		newMethods := make(map[string]*FuncType, len(typ.Methods))
 		for mName, mSig := range typ.Methods {
-			subSig := ReplaceType(mSig, target, replacement).(*FuncType)
+			subSig := replaceType(mSig, target, replacement, memo).(*FuncType)
 			if subSig != mSig {
 				changed = true
 			}
@@ -2591,7 +2695,7 @@ func ReplaceType(t Type, target Type, replacement Type) Type {
 		if len(typ.Embedded) > 0 {
 			newEmbedded = make([]*InterfaceType, len(typ.Embedded))
 			for i, emb := range typ.Embedded {
-				subEmb := ReplaceType(emb, target, replacement).(*InterfaceType)
+				subEmb := replaceType(emb, target, replacement, memo).(*InterfaceType)
 				if subEmb != emb {
 					changed = true
 				}
@@ -2951,53 +3055,61 @@ func TypesCanOverlap(t1, t2 Type) bool {
 
 // ContainsSelfOrParam returns true if t contains SelfType or TypeParamType.
 func ContainsSelfOrParam(t Type) bool {
+	return containsSelfOrParam(t, &typeMemo[Type, bool]{})
+}
+
+func containsSelfOrParam(t Type, memo *typeMemo[Type, bool]) (found bool) {
 	if t == nil {
 		return false
 	}
+	if res, ok := memo.lookup(t); ok {
+		return res
+	}
+	defer func() { memo.record(t, found) }()
 	switch typ := t.(type) {
 	case *SelfType, *TypeParamType:
 		return true
 	case *TupleType:
 		for _, el := range typ.Elems {
-			if ContainsSelfOrParam(el) {
+			if containsSelfOrParam(el, memo) {
 				return true
 			}
 		}
 		return false
 	case *DictType:
-		return ContainsSelfOrParam(typ.Key) || ContainsSelfOrParam(typ.Value)
+		return containsSelfOrParam(typ.Key, memo) || containsSelfOrParam(typ.Value, memo)
 	case *FuncType:
-		if ContainsSelfOrParam(typ.Arg) || ContainsSelfOrParam(typ.BlockParam) || ContainsSelfOrParam(typ.Ret) {
+		if containsSelfOrParam(typ.Arg, memo) || containsSelfOrParam(typ.BlockParam, memo) || containsSelfOrParam(typ.Ret, memo) {
 			return true
 		}
 		for _, ov := range typ.Overloads {
-			if ContainsSelfOrParam(ov) {
+			if containsSelfOrParam(ov, memo) {
 				return true
 			}
 		}
 		for _, tp := range typ.TypeParams {
-			if ContainsSelfOrParam(tp.Constraint) || ContainsSelfOrParam(tp.Default) {
+			if containsSelfOrParam(tp.Constraint, memo) || containsSelfOrParam(tp.Default, memo) {
 				return true
 			}
 		}
 		return false
 	case *UnionType:
 		for _, m := range typ.Members {
-			if ContainsSelfOrParam(m) {
+			if containsSelfOrParam(m, memo) {
 				return true
 			}
 		}
 		return false
 	case *StructType:
 		for _, a := range typ.TypeArgs {
-			if ContainsSelfOrParam(a) {
+			if containsSelfOrParam(a, memo) {
 				return true
 			}
 		}
 		return false
 	case *InterfaceType:
 		for _, a := range typ.TypeArgs {
-			if ContainsSelfOrParam(a) {
+			if containsSelfOrParam(a, memo) {
 				return true
 			}
 		}

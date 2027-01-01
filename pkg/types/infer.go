@@ -2,6 +2,7 @@ package types
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"les/pkg/ast"
@@ -4658,52 +4659,76 @@ func (inf *Inferencer) parseTupleElements(inner string) ([]Type, bool, error) {
 }
 
 func unifyTypeParams(paramType, argType Type, bindings map[string]Type) {
+	unifyParts(paramType, argType, bindings, &unifyMemo{})
+}
+
+// unifyMemo holds, for each pair of types unified, how many times the bindings
+// had changed when its visit began.
+type unifyMemo struct {
+	typeMemo[[2]Type, int]
+	changes int
+}
+
+// unifyParts implements unifyTypeParams. Visiting a pair again can bind more
+// once the bindings have changed, since FuncType.Equals is loose with Unknown.
+// A pair is skipped only if nothing has changed since an earlier visit began.
+func unifyParts(paramType, argType Type, bindings map[string]Type, seen *unifyMemo) {
 	if paramType == nil || argType == nil || argType == TypeUnknown {
 		return
 	}
+	pair := [2]Type{paramType, argType}
+	if at, ok := seen.lookup(pair); ok && at == seen.changes {
+		return
+	}
+	defer seen.record(pair, seen.changes)
 	switch pt := paramType.(type) {
 	case *TypeParamType:
 		if existing, ok := bindings[pt.Name]; ok {
 			if !existing.Equals(argType) {
-				bindings[pt.Name] = NewUnionType(existing, argType)
+				merged := NewUnionType(existing, argType)
+				if !sameMembers(existing, merged) {
+					seen.changes++
+				}
+				bindings[pt.Name] = merged
 			}
 		} else {
 			bindings[pt.Name] = argType
+			seen.changes++
 		}
 	case *TupleType:
 		if at, ok := argType.(*TupleType); ok {
 			for i := 0; i < len(pt.Elems) && i < len(at.Elems); i++ {
-				unifyTypeParams(pt.Elems[i], at.Elems[i], bindings)
+				unifyParts(pt.Elems[i], at.Elems[i], bindings, seen)
 			}
 			if pt.IsVariadic && len(pt.Elems) > 0 {
 				varElem := pt.Elems[len(pt.Elems)-1]
 				for i := len(pt.Elems) - 1; i < len(at.Elems); i++ {
-					unifyTypeParams(varElem, at.Elems[i], bindings)
+					unifyParts(varElem, at.Elems[i], bindings, seen)
 				}
 			}
 		}
 	case *DictType:
 		if at, ok := argType.(*DictType); ok {
-			unifyTypeParams(pt.Key, at.Key, bindings)
-			unifyTypeParams(pt.Value, at.Value, bindings)
+			unifyParts(pt.Key, at.Key, bindings, seen)
+			unifyParts(pt.Value, at.Value, bindings, seen)
 		}
 	case *FuncType:
 		if at, ok := argType.(*FuncType); ok {
-			unifyTypeParams(pt.effectiveArgType(), at.effectiveArgType(), bindings)
-			unifyTypeParams(pt.Ret, at.Ret, bindings)
+			unifyParts(pt.effectiveArgType(), at.effectiveArgType(), bindings, seen)
+			unifyParts(pt.Ret, at.Ret, bindings, seen)
 		}
 	case *UnionType:
-		unifyUnionTypeParams(pt, argType, bindings)
+		unifyUnionTypeParams(pt, argType, bindings, seen)
 	case *StructType:
 		if at, ok := argType.(*StructType); ok && sameStructDecl(pt, at) {
 			for i := 0; i < len(pt.TypeArgs) && i < len(at.TypeArgs); i++ {
-				unifyTypeParams(pt.TypeArgs[i], at.TypeArgs[i], bindings)
+				unifyParts(pt.TypeArgs[i], at.TypeArgs[i], bindings, seen)
 			}
 		}
 	case *InterfaceType:
 		if at, ok := argType.(*InterfaceType); ok && pt.Name == at.Name {
 			for i := 0; i < len(pt.TypeArgs) && i < len(at.TypeArgs); i++ {
-				unifyTypeParams(pt.TypeArgs[i], at.TypeArgs[i], bindings)
+				unifyParts(pt.TypeArgs[i], at.TypeArgs[i], bindings, seen)
 			}
 		}
 	}
@@ -4722,7 +4747,7 @@ func unifyTypeParams(paramType, argType Type, bindings map[string]Type) {
 // case the remaining members are matched positionally if they form a union,
 // and otherwise the single remaining type is unified with every such member,
 // as before.
-func unifyUnionTypeParams(pt *UnionType, argType Type, bindings map[string]Type) {
+func unifyUnionTypeParams(pt *UnionType, argType Type, bindings map[string]Type, seen *unifyMemo) {
 	var paramMembers, fixedMembers []Type
 	for _, m := range pt.Members {
 		if ContainsSelfOrParam(m) {
@@ -4756,18 +4781,28 @@ func unifyUnionTypeParams(pt *UnionType, argType Type, bindings map[string]Type)
 	}
 	restT := NewUnionType(rest...)
 	if len(paramMembers) == 1 {
-		unifyTypeParams(paramMembers[0], restT, bindings)
+		unifyParts(paramMembers[0], restT, bindings, seen)
 		return
 	}
 	if ru, ok := restT.(*UnionType); ok {
 		for i := 0; i < len(paramMembers) && i < len(ru.Members); i++ {
-			unifyTypeParams(paramMembers[i], ru.Members[i], bindings)
+			unifyParts(paramMembers[i], ru.Members[i], bindings, seen)
 		}
 		return
 	}
 	for _, m := range paramMembers {
-		unifyTypeParams(m, restT, bindings)
+		unifyParts(m, restT, bindings, seen)
 	}
+}
+
+// sameMembers reports whether a union made by adding to a is a itself.
+func sameMembers(a, b Type) bool {
+	if a == b {
+		return true
+	}
+	ua, ok := a.(*UnionType)
+	ub, ok2 := b.(*UnionType)
+	return ok && ok2 && slices.Equal(ua.Members, ub.Members)
 }
 
 func isEmptyCollection(expr ast.Expr) bool {
@@ -4785,26 +4820,34 @@ func isEmptyCollection(expr ast.Expr) bool {
 }
 
 func containsUnknown(t Type) bool {
+	return containsUnknownPart(t, &typeMemo[Type, bool]{})
+}
+
+func containsUnknownPart(t Type, memo *typeMemo[Type, bool]) (found bool) {
 	if t == nil || t == TypeUnknown {
 		return true
 	}
+	if res, ok := memo.lookup(t); ok {
+		return res
+	}
+	defer func() { memo.record(t, found) }()
 	switch v := t.(type) {
 	case *TupleType:
 		for _, el := range v.Elems {
-			if containsUnknown(el) {
+			if containsUnknownPart(el, memo) {
 				return true
 			}
 		}
 	case *DictType:
-		return containsUnknown(v.Key) || containsUnknown(v.Value)
+		return containsUnknownPart(v.Key, memo) || containsUnknownPart(v.Value, memo)
 	case *UnionType:
 		for _, m := range v.Members {
-			if containsUnknown(m) {
+			if containsUnknownPart(m, memo) {
 				return true
 			}
 		}
 	case *FuncType:
-		return containsUnknown(v.Arg) || containsUnknown(v.Ret)
+		return containsUnknownPart(v.Arg, memo) || containsUnknownPart(v.Ret, memo)
 	}
 	return false
 }
