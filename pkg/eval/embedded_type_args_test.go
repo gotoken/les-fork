@@ -348,7 +348,7 @@ print deep.l.v.v[1], "\n"
 		}
 		switch v := v.(type) {
 		case *StructInstance:
-			*out = append(*out, fmt.Sprintf("%s %q %d %v", v.Def.Name, v.TypeArgs, len(v.typeArgsRep), v.IsInitializing))
+			*out = append(*out, fmt.Sprintf("%s %q %d %v", v.Def.Name, v.TypeArgs, len(v.typeArgsRep), v.initializing != nil))
 			for _, name := range v.Def.FieldOrder {
 				snapshot(v.Fields[name], out)
 			}

@@ -2074,25 +2074,32 @@ func formatTypeWith(t Type, structName func(*StructType) string, paramName ...fu
 }
 
 type memberCandidate struct {
-	typ    Type
-	origin string
+	typ     Type
+	origin  string
+	isField bool
 }
 
 // LookupMember searches for field or method on StructType with Go-style promotion rules.
 // Returns member type, or error if not found or ambiguous.
 func (s *StructType) LookupMember(name string) (Type, error) {
+	typ, _, err := s.findMember(name)
+	return typ, err
+}
+
+// findMember is LookupMember that also reports whether the member is a field.
+func (s *StructType) findMember(name string) (typ Type, isField bool, err error) {
 	if s.AmbiguousFields != nil && s.AmbiguousFields[name] {
 		if s.DirectFields == nil || !s.DirectFields[name] {
-			return nil, fmt.Errorf("ambiguous selector '%s' on type %s", name, s.Name)
+			return nil, false, fmt.Errorf("ambiguous selector '%s' on type %s", name, s.Name)
 		}
 	}
 
 	// 1. Direct fields & methods on self (depth 0)
 	if ft, ok := s.Fields[name]; ok {
-		return ft, nil
+		return ft, true, nil
 	}
 	if mt, ok := s.Methods[name]; ok {
-		return mt, nil
+		return mt, false, nil
 	}
 
 	// 2. BFS on embedded structs depth by depth
@@ -2111,7 +2118,7 @@ func (s *StructType) LookupMember(name string) (Type, error) {
 			visited[emb] = true
 
 			if ft, ok := emb.Fields[name]; ok {
-				candidates = append(candidates, memberCandidate{typ: ft, origin: emb.Name})
+				candidates = append(candidates, memberCandidate{typ: ft, origin: emb.Name, isField: true})
 			}
 			if mt, ok := emb.Methods[name]; ok {
 				candidates = append(candidates, memberCandidate{typ: mt, origin: emb.Name})
@@ -2120,14 +2127,14 @@ func (s *StructType) LookupMember(name string) (Type, error) {
 		}
 
 		if len(candidates) == 1 {
-			return candidates[0].typ, nil
+			return candidates[0].typ, candidates[0].isField, nil
 		}
 		if len(candidates) > 1 {
 			origins := make([]string, len(candidates))
 			for i, c := range candidates {
 				origins[i] = c.origin
 			}
-			return nil, fmt.Errorf("ambiguous selector '%s' on type %s (candidates in %s)", name, s.Name, strings.Join(origins, ", "))
+			return nil, false, fmt.Errorf("ambiguous selector '%s' on type %s (candidates in %s)", name, s.Name, strings.Join(origins, ", "))
 		}
 
 		currentLevel = nextLevel
@@ -2137,10 +2144,10 @@ func (s *StructType) LookupMember(name string) (Type, error) {
 		return &FuncType{
 			Arg: &TupleType{Elems: []Type{}},
 			Ret: TypeString,
-		}, nil
+		}, false, nil
 	}
 
-	return nil, fmt.Errorf("type %s has no field or method '%s'", s.Name, name)
+	return nil, false, fmt.Errorf("type %s has no field or method '%s'", s.Name, name)
 }
 
 // ModuleType represents a loaded module and its exported member types and type definitions.

@@ -1104,14 +1104,28 @@ func (i *InterfaceDefValue) String() string {
 	return fmt.Sprintf("<interface %s>", i.Name)
 }
 
+// nothingDeferred is shared by the instances whose init is running without
+// fields to replace in the embedded values.
+var nothingDeferred = map[string]deferredFields{}
+
+// deferredFields are fields to replace in a value passed to init, as long as it
+// is the embedded value.
+type deferredFields struct {
+	passed Value // may be a thunk
+	fields map[string]Value
+}
+
 // StructInstance represents an instantiated struct value.
 type StructInstance struct {
-	typeArgsRep    []typerep.Rep
-	Def            *StructDefValue
-	TypeArgs       []string
-	Fields         map[string]Value
-	Embedded       map[string]*StructInstance
-	IsInitializing bool
+	typeArgsRep []typerep.Rep
+	Def         *StructDefValue
+	TypeArgs    []string
+	Fields      map[string]Value
+	Embedded    map[string]*StructInstance
+	// initializing is nil unless init is running. It has the arguments for
+	// promoted fields of the embedded values that were passed to init, by entry
+	// of Def.EmbeddedNames.
+	initializing map[string]deferredFields
 }
 
 // typeRep returns optional observed identity, not a runtime type check.

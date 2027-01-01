@@ -1240,7 +1240,7 @@ func fillEmbeddedTypeArgs(inst *StructInstance) {
 		specialized := *sub
 		specialized.TypeArgs = filled
 		specialized.typeArgsRep = nil // defensive: must not contradict TypeArgs
-		specialized.IsInitializing = false
+		specialized.initializing = nil
 		replaceEmbedded(inst.Fields, inst.Embedded, lookupName, &specialized)
 	}
 }
@@ -2544,7 +2544,7 @@ func (env *Environment) evalStmt(stmt ast.Stmt) (Value, error) {
 		if !ok {
 			return nil, fmt.Errorf("cannot assign member '%s' on non-struct %s", s.Member, targetVal.String())
 		}
-		if !si.IsInitializing {
+		if si.initializing == nil {
 			return nil, fmt.Errorf("cannot mutate field '%s' of immutable struct '%s'", s.Member, si.Def.Name)
 		}
 		found := false
@@ -2554,12 +2554,25 @@ func (env *Environment) evalStmt(stmt ast.Stmt) (Value, error) {
 				break
 			}
 		}
+		promotedFrom := ""
 		if !found {
-			return nil, fmt.Errorf("struct '%s' has no field '%s'", si.Def.Name, s.Member)
+			if promotedFrom = env.promotedFrom(si.Def, s.Member); promotedFrom == "" {
+				// An ambiguous name is reported as by a read
+				if _, err := si.LookupMember(s.Member); err != nil && strings.HasPrefix(err.Error(), "ambiguous") {
+					return nil, err
+				}
+				return nil, fmt.Errorf("struct '%s' has no field '%s'", si.Def.Name, s.Member)
+			}
+			// Before the value, which can refer to the promoted field
+			syncEmbedded(si, promotedFrom)
+			env.applyDeferred(si, promotedFrom)
 		}
 		val, err := env.evalExpr(s.Value)
 		if err != nil {
 			return nil, err
+		}
+		if promotedFrom != "" {
+			return nil, env.assignPromoted(si, promotedFrom, s.Member, val)
 		}
 		si.Fields[s.Member] = val
 		if si.Def != nil && len(si.Def.EmbeddedNames) > 0 {
@@ -3994,6 +4007,53 @@ func (env *Environment) updateEmbedded(sDef *StructDefValue, fields map[string]V
 	}
 }
 
+// syncEmbedded makes the value of the embedded field of inst, which init or its
+// parameters can set, the embedded value.
+func syncEmbedded(inst *StructInstance, embName string) {
+	lookupName, fName := embeddedKeys(embName)
+	for _, name := range []string{fName, lookupName} {
+		if fVal, ok := inst.Fields[name]; ok {
+			if si, ok := Force(fVal).(*StructInstance); ok {
+				inst.Embedded[lookupName] = si
+				inst.Fields[lookupName] = si
+				inst.Fields[fName] = si
+			}
+			return
+		}
+	}
+}
+
+// applyDeferred gives the value that inst embeds as embName the promoted fields
+// that were passed to init along with it, if it still is the passed value.
+func (env *Environment) applyDeferred(inst *StructInstance, embName string) {
+	d, ok := inst.initializing[embName]
+	if !ok {
+		return
+	}
+	lookupName, _ := embeddedKeys(embName)
+	if v, ok := PeekEvaluated(d.passed); ok && v == Value(inst.Embedded[lookupName]) {
+		// Cloned because copying a struct takes its promoted fields out of the map
+		env.updateEmbedded(inst.Def, inst.Fields, inst.Embedded, map[string]map[string]Value{embName: maps.Clone(d.fields)})
+	}
+}
+
+// assignPromoted assigns to a promoted field of inst, whose init is running:
+// inst gets a copy of the embedded value with the field replaced.
+func (env *Environment) assignPromoted(inst *StructInstance, embName, name string, val Value) error {
+	// Evaluating the value can have assigned the passed value again
+	env.applyDeferred(inst, embName)
+	for owner, from := inst, embName; from != ""; from = env.promotedFrom(owner.Def, name) {
+		lookupName, fName := embeddedKeys(from)
+		sub := owner.Embedded[lookupName]
+		if sub == nil {
+			return fmt.Errorf("cannot assign to field '%s' of struct '%s': the embedded '%s' has no value", name, inst.Def.Name, fName)
+		}
+		owner = sub
+	}
+	env.updateEmbedded(inst.Def, inst.Fields, inst.Embedded, map[string]map[string]Value{embName: {name: val}})
+	return nil
+}
+
 // forcePromotedDemands is for a struct with init that gets an argument for a
 // promoted field which demands evaluation. That argument is needed before the
 // embedded struct is created, so all demanding arguments are evaluated then, to
@@ -4170,12 +4230,12 @@ func (env *Environment) instantiateStructWithInit(sDef *StructDefValue, initDef 
 
 	// 4. Create initializing instance
 	inst := &StructInstance{
-		typeArgsRep:    reps,
-		Def:            sDef,
-		TypeArgs:       append([]string(nil), sDef.TypeArgs...),
-		Fields:         fields,
-		Embedded:       embedded,
-		IsInitializing: true,
+		typeArgsRep:  reps,
+		Def:          sDef,
+		TypeArgs:     append([]string(nil), sDef.TypeArgs...),
+		Fields:       fields,
+		Embedded:     embedded,
+		initializing: nothingDeferred,
 	}
 
 	// 5. Match arguments to init parameters and perform auto-binding for matching fields
@@ -4277,10 +4337,12 @@ func (env *Environment) instantiateStructWithInit(sDef *StructDefValue, initDef 
 			fields[name] = val
 		}
 	}
-	passed := make(map[string]Value, len(deferred))
-	for embName := range deferred {
-		_, fName := embeddedKeys(embName)
-		passed[embName] = fields[fName]
+	if len(deferred) > 0 {
+		inst.initializing = make(map[string]deferredFields, len(deferred))
+		for embName, updates := range deferred {
+			_, fName := embeddedKeys(embName)
+			inst.initializing[embName] = deferredFields{passed: fields[fName], fields: updates}
+		}
 	}
 
 	// 6. Bind and invoke init
@@ -4292,43 +4354,18 @@ func (env *Environment) instantiateStructWithInit(sDef *StructDefValue, initDef 
 
 	// Synchronize embedded struct instances from fields if updated during init
 	for _, embName := range sDef.EmbeddedNames {
-		lookupName := embName
-		if base, _, isGen := parseGenericTypeAnnot(embName); isGen {
-			lookupName = base
-		}
-		fName := lookupName
-		if strings.Contains(fName, "::") {
-			parts := strings.Split(fName, "::")
-			fName = parts[len(parts)-1]
-		}
-		if fVal, ok := fields[fName]; ok {
-			forced := Force(fVal)
-			if si, ok := forced.(*StructInstance); ok {
-				inst.Embedded[lookupName] = si
-				inst.Fields[lookupName] = si
-			}
-		} else if fVal, ok := fields[lookupName]; ok {
-			forced := Force(fVal)
-			if si, ok := forced.(*StructInstance); ok {
-				inst.Embedded[lookupName] = si
-				inst.Fields[fName] = si
-			}
-		}
+		syncEmbedded(inst, embName)
 	}
 
 	// A passed embedded value gets the promoted fields passed with it, unless
 	// init replaced it
 	for _, embName := range sDef.EmbeddedNames {
-		lookupName, _ := embeddedKeys(embName)
-		if v, ok := PeekEvaluated(passed[embName]); !ok || v != Value(embedded[lookupName]) {
-			delete(deferred, embName)
-		}
+		env.applyDeferred(inst, embName)
 	}
-	env.updateEmbedded(sDef, fields, embedded, deferred)
 	env.dropPromoted(sDef, fields, embedded)
 
 	// 7. Freeze instance
-	inst.IsInitializing = false
+	inst.initializing = nil
 	if len(inst.TypeArgs) == 0 && len(sDef.TypeParams) > 0 {
 		inferStructInstanceTypeArgs(inst)
 	}

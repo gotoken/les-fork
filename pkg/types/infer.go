@@ -1973,7 +1973,15 @@ func (inf *Inferencer) inferOtherStmt(stmt ast.Stmt) error {
 		}
 		expectedT, ok := st.Fields[s.Member]
 		if !ok {
-			return inf.nodeErr(s, "struct '%s' has no field '%s'", st.Name, s.Member)
+			// A promoted field, found as in a read
+			memberT, isField, err := st.findMember(s.Member)
+			if err != nil && strings.HasPrefix(err.Error(), "ambiguous") {
+				return inf.nodeErr(s, "%s", err.Error())
+			}
+			if !isField {
+				return inf.nodeErr(s, "struct '%s' has no field '%s'", st.Name, s.Member)
+			}
+			expectedT = memberT
 		}
 		valT, err := inf.inferExpr(s.Value)
 		if err != nil {
