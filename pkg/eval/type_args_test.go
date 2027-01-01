@@ -130,6 +130,35 @@ func TestTypeArgumentsKeepTheirMeaning(t *testing.T) {
 	}
 }
 
+// A variable with the name of a type takes its place, except in type
+// annotations: there the name still means the type.
+func TestVariableWithNameOfType(t *testing.T) {
+	const (
+		decls = "interface I[X]:\n    def Get(self): X\nstruct R[V]:\n    w: V\n    def Get(self) -> V: self.w\nstruct T:\n    P: Int = 1\n"
+		local = decls + "def F():\n    struct T:\n        Q: Int = 2\n    r = R(T())\n"
+		after = "r is I[T], r is R[T], r.w is T"
+	)
+	for _, tc := range []struct {
+		name string
+		src  string
+		want string
+	}{
+		{name: "in a function", src: local + "    T = T()\n    print T.Q, " + after + "\nF()\n", want: "2truetruetrue"},
+		{name: "at top level", src: decls + "r = R(T())\nT = T()\nprint T.P, " + after + "\n", want: "1truetruetrue"},
+		{name: "type that no other declaration names", src: decls + "def F():\n    struct V:\n        Q: Int = 2\n    r = R(V())\n    V = V()\n    print V.Q, r is I[V], r is R[V], R(1) is I[V]\nF()\n", want: "2truetruefalse"},
+		{name: "type with the name of a parameter", src: decls + "def F[A](x, a: A):\n    struct A:\n        Q: Int = 2\n    r = R(A())\n    A = A()\n    print r is I[A], x is A, R(x) is I[A]\nF(1, 1)\n", want: "truefalsefalse"},
+	} {
+		for _, mode := range runModes {
+			t.Run(tc.name+"/"+mode.name, func(t *testing.T) {
+				out, err := runFiles(t, tc.src, "", mode.checked)
+				if out = strings.NewReplacer(" ", "", "\n", "").Replace(out); err != nil || out != tc.want {
+					t.Errorf("output %q, error %v; want %q", out, err, tc.want)
+				}
+			})
+		}
+	}
+}
+
 // A type argument that doubles with every call of a recursive function must be
 // read only once for each call. Reading it again for each part that names the
 // parameter takes hours at this depth.

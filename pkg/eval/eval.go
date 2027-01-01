@@ -2108,7 +2108,7 @@ func (env *Environment) evalStmt(stmt ast.Stmt) (Value, error) {
 			// a def function's defining environment. Deferring the RHS could
 			// expose later rebindings or re-enter the new thunk.
 			newVal := env.forceExpr(s.Value)
-			env.store[s.Name] = newVal
+			env.Set(s.Name, newVal)
 			return nil, nil
 		}
 		// If RHS is a regex literal, validate and compile immediately so invalid regex raises error

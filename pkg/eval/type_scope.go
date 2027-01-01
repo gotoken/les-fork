@@ -5,6 +5,39 @@ import (
 	"les/pkg/types"
 )
 
+// replaceType notes that a variable called name is about to be set in env. In
+// type annotations the name still means the type that env declares, as in type
+// inference.
+func (env *Environment) replaceType(name string) {
+	switch def := env.store[name].(type) {
+	case *StructDefValue:
+		if def.Name == name {
+			env.keepReplacedType(name, def)
+		}
+	case *InterfaceDefValue:
+		if def.Name == name {
+			env.keepReplacedType(name, def)
+		}
+	}
+}
+
+func (env *Environment) keepReplacedType(name string, def Value) {
+	if env.replacedTypes == nil {
+		env.replacedTypes = make(map[string]Value)
+	}
+	env.replacedTypes[name] = def
+}
+
+// ownType returns the struct or interface that env itself declares as name, or
+// nil.
+func (env *Environment) ownType(name string) Value {
+	switch def := env.store[name].(type) {
+	case *StructDefValue, *InterfaceDefValue:
+		return def
+	}
+	return env.replacedTypes[name]
+}
+
 // declaredTypes returns the static types of the structs and interfaces that the
 // names in annot refer to from env, where they are known. Type inference keeps
 // only the declarations of a file, so annotations read at run time have to see
@@ -29,12 +62,9 @@ func (env *Environment) declaredTypes(annot string) map[string]types.Type {
 // declared as name, or nil if it is not known.
 func (env *Environment) declaredType(name string) types.Type {
 	for cur := env; cur != nil; cur = cur.parent {
-		v, ok := cur.store[name]
-		if !ok {
-			continue
-		}
-		if evaluated, isEval := PeekEvaluated(v); isEval {
-			v = evaluated
+		v := cur.ownType(name)
+		if v == nil {
+			v, _ = PeekEvaluated(cur.store[name])
 		}
 		switch def := v.(type) {
 		case *StructDefValue:
