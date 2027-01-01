@@ -707,7 +707,7 @@ struct Point:
 #### Instantiation & Functional Updates
 - **Positional Arguments**: `p = Point(10, 20)`
 - **Named Arguments**: `p = Point(y: 20, x: 10)`
-- **Defaults**: Unspecified fields use default expressions or `()`.
+- **Defaults**: Unspecified fields use their default expressions. A field without a default is required, unless it is an embedded struct: the type checker reports a call that leaves it out. In a call that is not checked, such as one through an untyped value, the field is `()`.
 - **Immutable Copy-on-Write Update**: Pass an existing instance as the first positional argument followed by updated named arguments:
   ```python
   p2 = Point(p, x: 30)  # y is preserved from p
@@ -715,6 +715,7 @@ struct Point:
 
 #### Custom Initializer (`def init`) & Argument Auto-Binding
 - Users can define custom initializers using `def init(...)` inside the struct body.
+- **Argument Matching**: Positional arguments go, in order, to the parameters that are not given by name. A parameter without a default is required, even if the field of the same name has one; `*rest` may be empty.
 - **Auto-binding**: Parameters matching struct field names are automatically assigned to `self` upon entry.
 - **Member Assignment**: Fields can be explicitly assigned or overridden via `self.<field> = <expr>` during initialization. Once initialization finishes, struct instances are frozen and strictly immutable (modifying `p.x = ...` outside `init` is a runtime error).
 - **Default Values**: Fields omitted from `init` retain their declared default values.

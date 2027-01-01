@@ -2353,7 +2353,8 @@ func (inf *Inferencer) inferOtherStmt(stmt ast.Stmt) error {
 			}
 		}
 
-		if _, hasInit := st.Methods["init"]; !hasInit {
+		st.ctorParams, st.hasInitDef = newCtorParams(s)
+		if !st.hasInitDef {
 			var initParamTypes []Type
 			minArity := 0
 			for _, f := range s.Fields {
@@ -5424,12 +5425,14 @@ func (inf *Inferencer) inferCallWithCalleeType(e ast.Expr, calleeExpr ast.Expr, 
 	}
 	isConstructor := !isTypeParam && inf.isTypeConstructorCallee(calleeExpr)
 	if st, ok := effCalleeT.(*StructType); ok && isConstructor {
+		var firstArgT Type // see bindCtorArgs
 		if len(st.TypeParams) > 0 && len(st.TypeArgs) == 0 {
 			bindings := make(map[string]Type)
 			argStartIdx := 0
 			if len(callArgsOrig) >= 2 {
 				if _, isNamed := callArgsOrig[0].(*ast.NamedArgExpr); !isNamed {
 					if firstT, err := inf.inferExpr(callArgsOrig[0]); err == nil {
+						firstArgT = firstT
 						if firstSt, ok := firstT.(*StructType); ok && sameStructDecl(firstSt, st) && len(firstSt.TypeArgs) == len(st.TypeParams) {
 							hasNamedInRest := false
 							for _, a := range callArgsOrig[1:] {
@@ -5490,6 +5493,7 @@ func (inf *Inferencer) inferCallWithCalleeType(e ast.Expr, calleeExpr ast.Expr, 
 					initTuple = tup
 				}
 			}
+			slots, _ := bindCtorArgs(st, callArgsOrig, firstArgT)
 			posIdx := 0
 			for i := argStartIdx; i < len(callArgsOrig); i++ {
 				arg := callArgsOrig[i]
@@ -5503,8 +5507,11 @@ func (inf *Inferencer) inferCallWithCalleeType(e ast.Expr, calleeExpr ast.Expr, 
 				} else {
 					var expectedParamT Type
 					if initTuple != nil {
-						if posIdx < len(initTuple.Elems) {
-							expectedParamT = initTuple.Elems[posIdx]
+						slot := slots[posIdx]
+						// Only the first argument of *rest binds type parameters.
+						repeated := posIdx > 0 && slot == slots[posIdx-1]
+						if !repeated && slot < len(initTuple.Elems) {
+							expectedParamT = initTuple.Elems[slot]
 						}
 					} else if posIdx < len(st.FieldOrder) {
 						fName := st.FieldOrder[posIdx]
@@ -5539,7 +5546,11 @@ func (inf *Inferencer) inferCallWithCalleeType(e ast.Expr, calleeExpr ast.Expr, 
 		isCopyUpdate := false
 		if len(callArgsOrig) >= 2 {
 			if _, isNamed := callArgsOrig[0].(*ast.NamedArgExpr); !isNamed {
-				if firstT, err := inf.inferExpr(callArgsOrig[0]); err == nil && firstT.Equals(st) {
+				firstT, err := inf.inferExpr(callArgsOrig[0])
+				if err == nil {
+					firstArgT = firstT
+				}
+				if err == nil && firstT.Equals(st) {
 					hasNamedInRest := false
 					for _, a := range callArgsOrig[1:] {
 						if _, ok := a.(*ast.NamedArgExpr); ok {
@@ -5644,14 +5655,16 @@ func (inf *Inferencer) inferCallWithCalleeType(e ast.Expr, calleeExpr ast.Expr, 
 						}
 					}
 
+					slots, missing := bindCtorArgs(st, callArgsOrig, firstArgT)
 					for i, arg := range posArgs {
+						slot := slots[i]
 						var expectedParamT Type
-						if i < len(argTuple.Elems)-1 {
-							expectedParamT = argTuple.Elems[i]
+						if slot < len(argTuple.Elems)-1 {
+							expectedParamT = argTuple.Elems[slot]
 						} else if argTuple.IsVariadic && len(argTuple.Elems) > 0 {
 							expectedParamT = argTuple.Elems[len(argTuple.Elems)-1]
-						} else if i < len(argTuple.Elems) {
-							expectedParamT = argTuple.Elems[i]
+						} else if slot < len(argTuple.Elems) {
+							expectedParamT = argTuple.Elems[slot]
 						}
 						if expectedParamT != nil {
 							argT, err := inf.inferExpr(arg)
@@ -5662,6 +5675,9 @@ func (inf *Inferencer) inferCallWithCalleeType(e ast.Expr, calleeExpr ast.Expr, 
 								return nil, inf.nodeErr(arg, "type mismatch in argument %d of struct '%s' constructor: expected %s, got %s", i+1, st.Name, qual(expectedParamT, argT), qual(argT, expectedParamT))
 							}
 						}
+					}
+					if len(missing) > 0 {
+						return nil, inf.nodeErr(e, "%s", missingArgsMessage(st, missing))
 					}
 				}
 			}

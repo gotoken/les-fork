@@ -1757,6 +1757,8 @@ type StructType struct {
 	DirectFields    map[string]bool
 	AmbiguousFields map[string]bool
 	Methods         map[string]*FuncType
+	ctorParams      []ctorParam // nil for a builtin struct or a generic instance
+	hasInitDef      bool        // whether the declaration has an init method
 	instCache       map[string]*StructType
 }
 
