@@ -1758,6 +1758,10 @@ type StructType struct {
 	AmbiguousFields map[string]bool
 	Methods         map[string]*FuncType
 	instCache       map[string]*StructType
+	// Fields, Embedded and Methods of a generic instance may still be empty:
+	// call Expand before reading them. LookupMember does.
+	pending   bool       // an instance whose members Expand must fill
+	expanding expansions // instances of this declaration being filled
 }
 
 func (s *StructType) ClearInstCache() {
@@ -2081,6 +2085,7 @@ type memberCandidate struct {
 // LookupMember searches for field or method on StructType with Go-style promotion rules.
 // Returns member type, or error if not found or ambiguous.
 func (s *StructType) LookupMember(name string) (Type, error) {
+	s.Expand()
 	if s.AmbiguousFields != nil && s.AmbiguousFields[name] {
 		if s.DirectFields == nil || !s.DirectFields[name] {
 			return nil, fmt.Errorf("ambiguous selector '%s' on type %s", name, s.Name)
@@ -2109,6 +2114,7 @@ func (s *StructType) LookupMember(name string) (Type, error) {
 				continue
 			}
 			visited[emb] = true
+			emb.Expand()
 
 			if ft, ok := emb.Fields[name]; ok {
 				candidates = append(candidates, memberCandidate{typ: ft, origin: emb.Name})
@@ -2667,23 +2673,10 @@ func InstantiateStruct(s *StructType, typeArgs []Type) *StructType {
 	}
 	origin.instCache[cacheKey] = inst
 
-	bindings := make(map[string]Type)
-	for i, tp := range origin.TypeParams {
-		if i < len(typeArgs) {
-			bindings[tp.Name] = typeArgs[i]
-		}
+	inst.pending = true
+	if !origin.expanding.defers(typeArgs) {
+		inst.Expand()
 	}
-
-	for fName, fType := range origin.Fields {
-		inst.Fields[fName] = Substitute(fType, bindings)
-	}
-	for mName, mType := range origin.Methods {
-		inst.Methods[mName] = Substitute(mType, bindings).(*FuncType)
-	}
-	for _, emb := range origin.Embedded {
-		inst.Embedded = append(inst.Embedded, Substitute(emb, bindings).(*StructType))
-	}
-
 	return inst
 }
 

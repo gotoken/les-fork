@@ -1971,6 +1971,7 @@ func (inf *Inferencer) inferOtherStmt(stmt ast.Stmt) error {
 		if !ok {
 			return inf.nodeErr(s, "cannot assign member '%s' on non-struct type %s", s.Member, targetT)
 		}
+		st.Expand()
 		expectedT, ok := st.Fields[s.Member]
 		if !ok {
 			return inf.nodeErr(s, "struct '%s' has no field '%s'", st.Name, s.Member)
@@ -5536,6 +5537,7 @@ func (inf *Inferencer) inferCallWithCalleeType(e ast.Expr, calleeExpr ast.Expr, 
 			st = InstantiateStruct(st, typeArgs)
 			calleeT = st
 		}
+		st.Expand()
 		isCopyUpdate := false
 		if len(callArgsOrig) >= 2 {
 			if _, isNamed := callArgsOrig[0].(*ast.NamedArgExpr); !isNamed {

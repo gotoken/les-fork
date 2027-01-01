@@ -1234,6 +1234,7 @@ func (si *StructInstance) bindMethod(m *ast.FuncDef) *Closure {
 	}
 	if si.Def != nil && si.Def.StructType != nil {
 		if st, ok := si.Def.StructType.(*types.StructType); ok {
+			st.Expand()
 			if mType, ok := st.Methods[m.Name]; ok {
 				if len(mType.Overloads) > 0 {
 					for _, ov := range mType.Overloads {
@@ -1298,6 +1299,7 @@ func (si *StructInstance) makeDispatcher(name string, methods []*ast.FuncDef) Va
 	}
 	if si.Def != nil && si.Def.StructType != nil {
 		if st, ok := si.Def.StructType.(*types.StructType); ok {
+			st.Expand()
 			if mType, ok := st.Methods[name]; ok {
 				bf.FuncType = mType
 				if len(si.TypeArgs) == 0 && len(si.Def.TypeParams) > 0 {

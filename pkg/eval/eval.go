@@ -811,6 +811,7 @@ func typeNameWithDepth(val Value, depth int, memo typeArgsMemo) string {
 	case *StructDefValue:
 		if v.StructType != nil {
 			if st, ok := v.StructType.(*types.StructType); ok {
+				st.Expand()
 				if initFn, ok := st.Methods["init"]; ok {
 					return initFn.String()
 				}
@@ -1126,6 +1127,7 @@ func inferredTypeArgs(inst *StructInstance, memo typeArgsMemo) ([]string, bool) 
 	bindings := make(map[string]string)
 	if inst.Def.StructType != nil {
 		if st, ok := inst.Def.StructType.(*types.StructType); ok {
+			st.Expand()
 			for fName, fType := range st.Fields {
 				if fVal, ok := inst.Fields[fName]; ok {
 					tName := safeFieldTypeName(fVal, memo)
@@ -3491,6 +3493,7 @@ func (env *Environment) instantiateStructWithEvidence(sDef *StructDefValue, args
 				firstAnnot := ""
 				maxArity := 0
 				if st, ok := sDef.StructType.(*types.StructType); ok && st != nil {
+					st.Expand()
 					if initFn, hasInit := st.Methods["init"]; hasInit && initFn != nil {
 						maxArity = initFn.MaxArity
 						if tup, ok := initFn.Arg.(*types.TupleType); ok && len(tup.Elems) > 0 {
@@ -6355,7 +6358,11 @@ func checkValueMatchesTypeObserved(val Value, typeAnnot string, observed func(Va
 				}
 			}
 		case *StructDefValue:
-			if st, ok := fnVal.StructType.(*types.StructType); ok && st.Methods != nil {
+			st, ok := fnVal.StructType.(*types.StructType)
+			if ok {
+				st.Expand()
+			}
+			if ok && st.Methods != nil {
 				if fnT, exists := st.Methods["init"]; exists && fnT != nil {
 					var targetType types.Type
 					if len(optEnv) > 0 && optEnv[0] != nil && optEnv[0].Inferencer != nil {
