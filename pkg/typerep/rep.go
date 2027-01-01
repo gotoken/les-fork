@@ -190,7 +190,13 @@ func (r *Registry) Resolve(e Expr, b Bindings) Rep {
 	if r == nil || e.n == nil {
 		return Rep{}
 	}
-	n := e.n
+	var done map[*node]Rep
+	return r.resolve(e.n, b, &done)
+}
+
+// resolve records nested expressions in done: an expression can share its parts
+// and be exponentially larger than its representation.
+func (r *Registry) resolve(n *node, b Bindings, done *map[*node]Rep) Rep {
 	if n.kind == "concrete" {
 		if r.owns(n.concrete) {
 			return n.concrete
@@ -204,11 +210,16 @@ func (r *Registry) Resolve(e Expr, b Bindings) Rep {
 		}
 		return Rep{}
 	}
+	if rep, ok := (*done)[n]; ok {
+		return rep
+	}
 	var args []Rep
+	nested := false
 	if len(n.args) > 0 {
 		args = make([]Rep, len(n.args))
 		for i, a := range n.args {
-			args[i] = r.Resolve(a, b)
+			nested = nested || len(a.n.args) > 0
+			args[i] = r.resolve(a.n, b, done)
 			if !args[i].Known() {
 				return Rep{}
 			}
@@ -225,11 +236,20 @@ func (r *Registry) Resolve(e Expr, b Bindings) Rep {
 			}
 		}
 		args = out
-		if len(args) == 1 {
-			return args[0]
-		}
 	}
-	return r.intern(n.kind, n.prim, n.key, n.variadic, args)
+	var rep Rep
+	if n.kind == "union" && len(args) == 1 {
+		rep = args[0]
+	} else {
+		rep = r.intern(n.kind, n.prim, n.key, n.variadic, args)
+	}
+	if nested {
+		if *done == nil {
+			*done = make(map[*node]Rep)
+		}
+		(*done)[n] = rep
+	}
+	return rep
 }
 
 // ResolveArgs is all-or-nothing: partial information is not treated as a

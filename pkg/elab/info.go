@@ -146,21 +146,30 @@ func (c *Catalog) Elaborate(inf *types.Inferencer) *Info {
 			}
 		}
 	}
-	var project func(types.Type, map[types.Type]bool) typerep.Expr
-	var args func([]types.Type, map[types.Type]bool) []typerep.Expr
-	args = func(ts []types.Type, active map[types.Type]bool) []typerep.Expr {
+	// Types share their parts, so each is converted once. The entry stays zero
+	// until its type is done: a cyclic type meets itself as unavailable, and that
+	// makes every type containing it unavailable wherever the walk started.
+	projected := make(map[types.Type]typerep.Expr)
+	var project func(types.Type) typerep.Expr
+	args := func(ts []types.Type) []typerep.Expr {
 		out := make([]typerep.Expr, len(ts))
 		for i, t := range ts {
-			out[i] = project(t, active)
+			out[i] = project(t)
 		}
 		return out
 	}
-	project = func(t types.Type, active map[types.Type]bool) typerep.Expr {
-		if t == nil || active[t] {
+	project = func(t types.Type) (e typerep.Expr) {
+		if t == nil {
 			return typerep.Expr{}
 		}
-		active[t] = true
-		defer delete(active, t)
+		if done, ok := projected[t]; ok {
+			return done
+		}
+		projected[t] = typerep.Expr{}
+		defer func() {
+			e = p.registry.Prepare(e)
+			projected[t] = e
+		}()
 		switch x := t.(type) {
 		case types.PrimType:
 			return typerep.Primitive(string(x))
@@ -175,34 +184,27 @@ func (c *Catalog) Elaborate(inf *types.Inferencer) *Info {
 			if !id.Valid() || len(origin.TypeParams) != len(x.TypeArgs) {
 				return typerep.Expr{}
 			}
-			return typerep.Named(id, args(x.TypeArgs, active)...)
+			return typerep.Named(id, args(x.TypeArgs)...)
 		case *types.TupleType:
-			return typerep.Tuple(x.IsVariadic, args(x.Elems, active)...)
+			return typerep.Tuple(x.IsVariadic, args(x.Elems)...)
 		case *types.DictType:
-			return typerep.Dict(project(x.Key, active), project(x.Value, active))
+			return typerep.Dict(project(x.Key), project(x.Value))
 		case *types.UnionType:
-			return typerep.Union(args(x.Members, active)...)
+			return typerep.Union(args(x.Members)...)
 		}
 		return typerep.Expr{}
 	}
-	convert := func(ts []types.Type) []typerep.Expr {
-		es := args(ts, map[types.Type]bool{})
-		for i, e := range es {
-			es[i] = p.registry.Prepare(e)
-		}
-		return es
-	}
 	for e, t := range inf.ExprTypes {
-		p.exprs[e] = p.registry.Prepare(project(t, map[types.Type]bool{}))
+		p.exprs[e] = project(t)
 		switch x := t.(type) {
 		case *types.StructType:
-			p.constructors[e] = convert(x.TypeArgs)
+			p.constructors[e] = args(x.TypeArgs)
 		case *types.FuncType:
-			p.applications[e] = convert(x.TypeArgs)
+			p.applications[e] = args(x.TypeArgs)
 		}
 	}
 	for e, ts := range inf.CallTypeArgs {
-		p.calls[e] = convert(ts)
+		p.calls[e] = args(ts)
 	}
 	for e := range inf.ExprTypes {
 		if c, ok := e.(*ast.CallExpr); ok && len(p.calls[e]) == 0 {
@@ -227,9 +229,9 @@ func (c *Catalog) Elaborate(inf *types.Inferencer) *Info {
 						// Built-in/synthetic declarations do not carry source IDs.
 						kind = PatternLegacy
 					}
-					entries[text] = Pattern{Kind: kind, Decl: id, Bare: len(ts) == 0, Expr: p.registry.Prepare(typerep.Named(id, convert(ts)...))}
+					entries[text] = Pattern{Kind: kind, Decl: id, Bare: len(ts) == 0, Expr: p.registry.Prepare(typerep.Named(id, args(ts)...))}
 				} else if _, ok := t.(*types.TypeParamType); ok {
-					entries[text] = Pattern{Kind: PatternParameter, Expr: project(t, map[types.Type]bool{})}
+					entries[text] = Pattern{Kind: PatternParameter, Expr: project(t)}
 				} else {
 					entries[text] = Pattern{Kind: PatternLegacy}
 				}
