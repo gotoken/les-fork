@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"math/big"
 	"regexp"
@@ -1240,14 +1241,65 @@ func fillEmbeddedTypeArgs(inst *StructInstance) {
 		specialized.TypeArgs = filled
 		specialized.typeArgsRep = nil // defensive: must not contradict TypeArgs
 		specialized.IsInitializing = false
-		inst.Embedded[lookupName] = &specialized
-		fName := lookupName[strings.LastIndex(lookupName, ":")+1:]
-		for _, name := range []string{lookupName, fName} {
-			if v, ok := PeekEvaluated(inst.Fields[name]); ok && v == Value(sub) {
-				inst.Fields[name] = &specialized
-			}
+		replaceEmbedded(inst.Fields, inst.Embedded, lookupName, &specialized)
+	}
+}
+
+// replaceEmbedded makes si the struct embedded as lookupName, in embedded and
+// in the entries of fields that hold the current one.
+func replaceEmbedded(fields map[string]Value, embedded map[string]*StructInstance, lookupName string, si *StructInstance) {
+	old := embedded[lookupName]
+	embedded[lookupName] = si
+	_, fName := embeddedKeys(lookupName)
+	for _, name := range []string{lookupName, fName} {
+		if v, ok := PeekEvaluated(fields[name]); ok && v == Value(old) {
+			fields[name] = si
 		}
 	}
+}
+
+// embeddedKeys returns, for an entry of StructDefValue.EmbeddedNames, its key in
+// StructInstance.Embedded, which has no type arguments, and the name of the
+// embedded field, which has no module either.
+func embeddedKeys(embName string) (lookupName, fName string) {
+	lookupName = embName
+	if base, _, isGen := parseGenericTypeAnnot(embName); isGen {
+		lookupName = base
+	}
+	return lookupName, lookupName[strings.LastIndex(lookupName, ":")+1:]
+}
+
+// embeddedStructDef returns the definition of the struct that sDef embeds as
+// lookupName, without type arguments, or nil if it is not found.
+func (env *Environment) embeddedStructDef(sDef *StructDefValue, lookupName string) *StructDefValue {
+	searchEnv := env
+	if sDef.Env != nil {
+		searchEnv = sDef.Env
+	}
+	var embDefVal Value
+	var ok bool
+	if strings.Contains(lookupName, "::") {
+		parts := strings.SplitN(lookupName, "::", 2)
+		if mod, modOk := searchEnv.GetModule(parts[0]); modOk {
+			embDefVal, ok = mod.Exports[parts[1]]
+		} else if mod, modOk := env.GetModule(parts[0]); modOk {
+			embDefVal, ok = mod.Exports[parts[1]]
+		}
+	} else {
+		embDefVal, ok = searchEnv.Get(lookupName)
+		if !ok && searchEnv != env {
+			embDefVal, ok = env.Get(lookupName)
+		}
+	}
+	if !ok {
+		return nil
+	}
+	forcedEmb := Force(embDefVal)
+	if bf, isBF := forcedEmb.(*BuiltinFunc); isBF && bf.TypeDef != nil {
+		forcedEmb = Force(bf.TypeDef)
+	}
+	embDef, _ := forcedEmb.(*StructDefValue)
+	return embDef
 }
 
 func specializeGenericValue(val Value, typeArgs []string, env *Environment) (Value, error) {
@@ -3614,12 +3666,6 @@ func (env *Environment) instantiateStructWithEvidence(sDef *StructDefValue, args
 	}
 
 	if baseInstance != nil {
-		for k, v := range baseInstance.Fields {
-			fields[k] = v
-		}
-		for k, v := range baseInstance.Embedded {
-			embedded[k] = v
-		}
 		posIdx := 0
 		for i := argStartIdx; i < len(args); i++ {
 			arg := args[i]
@@ -3633,52 +3679,7 @@ func (env *Environment) instantiateStructWithEvidence(sDef *StructDefValue, args
 				}
 			}
 		}
-		for _, embName := range sDef.EmbeddedNames {
-			lookupName := embName
-			if base, _, isGen := parseGenericTypeAnnot(embName); isGen {
-				lookupName = base
-			}
-			fName := lookupName
-			if strings.Contains(fName, "::") {
-				parts := strings.Split(fName, "::")
-				fName = parts[len(parts)-1]
-			}
-			if fVal, ok := fields[fName]; ok {
-				forced := Force(fVal)
-				if si, ok := forced.(*StructInstance); ok {
-					embedded[lookupName] = si
-					fields[lookupName] = si
-				}
-			} else if fVal, ok := fields[lookupName]; ok {
-				forced := Force(fVal)
-				if si, ok := forced.(*StructInstance); ok {
-					embedded[lookupName] = si
-					fields[fName] = si
-				}
-			} else if fVal, ok := fields[embName]; ok {
-				forced := Force(fVal)
-				if si, ok := forced.(*StructInstance); ok {
-					embedded[lookupName] = si
-					fields[lookupName] = si
-					fields[fName] = si
-				}
-			}
-		}
-		inst := &StructInstance{
-			typeArgsRep: reps,
-			Def:         sDef,
-			TypeArgs:    append([]string(nil), sDef.TypeArgs...),
-			Fields:      fields,
-			Embedded:    embedded,
-		}
-		if len(inst.TypeArgs) == 0 && baseInstance != nil && len(baseInstance.TypeArgs) > 0 {
-			inst.TypeArgs = append([]string(nil), baseInstance.TypeArgs...)
-		}
-		if len(inst.TypeArgs) == 0 && len(sDef.TypeParams) > 0 {
-			inferStructInstanceTypeArgs(inst)
-		}
-		fillEmbeddedTypeArgs(inst)
-		return inst, nil
+		return env.copyStructWith(baseInstance, sDef, fields, reps), nil
 	}
 
 	if initDef, hasInit := sDef.Methods["init"]; hasInit {
@@ -3753,35 +3754,11 @@ func (env *Environment) instantiateStructWithEvidence(sDef *StructDefValue, args
 		if sDef.Env != nil {
 			searchEnv = sDef.Env
 		}
-		var embDefVal Value
-		var ok bool
-		if strings.Contains(lookupName, "::") {
-			parts := strings.SplitN(lookupName, "::", 2)
-			if mod, modOk := searchEnv.GetModule(parts[0]); modOk {
-				embDefVal, ok = mod.Exports[parts[1]]
-			} else if mod, modOk := env.GetModule(parts[0]); modOk {
-				embDefVal, ok = mod.Exports[parts[1]]
-			}
-		} else {
-			embDefVal, ok = searchEnv.Get(lookupName)
-			if !ok && searchEnv != env {
-				embDefVal, ok = env.Get(lookupName)
-			}
-		}
-		var targetDef *StructDefValue
-		if ok {
-			forcedEmb := Force(embDefVal)
-			if bf, isBF := forcedEmb.(*BuiltinFunc); isBF && bf.TypeDef != nil {
-				forcedEmb = Force(bf.TypeDef)
-			}
-			if embDef, ok := forcedEmb.(*StructDefValue); ok {
-				targetDef = embDef
-				if len(embTypeArgs) > 0 {
-					if sp, err := specializeGenericValue(embDef, embTypeArgs, searchEnv); err == nil {
-						if spDef, ok := sp.(*StructDefValue); ok {
-							targetDef = spDef
-						}
-					}
+		targetDef := env.embeddedStructDef(sDef, lookupName)
+		if targetDef != nil && len(embTypeArgs) > 0 {
+			if sp, err := specializeGenericValue(targetDef, embTypeArgs, searchEnv); err == nil {
+				if spDef, ok := sp.(*StructDefValue); ok {
+					targetDef = spDef
 				}
 			}
 		}
@@ -3851,6 +3828,56 @@ func (env *Environment) instantiateStructWithEvidence(sDef *StructDefValue, args
 	return inst, nil
 }
 
+// copyStructWith returns a copy of base, as an instance of sDef, in which the
+// fields in updates are replaced. Neither base nor a value embedded in it is
+// modified. Like a copy-update, it does not run init.
+func (env *Environment) copyStructWith(base *StructInstance, sDef *StructDefValue, updates map[string]Value, reps []typerep.Rep) *StructInstance {
+	// Not maps.Clone: the maps of base may be nil
+	fields := make(map[string]Value)
+	maps.Copy(fields, base.Fields)
+	maps.Copy(fields, updates)
+	embedded := make(map[string]*StructInstance)
+	maps.Copy(embedded, base.Embedded)
+	for _, embName := range sDef.EmbeddedNames {
+		lookupName, fName := embeddedKeys(embName)
+		if fVal, ok := fields[fName]; ok {
+			forced := Force(fVal)
+			if si, ok := forced.(*StructInstance); ok {
+				embedded[lookupName] = si
+				fields[lookupName] = si
+			}
+		} else if fVal, ok := fields[lookupName]; ok {
+			forced := Force(fVal)
+			if si, ok := forced.(*StructInstance); ok {
+				embedded[lookupName] = si
+				fields[fName] = si
+			}
+		} else if fVal, ok := fields[embName]; ok {
+			forced := Force(fVal)
+			if si, ok := forced.(*StructInstance); ok {
+				embedded[lookupName] = si
+				fields[lookupName] = si
+				fields[fName] = si
+			}
+		}
+	}
+	inst := &StructInstance{
+		typeArgsRep: reps,
+		Def:         sDef,
+		TypeArgs:    append([]string(nil), sDef.TypeArgs...),
+		Fields:      fields,
+		Embedded:    embedded,
+	}
+	if len(inst.TypeArgs) == 0 && len(base.TypeArgs) > 0 {
+		inst.TypeArgs = append([]string(nil), base.TypeArgs...)
+	}
+	if len(inst.TypeArgs) == 0 && len(sDef.TypeParams) > 0 {
+		inferStructInstanceTypeArgs(inst)
+	}
+	fillEmbeddedTypeArgs(inst)
+	return inst
+}
+
 func (env *Environment) instantiateStructWithInit(sDef *StructDefValue, initDef *ast.FuncDef, args []ast.Expr, reps []typerep.Rep) (*StructInstance, error) {
 	fields := make(map[string]Value)
 	embedded := make(map[string]*StructInstance)
@@ -3898,50 +3925,28 @@ func (env *Environment) instantiateStructWithInit(sDef *StructDefValue, initDef 
 		if sDef.Env != nil {
 			searchEnv = sDef.Env
 		}
-		var embDefVal Value
-		var ok bool
-		if strings.Contains(lookupName, "::") {
-			parts := strings.SplitN(lookupName, "::", 2)
-			if mod, modOk := searchEnv.GetModule(parts[0]); modOk {
-				embDefVal, ok = mod.Exports[parts[1]]
-			} else if mod, modOk := env.GetModule(parts[0]); modOk {
-				embDefVal, ok = mod.Exports[parts[1]]
-			}
-		} else {
-			embDefVal, ok = searchEnv.Get(lookupName)
-			if !ok && searchEnv != env {
-				embDefVal, ok = env.Get(lookupName)
-			}
-		}
-		if ok {
-			forcedEmb := Force(embDefVal)
-			if bf, isBF := forcedEmb.(*BuiltinFunc); isBF && bf.TypeDef != nil {
-				forcedEmb = Force(bf.TypeDef)
-			}
-			if embDef, ok := forcedEmb.(*StructDefValue); ok {
-				targetDef := embDef
-				if len(embTypeArgs) > 0 {
-					if sp, err := specializeGenericValue(embDef, embTypeArgs, searchEnv); err == nil {
-						if spDef, ok := sp.(*StructDefValue); ok {
-							targetDef = spDef
-						}
+		if targetDef := env.embeddedStructDef(sDef, lookupName); targetDef != nil {
+			if len(embTypeArgs) > 0 {
+				if sp, err := specializeGenericValue(targetDef, embTypeArgs, searchEnv); err == nil {
+					if spDef, ok := sp.(*StructDefValue); ok {
+						targetDef = spDef
 					}
 				}
-				targetEnv := env
-				if targetDef.Env != nil {
-					targetEnv = targetDef.Env
+			}
+			targetEnv := env
+			if targetDef.Env != nil {
+				targetEnv = targetDef.Env
+			}
+			subInst, err := targetEnv.instantiateStruct(targetDef, []ast.Expr{})
+			if err == nil {
+				embedded[lookupName] = subInst
+				fields[lookupName] = subInst
+				fName := lookupName
+				if strings.Contains(fName, "::") {
+					parts := strings.Split(fName, "::")
+					fName = parts[len(parts)-1]
 				}
-				subInst, err := targetEnv.instantiateStruct(targetDef, []ast.Expr{})
-				if err == nil {
-					embedded[lookupName] = subInst
-					fields[lookupName] = subInst
-					fName := lookupName
-					if strings.Contains(fName, "::") {
-						parts := strings.Split(fName, "::")
-						fName = parts[len(parts)-1]
-					}
-					fields[fName] = subInst
-				}
+				fields[fName] = subInst
 			}
 		}
 	}
