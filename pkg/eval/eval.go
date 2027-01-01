@@ -692,7 +692,7 @@ func (e *ExitError) Error() string {
 // typeArgsMemo holds the type arguments inferred while a type name is computed
 // for a caller that must not modify existing instances. A nil entry means that
 // they could not all be determined, or are still being inferred. With a nil
-// typeArgsMemo they are recorded on the instances instead.
+// typeArgsMemo, or one with a nil key, they are also recorded on the instances.
 type typeArgsMemo map[*StructInstance][]string
 
 // typeArgs returns the type arguments of si, inferring them if it has none.
@@ -701,8 +701,7 @@ func (memo typeArgsMemo) typeArgs(si *StructInstance) []string {
 		return si.TypeArgs
 	}
 	if memo == nil {
-		inferStructInstanceTypeArgs(si)
-		return si.TypeArgs
+		memo = typeArgsMemo{nil: nil}
 	}
 	args, seen := memo[si]
 	if !seen {
@@ -710,6 +709,9 @@ func (memo typeArgsMemo) typeArgs(si *StructInstance) []string {
 		if inferred, ok := inferredTypeArgs(si, memo); ok {
 			args = inferred
 			memo[si] = args
+			if _, record := memo[nil]; record {
+				si.TypeArgs = args
+			}
 		}
 	}
 	return args
@@ -1108,15 +1110,7 @@ func matchTypeStringToField(declaredType types.Type, valTypeStr string, bindings
 }
 
 func inferStructInstanceTypeArgs(inst *StructInstance) {
-	if inst.Def == nil || len(inst.Def.TypeParams) == 0 {
-		return
-	}
-	if len(inst.TypeArgs) > 0 {
-		return
-	}
-	if args, ok := inferredTypeArgs(inst, nil); ok {
-		inst.TypeArgs = args
-	}
+	typeArgsMemo(nil).typeArgs(inst)
 }
 
 // inferredTypeArgs infers type arguments from the fields of inst without
