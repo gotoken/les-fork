@@ -3103,11 +3103,7 @@ func (p *Parser) parseBlockLiteral() *ast.BlockLiteral {
 		}
 	}
 
-	if p.peekTokenIs(lexer.TokenColon) {
-		p.nextToken()
-	}
-
-	body := p.parseBlockBody()
+	body := p.parseBlockBodyOrInline()
 	return &ast.BlockLiteral{
 		Position: pos,
 		Params:   params,

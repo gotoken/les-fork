@@ -179,6 +179,34 @@ func TestInlineBodyKeepsExistingForms(t *testing.T) {
 	}
 }
 
+func TestInlineDoBodyStaysInsideBlock(t *testing.T) {
+	for _, tc := range []struct {
+		name, src string
+	}{
+		{"same-line", "def g(&b): 1\ng() do: print \"B\", \"\\n\"\n"},
+		{"indented", "def g(&b): 1\ng() do:\n    print \"B\", \"\\n\"\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prog := parseInlineBodyProgram(t, tc.src)
+			if len(prog.Body) != 2 {
+				t.Fatalf("got %d top-level statements, want function and call: %#v", len(prog.Body), prog.Body)
+			}
+			callStmt, ok := prog.Body[1].(*ast.ExprStmt)
+			if !ok {
+				t.Fatalf("second statement has type %T, want *ast.ExprStmt", prog.Body[1])
+			}
+			call, ok := callStmt.Value.(*ast.CallExpr)
+			if !ok {
+				t.Fatalf("expression has type %T, want *ast.CallExpr", callStmt.Value)
+			}
+			if call.Block == nil || len(call.Block.Body) != 1 {
+				t.Fatalf("call block=%#v, want one statement", call.Block)
+			}
+			requirePrintCall(t, call.Block.Body[0])
+		})
+	}
+}
+
 // An else on a following line belongs to the enclosing if when the if before it
 // is itself a same-line body, as it does when that inner if is written on its
 // own indented line.

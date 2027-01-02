@@ -459,7 +459,7 @@ import m2
 def run(&cb: (m1::Base) -> ()) -> Int:
     0
 run() do |x: m2::Base|: 0
-`, "type mismatch for block argument: expected (m1::Base) -> (), got (m2::Base) -> ()")
+	`, "type mismatch for block argument: expected (m1::Base) -> (), got (m2::Base) -> Int")
 
 	// Operator mismatches (== / != / +)
 	wantIdentityErr(t, files, `
