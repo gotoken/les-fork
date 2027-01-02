@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"math/big"
 	"regexp"
@@ -913,12 +914,12 @@ func resolveTypeParamFromEnv(t types.Type, env *Environment, inf *types.Inferenc
 		}
 		if si, ok := selfToUse.(*StructInstance); ok && len(si.TypeArgs) > 0 && si.Def != nil {
 			for i, tp := range si.Def.TypeParams {
-				if _, bound := bindings[tp.Name]; bound {
+				if _, bound := bindings[tp.CheckerName()]; bound {
 					continue
 				}
 				if i < len(si.TypeArgs) {
 					if argT, err := parseTypeAnnotInEnv(si.TypeArgs[i], env); err == nil && argT != nil {
-						bindings[tp.Name] = argT
+						bindings[tp.CheckerName()] = argT
 					}
 				}
 			}
@@ -1032,8 +1033,9 @@ func matchTypeStringToField(declaredType types.Type, valTypeStr string, bindings
 	}
 	switch dt := declaredType.(type) {
 	case *types.TypeParamType:
-		if _, ok := bindings[dt.Name]; !ok {
-			bindings[dt.Name] = valTypeStr
+		// The bindings go by the names that the program writes.
+		if _, ok := bindings[dt.String()]; !ok {
+			bindings[dt.String()] = valTypeStr
 		}
 	case *types.TupleType:
 		if strings.HasPrefix(valTypeStr, "(") && strings.HasSuffix(valTypeStr, ")") {
@@ -1500,6 +1502,13 @@ func substituteInterfaceDef(iface *InterfaceDefValue, typeArgs []string, initial
 	}
 	for mName, sig := range iface.Methods {
 		newSig := sig
+		substMap := substMap
+		if len(sig.TypeParams) > 0 {
+			substMap = maps.Clone(substMap)
+			for _, tp := range sig.TypeParams {
+				delete(substMap, tp.Name)
+			}
+		}
 		newSig.ReturnType = substituteTypeString(sig.ReturnType, substMap)
 		newParams := make([]ast.FuncParam, len(sig.Params))
 		for i, p := range sig.Params {
@@ -2678,6 +2687,7 @@ func (env *Environment) invokeClosure(fn *Closure, argValues []Value, optBlock .
 	// the body (`x is T`, `case T:`) see the type arguments of this call.
 	if len(fn.TypeParams) > 0 {
 		callEnv.typeArgs = typeParamBindings(fn.TypeParams, fn.TypeArgs, fn.Env)
+		callEnv.typeParams = fn.TypeParams
 	}
 
 	for i, p := range fn.Params {

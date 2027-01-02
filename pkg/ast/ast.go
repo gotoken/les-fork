@@ -2,6 +2,7 @@ package ast
 
 import (
 	"math/big"
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -36,6 +37,42 @@ type Program struct {
 	Filename   string
 	ModuleName string
 	Body       []Stmt
+
+	// SharedParams has the names of type parameters that a generic type written
+	// without type arguments can take by name; see Share. BareImports has the
+	// members of modules that are written so, and ParamLists all type parameter
+	// lists of the program.
+	SharedParams map[string]bool
+	BareImports  []string
+	ParamLists   [][]TypeParam
+}
+
+// Share marks the type parameters with the given name as Shared. So are all that
+// are declared in one list with such a parameter, and all with their names: the
+// type checker compares two signatures by the names of their parameters or by an
+// instance, which takes a list that is renamed as a whole.
+func (p *Program) Share(name string) {
+	if p.SharedParams[name] {
+		return
+	}
+	if p.SharedParams == nil {
+		p.SharedParams = make(map[string]bool)
+	}
+	p.SharedParams[name] = true
+	for _, list := range p.ParamLists {
+		if slices.ContainsFunc(list, func(tp TypeParam) bool { return tp.Name == name }) {
+			for i := range list {
+				list[i].Shared = true
+				p.Share(list[i].Name)
+			}
+		}
+	}
+}
+
+// ComparesWithSelf reports whether name is that of a built-in interface with a
+// parameter T that stands for the type itself unless it is given.
+func ComparesWithSelf(name string) bool {
+	return name == "Equatable" || name == "Comparable" || name == "Numeric"
 }
 
 func (p *Program) node()         {}
@@ -551,6 +588,24 @@ type TypeParam struct {
 	Name       string
 	Constraint string // Empty if unconstrained; otherwise type annotation (e.g. "io::ReadCloser", "Int | Float")
 	Default    string // Empty if no default; otherwise default type annotation (e.g. "Self", "Int")
+
+	// Renamed is the name by which the type checker knows a parameter that is
+	// declared in the scope of another type parameter; empty otherwise. The
+	// checker writes it and the evaluator reads it, so one tree must not be
+	// checked by several goroutines at once.
+	Renamed string
+
+	// Shared is set if the type checker has to leave the name of the parameter as
+	// it is; see Program.Share.
+	Shared bool
+}
+
+// CheckerName returns the name by which the type checker knows the parameter.
+func (tp TypeParam) CheckerName() string {
+	if tp.Renamed != "" {
+		return tp.Renamed
+	}
+	return tp.Name
 }
 
 func (tp TypeParam) Pos() Position { return tp.Position }

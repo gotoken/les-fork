@@ -3,6 +3,7 @@ package types
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"les/pkg/ast"
@@ -62,7 +63,7 @@ type TypeParamType struct {
 }
 
 func (tp *TypeParamType) String() string {
-	return tp.Name
+	return shownName(tp.Name)
 }
 
 func (tp *TypeParamType) Equals(other Type) bool {
@@ -242,6 +243,138 @@ func (f *FuncType) Equals(other Type) bool {
 	return argEq && retEq
 }
 
+// hasRenamedParam reports whether f declares a type parameter in the scope of
+// another one; see paramName.
+func (f *FuncType) hasRenamedParam() bool {
+	return slices.ContainsFunc(f.TypeParams, func(tp TypeParamDef) bool { return strings.Contains(tp.Name, "@") })
+}
+
+// mentionsRenamedParam reports whether t has such a type parameter in it.
+func mentionsRenamedParam(t Type) bool {
+	if p, ok := t.(*TypeParamType); ok {
+		return strings.Contains(p.Name, "@")
+	}
+	return anyTypePart(t, mentionsRenamedParam)
+}
+
+// needsInstance reports whether f is generic and f or target has a renamed type
+// parameter in it, so that equal names say nothing when they are compared.
+func (f *FuncType) needsInstance(target *FuncType) bool {
+	return len(f.TypeParams) > 0 && (f.hasRenamedParam() || mentionsRenamedParam(target)) && !f.sharesParam()
+}
+
+// sharesParam reports whether a generic type without arguments in f takes a type
+// parameter of f by name. Such a function is compared by names: an instance of
+// it would have one of that type, whose own instances can be endless.
+func (f *FuncType) sharesParam() bool {
+	var shares func(Type) bool
+	shares = func(t Type) bool {
+		return slices.ContainsFunc(openParams(t), func(p TypeParamDef) bool {
+			return slices.ContainsFunc(f.TypeParams, func(tp TypeParamDef) bool { return tp.Name == p.Name })
+		}) || anyTypePart(t, shares)
+	}
+	return shares(f)
+}
+
+// instantiateFor prepares f and target to be compared if f needs an instance:
+// the parameters of f are replaced by what target has in their place. Otherwise
+// they are returned as they are. active is that of isAssignableTo.
+func (f *FuncType) instantiateFor(target *FuncType, active map[[2]Type]bool) (*FuncType, *FuncType) {
+	if !f.needsInstance(target) {
+		return f, target
+	}
+	if len(target.TypeParams) > 0 && !target.sharesParam() {
+		target = target.withFreshParams()
+	}
+	bound, inRet := make(map[string]Type), make(map[string]Type)
+	unifyTypeParams(f.effectiveArgType(), target.effectiveArgType(), bound)
+	unifyTypeParams(f.Ret, target.Ret, inRet)
+	bindings := make(map[string]Type, len(f.TypeParams))
+	for _, tp := range f.TypeParams {
+		// Where a parameter was bound to several types, and one of them takes
+		// all of them, that one is meant: A and T in [A, T: A] are both an A.
+		if u, ok := bound[tp.Name].(*UnionType); ok {
+			for _, m := range u.Members {
+				if !slices.ContainsFunc(u.Members, func(o Type) bool { return !isAssignableTo(o, m, active) }) {
+					bound[tp.Name] = m
+					break
+				}
+			}
+		}
+		if t, ok := bound[tp.Name]; ok {
+			bindings[tp.Name] = t
+		} else if t, ok := inRet[tp.Name]; ok {
+			bindings[tp.Name] = t
+		} else {
+			bindings[tp.Name] = TypeUnknown
+		}
+	}
+	for _, tp := range f.TypeParams {
+		if tp.Constraint == nil {
+			continue
+		}
+		arg, constraint := bindings[tp.Name], Substitute(tp.Constraint, bindings)
+		if p, ok := arg.(*TypeParamType); ok {
+			// Parameters of the two functions that are written with the same
+			// name are taken for each other, whatever their constraints are,
+			// as where they are compared by name.
+			if shownName(p.Name) == shownName(tp.Name) &&
+				slices.ContainsFunc(target.TypeParams, func(t TypeParamDef) bool { return t.Name == p.Name }) {
+				continue
+			}
+			if iface, ok := p.Constraint.(*InterfaceType); ok {
+				arg = ResolveInterfaceForReceiver(iface, p)
+			}
+		}
+		if !isAssignableTo(arg, constraint, active) {
+			return f, target
+		}
+	}
+	inst := *f
+	inst.TypeParams = nil
+	return Substitute(&inst, bindings).(*FuncType), target
+}
+
+// withFreshParams returns f with its type parameters renamed, so that they are
+// not those of another function or of the scope. The constraints are part of the
+// names, as interfaces are cached by those of their arguments.
+func (f *FuncType) withFreshParams() *FuncType {
+	suffix := "@"
+	for _, tp := range f.TypeParams {
+		if tp.Constraint != nil {
+			suffix += tp.Constraint.String() + ","
+		}
+	}
+	// Messages give the positions of the declarations.
+	ids := make(map[string]typeid.ID)
+	var find func(Type) bool
+	find = func(t Type) bool {
+		if p, ok := t.(*TypeParamType); ok && p.ParamID.Valid() {
+			ids[p.Name] = p.ParamID
+		}
+		return anyTypePart(t, find)
+	}
+	find(f)
+	fresh := make(map[string]Type, len(f.TypeParams))
+	for _, tp := range f.TypeParams {
+		fresh[tp.Name] = &TypeParamType{Name: tp.Name + suffix, ParamID: ids[tp.Name]}
+	}
+	renamed := Substitute(f, fresh).(*FuncType)
+	for i, tp := range f.TypeParams {
+		p := fresh[tp.Name].(*TypeParamType)
+		p.Constraint = Substitute(tp.Constraint, fresh)
+		renamed.TypeParams[i] = TypeParamDef{Name: p.Name, Constraint: p.Constraint, Default: Substitute(tp.Default, fresh)}
+	}
+	return renamed
+}
+
+// forArgs instantiates an operator, an index method or init with a renamed type
+// parameter for its arguments.
+func (f *FuncType) forArgs(args ...Type) *FuncType {
+	inst, _ := f.instantiateFor(&FuncType{Arg: &TupleType{Elems: args}, Ret: TypeUnknown}, nil)
+	return inst
+}
+
 // TypeVar represents uninstantiated type variable for inference.
 type TypeVar struct {
 	ID int
@@ -328,7 +461,7 @@ func (u *UnionType) Equals(other Type) bool {
 }
 
 // sameStructAssignable reports whether sSrc is sTarget, respecting type arguments.
-func sameStructAssignable(sSrc, sTarget *StructType, active map[[2]*StructType]bool) bool {
+func sameStructAssignable(sSrc, sTarget *StructType, active map[[2]Type]bool) bool {
 	if !sameStructDecl(sSrc, sTarget) {
 		return false
 	}
@@ -360,7 +493,7 @@ func IsAssignableTo(src, target Type) bool {
 	return isAssignableTo(src, target, nil)
 }
 
-func isAssignableTo(src, target Type, active map[[2]*StructType]bool) bool {
+func isAssignableTo(src, target Type, active map[[2]Type]bool) bool {
 	if src == TypeUnknown || target == TypeUnknown {
 		return true
 	}
@@ -372,10 +505,10 @@ func isAssignableTo(src, target Type, active map[[2]*StructType]bool) bool {
 		if tpTarget, ok := target.(*TypeParamType); ok && tpSrc.Name == tpTarget.Name {
 			return true
 		}
-		if tpSrc.Constraint != nil {
-			return isAssignableTo(tpSrc.Constraint, target, active)
+		if uTarget, ok := target.(*UnionType); ok && slices.ContainsFunc(uTarget.Members, tpSrc.Equals) {
+			return true
 		}
-		return false
+		return tpSrc.Constraint != nil && isAssignableTo(tpSrc.Constraint, target, active)
 	}
 	// If target is TypeParamType
 	if tpTarget, ok := target.(*TypeParamType); ok {
@@ -452,6 +585,7 @@ func isAssignableTo(src, target Type, active map[[2]*StructType]bool) bool {
 	// If both are FuncType
 	if fSrc, ok := src.(*FuncType); ok {
 		if fTarget, ok := target.(*FuncType); ok {
+			fSrc, fTarget = fSrc.instantiateFor(fTarget, active)
 			srcArgs, sIsTuple := fSrc.effectiveArgType().(*TupleType)
 			targetArgs, tIsTuple := fTarget.effectiveArgType().(*TupleType)
 			if sIsTuple && tIsTuple {
@@ -639,7 +773,7 @@ func ImplementsInterface(src Type, target *InterfaceType) bool {
 	return implementsInterface(src, target, nil)
 }
 
-func implementsInterface(src Type, target *InterfaceType, active map[[2]*StructType]bool) bool {
+func implementsInterface(src Type, target *InterfaceType, active map[[2]Type]bool) bool {
 	if tpSrc, ok := src.(*TypeParamType); ok {
 		if tpSrc.Constraint != nil {
 			resolvedConstraint := tpSrc.Constraint
@@ -651,6 +785,18 @@ func implementsInterface(src Type, target *InterfaceType, active map[[2]*StructT
 		}
 		return false
 	}
+
+	// A method of src can be constrained by target, which leads back here with
+	// the same two types. They are then taken to fit.
+	check := [2]Type{src, target}
+	if active[check] {
+		return true
+	}
+	if active == nil {
+		active = make(map[[2]Type]bool)
+	}
+	active[check] = true
+	defer delete(active, check)
 
 	origTarget := target
 	target = ResolveInterfaceForReceiver(target, src)
@@ -790,6 +936,7 @@ func implementsInterface(src Type, target *InterfaceType, active map[[2]*StructT
 					if len(target.TypeArgs) == 2 {
 						targetKey := target.TypeArgs[0]
 						targetVal := target.TypeArgs[1]
+						fnT, _ = fnT.instantiateFor(&FuncType{Arg: &TupleType{Elems: []Type{targetKey}}, Ret: targetVal}, active)
 						if tup, ok := fnT.Arg.(*TupleType); ok && len(tup.Elems) == 1 {
 							if !isAssignableTo(targetKey, tup.Elems[0], active) || !isAssignableTo(fnT.Ret, targetVal, active) {
 								return false
@@ -1837,6 +1984,8 @@ func qual(t, other Type) fmt.Stringer {
 // one distinct non-empty DeclModule across roots.
 func conflictingStructNames(roots ...Type) (map[string]bool, map[string]bool) {
 	seenTypes := make(map[Type]bool)
+	params := make(map[string]string)
+	var ambig, local map[string]bool
 	byName := make(map[string][]*StructType)
 	var visit func(t Type)
 	visit = func(t Type) {
@@ -1844,6 +1993,15 @@ func conflictingStructNames(roots ...Type) (map[string]bool, map[string]bool) {
 			return
 		}
 		switch typ := t.(type) {
+		case *TypeParamType:
+			shown := shownName(typ.Name)
+			if first, ok := params[shown]; ok && first != typ.Name {
+				if local == nil {
+					local = make(map[string]bool)
+				}
+				local[shown+"@"] = true
+			}
+			params[shown] = typ.Name
 		case *StructType:
 			if seenTypes[typ] {
 				return
@@ -1903,7 +2061,6 @@ func conflictingStructNames(roots ...Type) (map[string]bool, map[string]bool) {
 	for _, r := range roots {
 		visit(r)
 	}
-	var ambig, local map[string]bool
 	for name, list := range byName {
 		if len(list) < 2 {
 			continue
@@ -1954,6 +2111,11 @@ func formatQualifiedType(t Type, ambig map[string]bool, local ...map[string]bool
 			return fmt.Sprintf("%s (declared at %d:%d)", name, s.DeclID.Line, s.DeclID.Col)
 		}
 		return name
+	}, func(p *TypeParamType) string {
+		if len(local) > 0 && local[0][shownName(p.Name)+"@"] && p.ParamID.Valid() {
+			return fmt.Sprintf("%s (declared at %d:%d)", p, p.ParamID.Line, p.ParamID.Col)
+		}
+		return p.String()
 	})
 }
 
@@ -1976,6 +2138,22 @@ func instCacheKey(typeArgs []Type) string {
 		})
 	}
 	return strings.Join(parts, ", ")
+}
+
+// openParams returns the type parameters of a generic type that is written
+// without arguments, and nil for other types.
+func openParams(t Type) []TypeParamDef {
+	switch typ := t.(type) {
+	case *StructType:
+		if len(typ.TypeArgs) == 0 {
+			return typ.TypeParams
+		}
+	case *InterfaceType:
+		if len(typ.TypeArgs) == 0 {
+			return typ.TypeParams
+		}
+	}
+	return nil
 }
 
 func formatTypeWith(t Type, structName func(*StructType) string, paramName ...func(*TypeParamType) string) string {
@@ -2148,6 +2326,8 @@ type ModuleType struct {
 	Name    string
 	Exports map[string]Type // values/functions/constructors accessible via mod::Member
 	Types   map[string]Type // types accessible via mod::Type in type annotations
+
+	sharedParams map[string]bool // see ast.Program.SharedParams
 }
 
 func (m *ModuleType) String() string { return "Module<" + m.Name + ">" }
@@ -2289,6 +2469,12 @@ func Substitute(t Type, bindings map[string]Type) Type {
 
 // SubstituteSelf replaces all SelfType occurrences in t with selfType.
 func SubstituteSelf(t Type, selfType Type) Type {
+	return substituteSelf(t, selfType, nil)
+}
+
+// substituteSelf is SubstituteSelf; active holds the interfaces it is inside of,
+// as the constraint of a method may be the interface that declares the method.
+func substituteSelf(t Type, selfType Type, active map[*InterfaceType]bool) Type {
 	if t == nil || selfType == nil {
 		return t
 	}
@@ -2299,7 +2485,7 @@ func SubstituteSelf(t Type, selfType Type) Type {
 		changed := false
 		newElems := make([]Type, len(typ.Elems))
 		for i, el := range typ.Elems {
-			subEl := SubstituteSelf(el, selfType)
+			subEl := substituteSelf(el, selfType, active)
 			if subEl != el {
 				changed = true
 			}
@@ -2310,23 +2496,23 @@ func SubstituteSelf(t Type, selfType Type) Type {
 		}
 		return &TupleType{Elems: newElems, IsVariadic: typ.IsVariadic}
 	case *DictType:
-		subKey := SubstituteSelf(typ.Key, selfType)
-		subVal := SubstituteSelf(typ.Value, selfType)
+		subKey := substituteSelf(typ.Key, selfType, active)
+		subVal := substituteSelf(typ.Value, selfType, active)
 		if subKey == typ.Key && subVal == typ.Value {
 			return typ
 		}
 		return &DictType{Key: subKey, Value: subVal}
 	case *FuncType:
-		subArg := SubstituteSelf(typ.Arg, selfType)
-		subBlock := SubstituteSelf(typ.BlockParam, selfType)
-		subRet := SubstituteSelf(typ.Ret, selfType)
+		subArg := substituteSelf(typ.Arg, selfType, active)
+		subBlock := substituteSelf(typ.BlockParam, selfType, active)
+		subRet := substituteSelf(typ.Ret, selfType, active)
 		changed := subArg != typ.Arg || subBlock != typ.BlockParam || subRet != typ.Ret
 		var newTPs []TypeParamDef
 		if len(typ.TypeParams) > 0 {
 			newTPs = make([]TypeParamDef, len(typ.TypeParams))
 			for i, tp := range typ.TypeParams {
-				subC := SubstituteSelf(tp.Constraint, selfType)
-				subD := SubstituteSelf(tp.Default, selfType)
+				subC := substituteSelf(tp.Constraint, selfType, active)
+				subD := substituteSelf(tp.Default, selfType, active)
 				if subC != tp.Constraint || subD != tp.Default {
 					changed = true
 				}
@@ -2341,7 +2527,7 @@ func SubstituteSelf(t Type, selfType Type) Type {
 		if len(typ.Overloads) > 0 {
 			newOverloads = make([]*FuncType, len(typ.Overloads))
 			for i, ov := range typ.Overloads {
-				subOv := SubstituteSelf(ov, selfType).(*FuncType)
+				subOv := substituteSelf(ov, selfType, active).(*FuncType)
 				if subOv != ov {
 					changed = true
 				}
@@ -2371,7 +2557,7 @@ func SubstituteSelf(t Type, selfType Type) Type {
 		changed := false
 		newMembers := make([]Type, len(typ.Members))
 		for i, m := range typ.Members {
-			subM := SubstituteSelf(m, selfType)
+			subM := substituteSelf(m, selfType, active)
 			if subM != m {
 				changed = true
 			}
@@ -2386,7 +2572,7 @@ func SubstituteSelf(t Type, selfType Type) Type {
 			changed := false
 			newArgs := make([]Type, len(typ.TypeArgs))
 			for i, a := range typ.TypeArgs {
-				subA := SubstituteSelf(a, selfType)
+				subA := substituteSelf(a, selfType, active)
 				if subA != a {
 					changed = true
 				}
@@ -2403,12 +2589,20 @@ func SubstituteSelf(t Type, selfType Type) Type {
 		}
 		return typ
 	case *InterfaceType:
+		if active[typ] {
+			return typ
+		}
+		if active == nil {
+			active = make(map[*InterfaceType]bool)
+		}
+		active[typ] = true
+		defer delete(active, typ)
 		var newArgs []Type
 		changed := false
 		if len(typ.TypeArgs) > 0 {
 			newArgs = make([]Type, len(typ.TypeArgs))
 			for i, a := range typ.TypeArgs {
-				subA := SubstituteSelf(a, selfType)
+				subA := substituteSelf(a, selfType, active)
 				if subA != a {
 					changed = true
 				}
@@ -2417,7 +2611,7 @@ func SubstituteSelf(t Type, selfType Type) Type {
 		}
 		newMethods := make(map[string]*FuncType, len(typ.Methods))
 		for mName, mSig := range typ.Methods {
-			subSig := SubstituteSelf(mSig, selfType).(*FuncType)
+			subSig := substituteSelf(mSig, selfType, active).(*FuncType)
 			if subSig != mSig {
 				changed = true
 			}
@@ -2427,7 +2621,7 @@ func SubstituteSelf(t Type, selfType Type) Type {
 		if len(typ.Embedded) > 0 {
 			newEmbedded = make([]*InterfaceType, len(typ.Embedded))
 			for i, emb := range typ.Embedded {
-				subEmb := SubstituteSelf(emb, selfType).(*InterfaceType)
+				subEmb := substituteSelf(emb, selfType, active).(*InterfaceType)
 				if subEmb != emb {
 					changed = true
 				}
@@ -2776,7 +2970,7 @@ func ValidateTypeConstraints(typeParams []TypeParamDef, typeArgs []Type) error {
 			subConstraint := Substitute(tp.Constraint, bindings)
 			if !ContainsSelfOrParam(fullArgs[i]) && !ContainsSelfOrParam(subConstraint) {
 				if !IsAssignableTo(fullArgs[i], subConstraint) {
-					return fmt.Errorf("type %s does not satisfy constraint %s for type parameter %s", qual(fullArgs[i], subConstraint), qual(subConstraint, fullArgs[i]), tp.Name)
+					return fmt.Errorf("type %s does not satisfy constraint %s for type parameter %s", qual(fullArgs[i], subConstraint), qual(subConstraint, fullArgs[i]), shownName(tp.Name))
 				}
 			}
 		}
@@ -2951,58 +3145,31 @@ func TypesCanOverlap(t1, t2 Type) bool {
 
 // ContainsSelfOrParam returns true if t contains SelfType or TypeParamType.
 func ContainsSelfOrParam(t Type) bool {
-	if t == nil {
-		return false
-	}
-	switch typ := t.(type) {
+	switch t.(type) {
 	case *SelfType, *TypeParamType:
 		return true
-	case *TupleType:
-		for _, el := range typ.Elems {
-			if ContainsSelfOrParam(el) {
-				return true
-			}
-		}
-		return false
-	case *DictType:
-		return ContainsSelfOrParam(typ.Key) || ContainsSelfOrParam(typ.Value)
-	case *FuncType:
-		if ContainsSelfOrParam(typ.Arg) || ContainsSelfOrParam(typ.BlockParam) || ContainsSelfOrParam(typ.Ret) {
-			return true
-		}
-		for _, ov := range typ.Overloads {
-			if ContainsSelfOrParam(ov) {
-				return true
-			}
-		}
-		for _, tp := range typ.TypeParams {
-			if ContainsSelfOrParam(tp.Constraint) || ContainsSelfOrParam(tp.Default) {
-				return true
-			}
-		}
-		return false
-	case *UnionType:
-		for _, m := range typ.Members {
-			if ContainsSelfOrParam(m) {
-				return true
-			}
-		}
-		return false
-	case *StructType:
-		for _, a := range typ.TypeArgs {
-			if ContainsSelfOrParam(a) {
-				return true
-			}
-		}
-		return false
-	case *InterfaceType:
-		for _, a := range typ.TypeArgs {
-			if ContainsSelfOrParam(a) {
-				return true
-			}
-		}
-		return false
-	default:
-		return false
 	}
+	return anyTypePart(t, ContainsSelfOrParam)
+}
+
+// anyTypePart reports whether f is true for a type that t is directly made of.
+// Structs and interfaces are made of their type arguments.
+func anyTypePart(t Type, f func(Type) bool) bool {
+	switch typ := t.(type) {
+	case *TupleType:
+		return slices.ContainsFunc(typ.Elems, f)
+	case *DictType:
+		return f(typ.Key) || f(typ.Value)
+	case *FuncType:
+		return f(typ.Arg) || f(typ.BlockParam) || f(typ.Ret) ||
+			slices.ContainsFunc(typ.Overloads, func(ov *FuncType) bool { return f(ov) }) ||
+			slices.ContainsFunc(typ.TypeParams, func(tp TypeParamDef) bool { return f(tp.Constraint) || f(tp.Default) })
+	case *UnionType:
+		return slices.ContainsFunc(typ.Members, f)
+	case *StructType:
+		return slices.ContainsFunc(typ.TypeArgs, f)
+	case *InterfaceType:
+		return slices.ContainsFunc(typ.TypeArgs, f)
+	}
+	return false
 }

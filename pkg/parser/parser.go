@@ -59,6 +59,7 @@ type Parser struct {
 	inSameLineBody bool
 	wrappedExprs   map[ast.Expr]bool
 	pipeBlockCalls map[*ast.CallExpr]bool
+	shared         sharedParams
 }
 
 func NewParser(l *lexer.Lexer) *Parser {
@@ -91,8 +92,10 @@ func (p *Parser) addError(line, col int, format string, args ...any) {
 }
 
 func (p *Parser) nextToken() {
+	prev := p.curToken
 	p.curToken = p.peekToken
 	p.peekToken = p.l.NextToken()
+	p.shared.see(prev, p.curToken, p.peekToken)
 }
 
 func (p *Parser) curTokenIs(t lexer.TokenType) bool {
@@ -148,6 +151,7 @@ func (p *Parser) ParseProgram() *ast.Program {
 		}
 	}
 
+	p.shared.mark(prog)
 	return prog
 }
 
@@ -242,6 +246,7 @@ func (p *Parser) parseStmt() ast.Stmt {
 
 func (p *Parser) parseImportStmt() *ast.ImportStmt {
 	pos := p.curPos()
+	p.shared.imports++
 	p.nextToken() // consume 'import'
 	var path string
 	if p.curTokenIs(lexer.TokenIdent) || p.curTokenIs(lexer.TokenString) {
@@ -293,6 +298,7 @@ func (p *Parser) parseStructDef() *ast.StructDef {
 	if p.peekTokenIs(lexer.TokenLBracket) {
 		typeParams = p.parseTypeParams()
 	}
+	defer p.shared.open(name, typeParams)()
 
 	if p.peekTokenIs(lexer.TokenColon) {
 		p.nextToken() // advance to ':'
@@ -437,6 +443,7 @@ func (p *Parser) parseInterfaceDef() *ast.InterfaceDef {
 	if p.peekTokenIs(lexer.TokenLBracket) {
 		typeParams = p.parseTypeParams()
 	}
+	defer p.shared.open(name, typeParams)()
 
 	if p.peekTokenIs(lexer.TokenColon) {
 		p.nextToken() // advance to ':'
@@ -3335,6 +3342,7 @@ func (p *Parser) parseTypeParams() []ast.TypeParam {
 			p.nextToken() // advance to ':'
 			p.nextToken() // advance to constraint start
 			tp.Constraint = p.parseTypeAnnotString()
+			p.shared.constraint(tp.Constraint)
 		}
 		if p.peekTokenIs(lexer.TokenAssign) {
 			p.nextToken() // advance to '='
@@ -3369,6 +3377,7 @@ func (p *Parser) parseTypeParams() []ast.TypeParam {
 		}
 		seen[tp.Name] = true
 	}
+	p.shared.lists = append(p.shared.lists, paramList{params: tps, at: len(p.shared.uses)})
 	return tps
 }
 
